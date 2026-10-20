@@ -413,3 +413,17 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
 - **B-0210-8 [NIT] test depth.** The new parity tests use fixtures under one stream page, so
   multi-page early-stop, the 200-symbol framework sample boundary and the stale-index → not-found
   invariant are untested; `index-out-of-process` has no crash/no-marker/bad-request child case.
+
+## B-PRECHECK-BASH-OUTSIDE-REPO precheck-bash blocks grep/rg that searches OUTSIDE the indexed repo (2026-10-18, codesift 0.26.0)
+
+- **What:** The PreToolUse hook `codesift precheck-bash` refused every grep/rg command while the session's cwd
+  was an indexed repo, including `cd ~/DEV && rg -l … .` (a sweep across ~30 sibling repos, most of them not
+  indexed) and `grep -rniE … scripts/lib/*.sh`. The message was "Current repo is indexed by CodeSift. Use
+  CodeSift MCP tools instead". search_text cannot reach repos that are not indexed, so the agent fell back to a
+  python os.walk script. That script did the same search with no guard, ran slower and timed out into the
+  background.
+- **Fix:** resolve the command's search root (the `cd` target and the path arguments). Block only when the root
+  lies inside an indexed repo. Allow when it is a parent of several repos or an unindexed directory, and say
+  why in the hint. Regression: `cd ~/DEV && rg -l foo .` passes; `rg foo src/` inside an indexed repo is still
+  blocked.
+- Source: zuvo-plugin session 2026-10-18 (observed twice).
