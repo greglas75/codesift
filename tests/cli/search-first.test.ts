@@ -265,6 +265,20 @@ describe("parseWriteHookInput", () => {
     const parsed = parseWriteHookInput(JSON.stringify({ transcript_path: "/t.jsonl", tool_input: { file_path: "/r/a.ts", content: "*** Begin Patch\n*** Add File: b.ts" } }));
     expect(parsed).toEqual({ filePath: "/r/a.ts", patchFiles: [], transcriptPath: "/t.jsonl", agentId: null });
   });
+
+  it.each([
+    ["uses the first workspace when cwd is missing", { workspacePaths: ["/work/first", "/work/second"] }, resolve("/work/first", "src/format-percent.ts")],
+    ["prefers cwd when it is present", { cwd: "/work/current", workspacePaths: ["/work/first"] }, resolve("/work/current", "src/format-percent.ts")],
+    ["leaves the write ungated when neither base exists", {}, null],
+  ] as const)("for a relative Antigravity write, %s", (_label, base, expectedPath) => {
+    const raw = JSON.stringify({
+      hookEventName: "PreToolUse",
+      toolCall: { name: "write_file", args: { Path: "src/format-percent.ts" } },
+      ...base,
+    });
+
+    expect(parseWriteHookInput(raw).filePath).toBe(expectedPath);
+  });
 });
 
 describe("readLinesBackward", () => {

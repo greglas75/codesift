@@ -685,10 +685,11 @@ export function parseWriteHookInput(raw: string): WriteHookInput {
     const { name, args } = call as { name?: unknown; args?: Record<string, unknown> | null };
     const path = str(args?.["Path"]);
     if (obj["hookEventName"] !== "PreToolUse" || name !== "write_file" || !path) return empty;
-    const cwd = str(obj["cwd"]);
+    const workspaces = obj["workspacePaths"];
+    const base = str(obj["cwd"]) ?? (Array.isArray(workspaces) ? str(workspaces[0]) : null);
     return {
       ...empty,
-      filePath: isAbsolute(path) ? path : cwd ? resolve(cwd, path) : null,
+      filePath: isAbsolute(path) ? path : base ? resolve(base, path) : null,
       transcriptPath: str(obj["transcriptPath"]),
       antigravity: true,
     };
