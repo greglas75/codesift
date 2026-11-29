@@ -89,9 +89,9 @@ describe("setup", () => {
 
   describe("codex", () => {
     const runCodexSetup = async (...flags: string[]) => {
-      vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
-      const { positional, flags: parsedFlags } = parseArgs(["codex", "--no-rules", "--no-git-hooks", ...flags]);
       try {
+        vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
+        const { positional, flags: parsedFlags } = parseArgs(["codex", "--no-rules", "--no-git-hooks", ...flags]);
         await handleSetup(positional, parsedFlags);
       } finally {
         vi.unstubAllEnvs();
