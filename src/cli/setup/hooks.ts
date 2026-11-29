@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { parseJsonObject, writeJsonFile } from "./fs.js";
 
@@ -10,24 +9,28 @@ export type HooksSection = Record<string, HookEntry[]>;
  * the host (Claude Code itself) rewrites the same file too. An existing file that
  * reads as empty is almost certainly one caught mid-write by someone else, so it is
  * refused instead of treated as `{}`: rebuilding from nothing drops every setting that
- * is not a CodeSift hook. `original` is the file as read, for `saveHooksSection`.
+ * is not a CodeSift hook.
  */
+export async function readHooksConfig(configPath: string): Promise<string | null> {
+  const raw = await readFile(configPath, "utf-8").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (raw !== null && raw.trim() === "") {
+    throw new Error(
+      configPath + " exists but is empty (possibly mid-write by another process); "
+      + "refusing to rebuild it from scratch. Retry, or delete the file if it should be empty.",
+    );
+  }
+  return raw;
+}
+
 export async function loadHooksSection(
   configPath: string,
 ): Promise<{ root: Record<string, unknown>; hooks: HooksSection; original: string | null }> {
-  let root: Record<string, unknown> = {};
-  let original: string | null = null;
-  if (existsSync(configPath)) {
-    const raw = await readFile(configPath, "utf-8");
-    if (raw.trim() === "") {
-      throw new Error(
-        configPath + " exists but is empty (possibly mid-write by another process); "
-        + "refusing to rebuild it from scratch. Retry, or delete the file if it should be empty.",
-      );
-    }
-    root = parseJsonObject(raw, configPath);
-    original = JSON.stringify(root);
-  }
+  const raw = await readHooksConfig(configPath);
+  const root = parseJsonObject(raw ?? "", configPath);
+  const original = raw === null ? null : JSON.stringify(root);
   if (
     typeof root["hooks"] !== "object" ||
     root["hooks"] === null ||

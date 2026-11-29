@@ -1,9 +1,9 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SetupOptions, SetupResult } from "./types.js";
 import { ensureDir, parseJsonObject, SECRET_FILE_MODE, writeJsonFile } from "./fs.js";
-import { hasCodesiftHook, loadHooksSection, saveHooksSection, type HookEntry } from "./hooks.js";
+import { hasCodesiftHook, loadHooksSection, readHooksConfig, saveHooksSection, type HookEntry } from "./hooks.js";
 import { setupJsonPlatform } from "./mcp.js";
 
 const GEMINI_CONFIG = { configDirName: ".gemini", configFileName: "settings.json" };
@@ -69,10 +69,7 @@ export function antigravityHooksPath(): string {
 
 export async function setupAntigravityHooks(): Promise<boolean> {
   const path = antigravityHooksPath();
-  const original = await readFile(path, "utf-8").catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
+  const original = await readHooksConfig(path);
   const root = parseJsonObject(original ?? "", path);
   const group = root["codesift"] ?? {};
   if (typeof group !== "object" || Array.isArray(group)) {

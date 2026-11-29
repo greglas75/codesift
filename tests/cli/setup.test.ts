@@ -709,6 +709,16 @@ describe("setup", () => {
       expect(existsSync(hooksPath())).toBe(false);
     });
 
+    it("leaves an existing empty hooks file untouched in case another process is writing it", async () => {
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), "");
+
+      await expect(setupWithLines("antigravity", { hooks: true })).rejects.toThrow(/exists but is empty/);
+
+      expect(await readFile(hooksPath(), "utf-8")).toBe("");
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
     it("creates mcp_config.json when none exists", async () => {
       const result = await setup("antigravity");
 
