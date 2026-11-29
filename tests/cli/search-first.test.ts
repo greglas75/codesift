@@ -781,6 +781,26 @@ describe("handlePrecheckWrite", () => {
       expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
     });
 
+    // Bug 2026-11-30 (Mac): agy calls lazily loaded MCP tools through call_mcp_tool, so the search_symbols the deny
+    // message asks for never unlocked the gate and agy could not create any new file.
+    it.each([
+      ["object arguments", { ServerName: "codesift", ToolName: "search_symbols", Arguments: { query: "formatPercent" } }],
+      ["JSON-string arguments", { ServerName: "codesift", ToolName: "semantic_search", Arguments: '{"query":"format a percent"}' }],
+    ])("credits a CodeSift lookup sent through call_mcp_tool with %s", (_label, args) => {
+      const user = '{"source":"USER_EXPLICIT","type":"USER_INPUT"}';
+      const planner = JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args }] });
+      expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
+    });
+
+    it.each([
+      ["another MCP server", { ServerName: "github", ToolName: "search_code", Arguments: { query: "formatPercent" } }],
+      ["a CodeSift tool that is not a lookup", { ServerName: "codesift", ToolName: "index_file", Arguments: { path: "src/format-percent.ts" } }],
+    ])("does not credit call_mcp_tool to %s", (_label, args) => {
+      const user = '{"source":"USER_EXPLICIT","type":"USER_INPUT"}';
+      const planner = JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args }] });
+      expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(false);
+    });
+
     it("does not credit an earlier lookup across a spaced Antigravity user prompt", () => {
       const user = '{"source":"USER_EXPLICIT","type": "USER_INPUT"}';
       const planner = '{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg formatPercent src"}}]}';

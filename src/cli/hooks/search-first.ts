@@ -213,6 +213,29 @@ export function codexEvent(entry: TranscriptEntry): CodexEvent | null {
   return null;
 }
 
+/**
+ * Antigravity loads MCP tools lazily: a CodeSift search arrives as `call_mcp_tool` with the server and tool in its
+ * arguments (`ServerName`/`ToolName`, the tool's own arguments as an object or a JSON string), not as a named tool.
+ * Judged as `mcp__<server>__<tool>`. Without it a search the deny message itself asks for never unlocked the gate
+ * (2026-11-30, Mac: agy searched with search_symbols and was denied again).
+ */
+export function lazyMcpCall(args: Record<string, unknown> | null | undefined): SearchToolUse | null {
+  if (!args || typeof args !== "object") return null;
+  const field = (re: RegExp): unknown => Object.entries(args).find(([k]) => re.test(k))?.[1];
+  const server = field(/^server(?:_?name)?$/i);
+  const tool = field(/^tool(?:_?name)?$/i);
+  if (typeof server !== "string" || typeof tool !== "string") return null;
+  let input = field(/^(?:arguments|args|input|params|parameters)$/i);
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input) as unknown;
+    } catch {
+      input = { query: input };
+    }
+  }
+  return { name: `mcp__${server}__${tool}`, input: input ?? {} };
+}
+
 function antigravitySearchesIn(entry: TranscriptEntry): SearchToolUse[] {
   if (entry.type !== "PLANNER_RESPONSE" || !Array.isArray(entry.tool_calls)) return [];
   const searches: SearchToolUse[] = [];
@@ -222,6 +245,9 @@ function antigravitySearchesIn(entry: TranscriptEntry): SearchToolUse[] {
     if (name === "run_command") {
       const input = { command: args?.["CommandLine"] };
       if (isSearchToolUse("Bash", input)) searches.push({ name: "Bash", input });
+    } else if (name === "call_mcp_tool") {
+      const lazy = lazyMcpCall(args);
+      if (lazy && isSearchToolUse(lazy.name, lazy.input)) searches.push(lazy);
     } else if (name.includes("codesift") && [...CODESIFT_DISCOVERY_TOOLS].some((tool) => name.endsWith(`_${tool}`))) {
       searches.push({ name, input: args });
     }
