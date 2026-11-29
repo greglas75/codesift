@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { chmod, mkdtemp, readdir, rm, readFile, stat, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { parseArgs } from "../../src/cli/args.js";
+import { handleSetup } from "../../src/cli/commands-admin.js";
 
 // Mock homedir to use a temp directory
 let tempHome: string;
@@ -86,6 +88,66 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("codex", () => {
+    const runCodexSetup = async (...flags: string[]) => {
+      vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
+      const { positional, flags: parsedFlags } = parseArgs(["codex", "--no-rules", "--no-git-hooks", ...flags]);
+      try {
+        await handleSetup(positional, parsedFlags);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    };
+
+    it.each([
+      ["plain setup", []],
+      ["setup with --force", ["--force"]],
+    ] as const)("%s leaves an HTTP entry intact and still installs the write hook", async (_name, flags) => {
+      const configDir = join(tempHome, ".codex");
+      const configPath = join(configDir, "config.toml");
+      const original = [
+        "[mcp_servers.codesift]",
+        'url = "http://127.0.0.1:7077/mcp?client=codex"',
+        "startup_timeout_sec = 120",
+        "required = true",
+        'default_tools_approval_mode = "approve"',
+        "",
+      ].join("\n");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(configPath, original);
+
+      await runCodexSetup(...flags);
+
+      expect(await readFile(configPath, "utf-8")).toBe(original);
+      const hooks = JSON.parse(await readFile(join(configDir, "hooks.json"), "utf-8"));
+      expect(hooks.hooks.PreToolUse).toContainEqual({
+        matcher: "apply_patch",
+        hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+      });
+    });
+
+    it("adds the missing client ID without replacing a legacy HTTP endpoint or its settings", async () => {
+      const configDir = join(tempHome, ".codex");
+      const configPath = join(configDir, "config.toml");
+      const oldUrl = "https://daemon.example.test:8443/custom/mcp?cwd=%2Fwork%20tree#endpoint";
+      const original = [
+        "[mcp_servers.codesift]",
+        `  url = '${oldUrl}' # shared daemon`,
+        "startup_timeout_sec = 45",
+        "required = true",
+        'default_tools_approval_mode = "approve"',
+        "[mcp_servers.codesift.http_headers]",
+        '"X-Workspace" = "example"',
+        "",
+      ].join("\n");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(configPath, original);
+
+      await runCodexSetup();
+
+      expect(await readFile(configPath, "utf-8"))
+        .toBe(original.replace("#endpoint", "&client=codex#endpoint"));
+    });
+
     it("creates config.toml when none exists", async () => {
       const result = await setup("codex");
 
