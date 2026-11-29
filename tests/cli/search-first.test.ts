@@ -767,6 +767,20 @@ describe("handlePrecheckWrite", () => {
       expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
     });
 
+    it("does not credit an earlier lookup across a spaced Antigravity user prompt", () => {
+      const user = '{"source":"USER_EXPLICIT","type": "USER_INPUT"}';
+      const planner = '{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg formatPercent src"}}]}';
+
+      expect(searchedSinceLastPrompt([user, planner], ["format", "percent"])).toBe(false);
+    });
+
+    it("credits a lookup in a spaced Antigravity planner response after the prompt", () => {
+      const user = '{"source":"USER_EXPLICIT","type":"USER_INPUT"}';
+      const planner = '{"type": "PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg formatPercent src"}}]}';
+
+      expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
+    });
+
     it("leaves stdout empty for edit_file even if its path does not exist", async () => {
       await runAgy(join(fixtures, "transcript-no-search.jsonl"), undefined, "edit_file");
       expect(stdout).toBe("");

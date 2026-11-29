@@ -232,8 +232,8 @@ function antigravitySearchesIn(entry: TranscriptEntry): SearchToolUse[] {
 /** The unescaped markers cannot occur inside transcript text. */
 const TRANSCRIPT_MARKERS = [
   '"type":"user"', '"type":"assistant"', '"type":"UserMessage"', '"type":"McpToolCall"', '"type":"CommandExecution"',
-  '"type":"USER_INPUT"', '"type":"PLANNER_RESPONSE"',
 ];
+const ANTIGRAVITY_TRANSCRIPT_MARKER = /"type"\s*:\s*"(?:USER_INPUT|PLANNER_RESPONSE)"/;
 
 /**
  * Walk transcript lines from the newest ONCE for several term sets (one per new file): a search naming one of a set's
@@ -246,7 +246,7 @@ export function searchedSinceLastPromptEach(linesNewestFirst: Iterable<string>, 
   for (const line of linesNewestFirst) {
     // Cheap filters first: most lines are attachments, api records and huge tool results. A tool result
     // is neither a lookup nor a prompt; the unescaped marker cannot occur inside prompt text (JSON escapes it).
-    if (!TRANSCRIPT_MARKERS.some((m) => line.includes(m))) continue;
+    if (!TRANSCRIPT_MARKERS.some((m) => line.includes(m)) && !ANTIGRAVITY_TRANSCRIPT_MARKER.test(line)) continue;
     if (line.includes('"type":"tool_result"')) continue;
     let entry: TranscriptEntry;
     try {
