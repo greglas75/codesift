@@ -27,7 +27,7 @@ codesift setup claude    # Claude Code — config + rules + hooks + CLAUDE.md
 codesift setup codex     # Codex CLI — config + AGENTS.md rules
 codesift setup cursor    # Cursor IDE — config + .cursor/rules
 codesift setup gemini    # Gemini CLI — config + GEMINI.md rules
-codesift setup antigravity # Google Antigravity — config only
+codesift setup antigravity # Google Antigravity — MCP config and CLI write hook
 codesift setup all       # All platforms at once
 ```
 
@@ -613,6 +613,9 @@ gemini mcp add codesift -s user /Users/you/.npm-global/bin/codesift-mcp
 ```
 
 ### Google Antigravity
+
+Run `codesift setup antigravity` to configure MCP and install the Antigravity CLI's search-first
+`write_file` hook in `~/.gemini/config/hooks.json`. Use `--no-hooks` to configure MCP alone.
 
 Add this to `~/.gemini/antigravity/mcp_config.json`:
 

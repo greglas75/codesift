@@ -580,7 +580,7 @@ Platforms:
   claude        Add to ~/.claude.json + rules + hooks (Claude Code)
   cursor        Add to ~/.cursor/mcp.json + .cursor/rules/codesift.mdc (Cursor IDE)
   gemini        Add to ~/.gemini/settings.json + GEMINI.md rules (Gemini CLI)
-  antigravity   Add to ~/.gemini/antigravity/mcp_config.json (Google Antigravity)
+  antigravity   Add to ~/.gemini/antigravity/mcp_config.json + CLI write hook
   all       Configure all platforms at once
 
 Options:

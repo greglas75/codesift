@@ -2,7 +2,7 @@
 // Platform detection — identify which AI coding tool is calling the MCP server
 // ---------------------------------------------------------------------------
 
-export type HookPlatform = "claude" | "codex" | "gemini" | "cline" | "continue" | "unknown";
+export type HookPlatform = "claude" | "codex" | "gemini" | "antigravity" | "cline" | "continue" | "unknown";
 
 /**
  * Detect platform from environment variables (available immediately at startup).

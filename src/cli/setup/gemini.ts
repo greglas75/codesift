@@ -1,7 +1,8 @@
+import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SetupOptions, SetupResult } from "./types.js";
-import { ensureDir } from "./fs.js";
+import { ensureDir, parseJsonObject, SECRET_FILE_MODE, writeJsonFile } from "./fs.js";
 import { hasCodesiftHook, loadHooksSection, saveHooksSection, type HookEntry } from "./hooks.js";
 import { setupJsonPlatform } from "./mcp.js";
 
@@ -54,6 +55,53 @@ export function setupGemini(options?: SetupOptions): Promise<SetupResult> {
 
 export function setupAntigravity(options?: SetupOptions): Promise<SetupResult> {
   return setupJsonPlatform("antigravity", ANTIGRAVITY_CONFIG, options);
+}
+
+const ANTIGRAVITY_PRECHECK_COMMAND = "codesift precheck-write --stdin";
+const ANTIGRAVITY_PRECHECK_WRITE: HookEntry = {
+  matcher: "write_file",
+  hooks: [{ type: "command", command: ANTIGRAVITY_PRECHECK_COMMAND, timeout: 10 }],
+};
+
+export function antigravityHooksPath(): string {
+  return join(homedir(), ".gemini", "config", "hooks.json");
+}
+
+export async function setupAntigravityHooks(): Promise<boolean> {
+  const path = antigravityHooksPath();
+  const original = await readFile(path, "utf-8").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  const root = parseJsonObject(original ?? "", path);
+  const group = root["codesift"] ?? {};
+  if (typeof group !== "object" || Array.isArray(group)) {
+    throw new Error("Expected an object for the codesift hook group in " + path);
+  }
+  const codesift = group as Record<string, unknown>;
+  const preToolUse = codesift["PreToolUse"] ?? [];
+  if (!Array.isArray(preToolUse)) {
+    throw new Error("Expected a PreToolUse list in the codesift hook group in " + path);
+  }
+  const configured = preToolUse.some((entry: HookEntry | null) =>
+    entry?.matcher === ANTIGRAVITY_PRECHECK_WRITE.matcher && Array.isArray(entry.hooks) &&
+    entry.hooks.some((hook: unknown) => {
+      const action = hook as { type?: unknown; command?: unknown } | null;
+      return action?.type === "command" && action.command === ANTIGRAVITY_PRECHECK_COMMAND;
+    }),
+  );
+  if (configured) {
+    return false;
+  }
+
+  await ensureDir(dirname(path));
+  if (original !== null) {
+    await writeFile(`${path}.bak-${Date.now()}`, original, { mode: SECRET_FILE_MODE, flag: "wx" });
+  }
+  codesift["PreToolUse"] = [...preToolUse, ANTIGRAVITY_PRECHECK_WRITE];
+  root["codesift"] = codesift;
+  await writeJsonFile(path, root);
+  return true;
 }
 
 export async function setupGeminiHooks(): Promise<void> {

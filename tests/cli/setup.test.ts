@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { join } from "node:path";
-import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, readFile, stat, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -590,6 +590,61 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("antigravity", () => {
+    const hooksDir = () => join(tempHome, ".gemini", "config");
+    const hooksPath = () => join(hooksDir(), "hooks.json");
+    const expectedGroup = {
+      PreToolUse: [{
+        matcher: "write_file",
+        hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+      }],
+    };
+
+    it("writes the search-first hook in a named global group when setup enables hooks", async () => {
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(JSON.parse(await readFile(hooksPath(), "utf-8"))).toEqual({ codesift: expectedGroup });
+      expect(lines).toContain("✓ hooks configured " + hooksPath());
+    });
+
+    it("backs up the existing hooks and keeps their group order and owner-only mode", async () => {
+      const orca = {
+        PreInvocation: [{ type: "command", command: "orca-status", timeout: 10 }],
+        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "orca-tool-status", timeout: 10 }] }],
+      };
+      const other = { PreInvocation: [{ type: "command", command: "track-invocation", timeout: 10 }] };
+      const original = JSON.stringify({ "orca-status": orca, "other-hook": other });
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), original);
+      await chmod(hooksPath(), 0o600);
+
+      await setup("antigravity", { hooks: true, gitHooks: false });
+
+      const hooks = JSON.parse(await readFile(hooksPath(), "utf-8"));
+      expect(hooks).toEqual({ "orca-status": orca, "other-hook": other, codesift: expectedGroup });
+      expect(Object.keys(hooks)).toEqual(["orca-status", "other-hook", "codesift"]);
+      expect((await stat(hooksPath())).mode & 0o777).toBe(0o600);
+      const names = await readdir(hooksDir());
+      expect(names.sort()).toEqual(["hooks.json", expect.stringMatching(/^hooks\.json\.bak-\d+/)]);
+      expect(await readFile(join(hooksDir(), names[1]!), "utf-8")).toBe(original);
+    });
+
+    it("reports that the hook is already configured and leaves its bytes untouched on rerun", async () => {
+      await setupWithLines("antigravity", { hooks: true });
+      const original = JSON.stringify(JSON.parse(await readFile(hooksPath(), "utf-8")));
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(lines).toContain("✓ hooks already configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it("does not write a hook file when setup disables hooks", async () => {
+      await setupWithLines("antigravity", { hooks: false });
+      expect(existsSync(hooksPath())).toBe(false);
+    });
+
     it("creates mcp_config.json when none exists", async () => {
       const result = await setup("antigravity");
 
@@ -775,17 +830,11 @@ describe("setup", () => {
       expect(lines.some((l) => l.toLowerCase().includes("hook"))).toBe(false);
     });
 
-    it.each(["cursor", "antigravity"])(
-      "%s with hooks enabled does not report an unconfigured hook installer",
-      async (platform) => {
-        const { lines } = await setupWithLines(platform, { hooks: true });
+    it("reports only the MCP config for Cursor with hooks enabled", async () => {
+      const { lines } = await setupWithLines("cursor", { hooks: true });
 
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toMatch(/(?:mcp\.json|mcp_config\.json)/);
-        expect(lines.some((line) => line.toLowerCase().includes("hook"))).toBe(false);
-        expect(lines.some((line) => line.includes("wiki:"))).toBe(false);
-      },
-    );
+      expect(lines).toEqual([expect.stringContaining("mcp.json")]);
+    });
   });
 
   // -------------------------------------------------------------------------
