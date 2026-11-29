@@ -24,6 +24,7 @@ import { readRawInput } from "./input.js";
  * Codex has no Write tool: it creates files through `apply_patch`, whose PreToolUse payload carries the patch in
  * `tool_input.command`. Every `*** Add File:` of the patch is gated the same way, and the lookups are read from the
  * Codex rollout (`transcript_path`): `McpToolCall` / `CommandExecution` items, the prompt boundary is a `UserMessage`.
+ * Antigravity sends `write_file` through `toolCall` and records lookups in `PLANNER_RESPONSE` lines.
  *
  * It fails OPEN everywhere: an unreadable or missing transcript, a transcript
  * too large to scan, an unknown hook payload — all allow. A false deny stops
@@ -53,10 +54,14 @@ interface TranscriptEntry {
   message?: { content?: unknown } | null;
   /** A Codex rollout line: `{ type: "event_msg", payload: { type: "item_completed", item } }`. */
   payload?: { type?: unknown; item?: unknown } | null;
+  source?: unknown;
+  tool_calls?: unknown;
 }
 
+type SearchToolUse = { name: string; input: unknown };
+
 /** What one Codex rollout line says about the task window: a human prompt, a lookup, or neither. */
-type CodexEvent = { kind: "prompt" } | { kind: "tool"; name: string; input: unknown };
+type CodexEvent = { kind: "prompt" } | ({ kind: "tool" } & SearchToolUse);
 
 /** File-name words too generic to say what a file does: a lookup for them proves nothing. */
 const GENERIC_WORDS: ReadonlySet<string> = new Set([
@@ -159,11 +164,11 @@ export function isHumanPrompt(entry: TranscriptEntry): boolean {
 }
 
 /** The lookups (tool_use blocks that searched the repo) of a Claude assistant record. */
-function searchesIn(entry: TranscriptEntry): Array<{ name: string; input: unknown }> {
+function searchesIn(entry: TranscriptEntry): SearchToolUse[] {
   if (entry.type !== "assistant") return [];
   const content = entry.message?.content;
   if (!Array.isArray(content)) return [];
-  const out: Array<{ name: string; input: unknown }> = [];
+  const out: SearchToolUse[] = [];
   for (const block of content) {
     const b = block as { type?: unknown; name?: unknown; input?: unknown };
     if (b?.type === "tool_use" && typeof b.name === "string" && isSearchToolUse(b.name, b.input)) out.push({ name: b.name, input: b.input });
@@ -208,13 +213,32 @@ export function codexEvent(entry: TranscriptEntry): CodexEvent | null {
   return null;
 }
 
-/** Lines worth parsing: Claude user/assistant records and the three Codex item kinds. The markers are unescaped, so they cannot occur inside text. */
-const TRANSCRIPT_MARKERS = ['"type":"user"', '"type":"assistant"', '"type":"UserMessage"', '"type":"McpToolCall"', '"type":"CommandExecution"'];
+function antigravitySearchesIn(entry: TranscriptEntry): SearchToolUse[] {
+  if (entry.type !== "PLANNER_RESPONSE" || !Array.isArray(entry.tool_calls)) return [];
+  const searches: SearchToolUse[] = [];
+  for (const call of entry.tool_calls) {
+    const { name, args } = (call ?? {}) as { name?: unknown; args?: Record<string, unknown> | null };
+    if (typeof name !== "string") continue;
+    if (name === "run_command") {
+      const input = { command: args?.["CommandLine"] };
+      if (isSearchToolUse("Bash", input)) searches.push({ name: "Bash", input });
+    } else if (name.includes("codesift") && [...CODESIFT_DISCOVERY_TOOLS].some((tool) => name.endsWith(`_${tool}`))) {
+      searches.push({ name, input: args });
+    }
+  }
+  return searches;
+}
+
+/** The unescaped markers cannot occur inside transcript text. */
+const TRANSCRIPT_MARKERS = [
+  '"type":"user"', '"type":"assistant"', '"type":"UserMessage"', '"type":"McpToolCall"', '"type":"CommandExecution"',
+  '"type":"USER_INPUT"', '"type":"PLANNER_RESPONSE"',
+];
 
 /**
  * Walk transcript lines from the newest ONCE for several term sets (one per new file): a search naming one of a set's
  * terms before the latest human prompt → true for it; the prompt first → false; `null` = could not tell. No terms: any
- * search counts. Reads Claude Code JSONL and Codex rollouts alike.
+ * search counts. Reads Claude Code, Codex and Antigravity transcripts.
  */
 export function searchedSinceLastPromptEach(linesNewestFirst: Iterable<string>, termSets: ReadonlyArray<readonly string[]>): Array<boolean | null> {
   const result: Array<boolean | null> = termSets.map(() => null);
@@ -231,11 +255,14 @@ export function searchedSinceLastPromptEach(linesNewestFirst: Iterable<string>, 
       continue;
     }
     const codex = codexEvent(entry);
-    let searches: Array<{ name: string; input: unknown }>;
+    let searches: SearchToolUse[];
     let prompt: boolean;
     if (codex) {
       prompt = codex.kind === "prompt";
       searches = codex.kind === "tool" && isSearchToolUse(codex.name, codex.input) ? [codex] : [];
+    } else if (entry.type === "USER_INPUT" || entry.type === "PLANNER_RESPONSE") {
+      searches = antigravitySearchesIn(entry);
+      prompt = entry.type === "USER_INPUT" && entry.source === "USER_EXPLICIT";
     } else {
       searches = searchesIn(entry);
       prompt = searches.length === 0 && isHumanPrompt(entry);
@@ -602,10 +629,11 @@ function denyReason(filePath: string, serverRunning: boolean, terms: readonly st
 
 interface WriteHookInput {
   filePath: string | null;
-  /** Codex `apply_patch`: every `*** Add File:` of the patch, absolute. Empty for a Claude `Write`. */
+  /** Codex `apply_patch`: every `*** Add File:` of the patch, absolute. Empty for single-file writes. */
   patchFiles: string[];
   transcriptPath: string | null;
   agentId: string | null;
+  antigravity?: true;
 }
 
 /** Strings of a tool payload that hold a Codex patch (`tool_input.command`, or `arguments` on other builds). */
@@ -651,9 +679,22 @@ export function parseWriteHookInput(raw: string): WriteHookInput {
   }
   if (!parsed || typeof parsed !== "object") return empty;
   const obj = parsed as Record<string, unknown>;
+  const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+  const call = obj["toolCall"];
+  if (call && typeof call === "object" && typeof obj["hookEventName"] === "string") {
+    const { name, args } = call as { name?: unknown; args?: Record<string, unknown> | null };
+    const path = str(args?.["Path"]);
+    if (obj["hookEventName"] !== "PreToolUse" || name !== "write_file" || !path) return empty;
+    const cwd = str(obj["cwd"]);
+    return {
+      ...empty,
+      filePath: isAbsolute(path) ? path : cwd ? resolve(cwd, path) : null,
+      transcriptPath: str(obj["transcriptPath"]),
+      antigravity: true,
+    };
+  }
   const input = decoded(obj["tool_input"]);
   const toolInput = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
   const filePath = str(toolInput["file_path"]);
   const patchFiles = filePath
     ? []
@@ -666,7 +707,7 @@ export async function handlePrecheckWrite(): Promise<void> {
     if (process.env["CODESIFT_SEARCH_FIRST"] === "0") return process.exit(0);
     const raw = readRawInput();
     if (!raw) return process.exit(0);
-    const { filePath, patchFiles, transcriptPath, agentId } = parseWriteHookInput(raw);
+    const { filePath, patchFiles, transcriptPath, agentId, antigravity } = parseWriteHookInput(raw);
     const created = (filePath ? [filePath] : patchFiles).filter((f) => isGatedNewFile(f) && isPathInIndexedRepo(f));
     if (!transcriptPath || created.length === 0) return process.exit(0);
     // A Codex thread's rollout is its own (subagents get theirs): only Claude keeps subagent transcripts beside the session's.
@@ -678,6 +719,10 @@ export async function handlePrecheckWrite(): Promise<void> {
     const [first, ...others] = unsearched;
     if (!first) return process.exit(0);
     const reason = denyReason(first, isCodesiftServerRunning(), relevantTerms(first), await existingCodeHint(first));
+    if (antigravity) {
+      process.stdout.write(JSON.stringify({ decision: "deny", reason }));
+      return process.exit(0);
+    }
     const alsoNew = others.length > 0 ? `\nAlso new in this patch, not looked up yet: ${others.map((f) => JSON.stringify(basename(f))).join(", ")}.` : "";
     denyTool(reason + alsoNew);
   } catch {
