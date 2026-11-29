@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.26.10] — 2026-11-30
+
+### Fixed
+
+- **Antigravity: the `precheck-write` deny also names an `rg` lookup.** agy without CodeSift MCP tools was
+  offered only MCP searches, could not comply and stopped without writing.
+
 ## [0.26.9] — 2026-11-30
 
 ### Fixed
