@@ -67,8 +67,7 @@ export function antigravityHooksPath(): string {
   return join(homedir(), ".gemini", "config", "hooks.json");
 }
 
-export async function setupAntigravityHooks(): Promise<boolean> {
-  const path = antigravityHooksPath();
+async function loadAntigravityHooks(path: string) {
   const original = await readHooksConfig(path);
   const root = parseJsonObject(original ?? "", path);
   const group = root["codesift"] ?? {};
@@ -80,6 +79,18 @@ export async function setupAntigravityHooks(): Promise<boolean> {
   if (!Array.isArray(preToolUse)) {
     throw new Error("Expected a PreToolUse list in the codesift hook group in " + path);
   }
+  return { original, root, codesift, preToolUse };
+}
+
+export async function setupAntigravityHooks(): Promise<boolean | { warning: string }> {
+  const path = antigravityHooksPath();
+  const config = await loadAntigravityHooks(path).catch((err: unknown) => ({
+    warning: "hooks.json unreadable, Antigravity hook not installed: " +
+      (err instanceof Error ? err.message : String(err)),
+  }));
+  if ("warning" in config) return config;
+
+  const { original, root, codesift, preToolUse } = config;
   const configured = preToolUse.some((entry: HookEntry | null) =>
     entry?.matcher === ANTIGRAVITY_PRECHECK_WRITE.matcher && Array.isArray(entry.hooks) &&
     entry.hooks.some((hook: unknown) => {

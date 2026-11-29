@@ -709,14 +709,40 @@ describe("setup", () => {
       expect(existsSync(hooksPath())).toBe(false);
     });
 
-    it("leaves an existing empty hooks file untouched in case another process is writing it", async () => {
+    it.each([
+      ["empty", "", "exists but is empty"],
+      ["whitespace-only", " \n\t", "exists but is empty"],
+      ["invalid JSON", '{"codesift":', "Failed to parse"],
+    ])("warns and leaves %s Antigravity hooks untouched", async (_name, original, reason) => {
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      const warning = lines.find((line) => line.includes("hooks.json unreadable, Antigravity hook not installed: "));
+      expect(warning).toContain(reason);
+      expect(lines).not.toContain("✓ hooks configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it("continues setup all through Kimi when Antigravity hooks are unreadable", async () => {
       await mkdir(hooksDir(), { recursive: true });
       await writeFile(hooksPath(), "");
+      const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      try {
+        vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
+        const { positional, flags } = parseArgs(["all", "--no-rules", "--no-git-hooks"]);
 
-      await expect(setupWithLines("antigravity", { hooks: true })).rejects.toThrow(/exists but is empty/);
+        await handleSetup(positional, flags);
 
-      expect(await readFile(hooksPath(), "utf-8")).toBe("");
-      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+        expect(output.mock.calls.flat().join("")).toContain("hooks.json unreadable, Antigravity hook not installed: ");
+        const kimi = JSON.parse(await readFile(join(tempHome, ".kimi-code", "mcp.json"), "utf-8"));
+        expectStdioCodesiftEntry(kimi.mcpServers.codesift);
+      } finally {
+        output.mockRestore();
+        vi.unstubAllEnvs();
+      }
     });
 
     it("creates mcp_config.json when none exists", async () => {

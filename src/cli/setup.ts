@@ -49,7 +49,7 @@ const PLATFORM_HANDLERS: Record<
   antigravity: setupAntigravity,
 };
 
-const PLATFORM_HOOK_INSTALLERS: Partial<Record<HookPlatform, () => Promise<void | boolean>>> = {
+const PLATFORM_HOOK_INSTALLERS: Partial<Record<HookPlatform, () => Promise<void | boolean | { warning: string }>>> = {
   claude: setupClaudeHooks,
   codex: setupCodexHooks,
   gemini: setupGeminiHooks,
@@ -72,7 +72,10 @@ function requirePlatformHandler(
 export async function setupHooksForPlatform(platform: HookPlatform): Promise<void> {
   const installer = PLATFORM_HOOK_INSTALLERS[platform];
   if (installer) {
-    await installer();
+    const result = await installer();
+    if (typeof result === "object") {
+      console.warn(result.warning);
+    }
   }
 }
 
@@ -156,6 +159,10 @@ export async function formatSetupLines(
       return lines;
     }
     const changed = await hookInstaller();
+    if (typeof changed === "object") {
+      lines.push("⚠️ " + changed.warning);
+      return lines;
+    }
     const hookPaths: Record<string, string> = {
       claude: join(homedir(), ".claude", "settings.json"),
       codex: join(process.env["CODEX_HOME"] ?? join(homedir(), ".codex"), "hooks.json"),
