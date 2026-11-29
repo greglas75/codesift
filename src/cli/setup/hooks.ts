@@ -61,13 +61,14 @@ export function ensureHookEntry(hooks: HooksSection, event: string, entry: HookE
   }
 }
 
-export function hasCodesiftHook(entries: HookEntry[]): boolean {
+export function hasCodesiftHook(entries: Array<HookEntry | null>, commandMarker = "codesift"): boolean {
   return entries.some((entry) =>
-    (entry.hooks as Array<Record<string, unknown>>)?.some?.((hook) =>
+    Array.isArray(entry?.hooks) && entry.hooks.some((hook: unknown) =>
       typeof hook === "object" &&
       hook !== null &&
-      typeof hook["command"] === "string" &&
-      (hook["command"] as string).includes("codesift"),
+      "command" in hook &&
+      typeof hook.command === "string" &&
+      hook.command.includes(commandMarker),
     ),
   );
 }

@@ -91,13 +91,11 @@ export async function setupAntigravityHooks(): Promise<boolean | { warning: stri
   if ("warning" in config) return config;
 
   const { original, root, codesift, preToolUse } = config;
-  const configured = preToolUse.some((entry: HookEntry | null) =>
-    entry?.matcher === ANTIGRAVITY_PRECHECK_WRITE.matcher && Array.isArray(entry.hooks) &&
-    entry.hooks.some((hook: unknown) => {
-      const action = hook as { type?: unknown; command?: unknown } | null;
-      return action?.type === "command" && action.command === ANTIGRAVITY_PRECHECK_COMMAND;
-    }),
-  );
+  const configured = Object.values(root).some((group) => {
+    if (!group || typeof group !== "object" || !("PreToolUse" in group)) return false;
+    // A direct Node invocation can omit "codesift" from the command entirely.
+    return Array.isArray(group.PreToolUse) && hasCodesiftHook(group.PreToolUse, "precheck-write");
+  });
   if (configured) {
     return false;
   }

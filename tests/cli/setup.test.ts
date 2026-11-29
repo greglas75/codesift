@@ -673,7 +673,13 @@ describe("setup", () => {
     it("backs up the existing hooks and keeps their group order and owner-only mode", async () => {
       const orca = {
         PreInvocation: [{ type: "command", command: "orca-status", timeout: 10 }],
-        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "orca-tool-status", timeout: 10 }] }],
+        PreToolUse: [{
+          matcher: "*",
+          hooks: [
+            { type: "command", command: "orca-tool-status", timeout: 10 },
+            { type: "command", command: "codesift precheck-read --stdin", timeout: 10 },
+          ],
+        }],
       };
       const other = { PreInvocation: [{ type: "command", command: "track-invocation", timeout: 10 }] };
       const original = JSON.stringify({ "orca-status": orca, "other-hook": other });
@@ -695,6 +701,23 @@ describe("setup", () => {
     it("reports that the hook is already configured and leaves its bytes untouched on rerun", async () => {
       await setupWithLines("antigravity", { hooks: true });
       const original = JSON.stringify(JSON.parse(await readFile(hooksPath(), "utf-8")));
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(lines).toContain("✓ hooks already configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it.each([
+      ["a Node invocation", "codesift", "write_file", "node /x/dist/cli.js precheck-write --stdin"],
+      ["a broader matcher in another group", "custom", "write_file|edit_file", "codesift precheck-write --stdin"],
+    ])("does not duplicate an existing write precheck with %s", async (_name, group, matcher, command) => {
+      const original = JSON.stringify({
+        [group]: { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 10 }] }] },
+      });
+      await mkdir(hooksDir(), { recursive: true });
       await writeFile(hooksPath(), original);
 
       const { lines } = await setupWithLines("antigravity", { hooks: true });
