@@ -635,9 +635,16 @@ async function existingCodeHint(filePath: string): Promise<string | null> {
   }
 }
 
-function denyReason(filePath: string, serverRunning: boolean, terms: readonly string[], existing: string | null = null): string {
+/**
+ * `shellToo`: the agent may have no CodeSift tools (agy loads MCP lazily and on some hosts has none), so the message
+ * also offers the shell lookup that unlocks the gate — offering only MCP tools left agy with no way forward.
+ */
+function denyReason(
+  filePath: string, serverRunning: boolean, terms: readonly string[], existing: string | null = null, shellToo = false,
+): string {
   const stem = basename(filePath).replace(/\.[^.]+$/, "");
   const dir = basename(dirname(filePath));
+  const shell = `  rg -n "${terms[0] ?? stem}" ${JSON.stringify(dirname(filePath))}  — shell lookup, counts the same`;
   const lookups = serverRunning
     ? `  search_symbols(query="${stem}")                 — same name or shape\n` +
       `  semantic_search(query="<what the new code does>") — same job under another name\n` +
@@ -647,6 +654,7 @@ function denyReason(filePath: string, serverRunning: boolean, terms: readonly st
     `New source file ${JSON.stringify(stem + extname(filePath))}: check whether this already exists before creating it.\n` +
     (existing ? `${existing}\n` : "") +
     `${lookups}\n` +
+    (shellToo && serverRunning ? `${shell}\n` : "") +
     `Reuse or extend what you find; if nothing fits, write the file again — one lookup since the last prompt ` +
     (terms.length ? `whose query names this code (${terms.map((t) => JSON.stringify(t)).join(" or ")}) unlocks it.\n` : `unlocks it.\n`) +
     `(CODESIFT_SEARCH_FIRST=0 turns this gate off.)`
@@ -745,7 +753,7 @@ export async function handlePrecheckWrite(): Promise<void> {
     const unsearched = created.filter((_, i) => verdicts[i] === false);
     const [first, ...others] = unsearched;
     if (!first) return process.exit(0);
-    const reason = denyReason(first, isCodesiftServerRunning(), relevantTerms(first), await existingCodeHint(first));
+    const reason = denyReason(first, isCodesiftServerRunning(), relevantTerms(first), await existingCodeHint(first), antigravity === true);
     if (antigravity) {
       process.stdout.write(JSON.stringify({ decision: "deny", reason }));
       return process.exit(0);

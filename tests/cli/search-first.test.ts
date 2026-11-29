@@ -754,7 +754,22 @@ describe("handlePrecheckWrite", () => {
       expect(stdout).toBe(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
       }));
-      expect(agyOutput).toBe(JSON.stringify({ decision: "deny", reason }));
+      const agy = JSON.parse(agyOutput) as Record<string, unknown>;
+      expect(Object.keys(agy)).toEqual(["decision", "reason"]);
+      expect(agy["decision"]).toBe("deny");
+      // Same message plus the shell-lookup line agy gets (see the next test).
+      expect((agy["reason"] as string).split("\n").filter((l) => !l.includes("rg -n"))).toEqual(reason.split("\n"));
+    });
+
+    // Bug 2026-11-30 (asroc-dev): agy without CodeSift MCP tools was only offered search_symbols & co. and stopped.
+    it("offers agy a shell lookup that unlocks the gate, while Claude's message stays MCP-only", async () => {
+      await runAgy(join(fixtures, "transcript-no-search.jsonl"));
+      const agyReason = JSON.parse(stdout).reason as string;
+      stdout = "";
+      await run(join(repo, "src", "format-percent.ts"), transcript(prompt("create a formatter")));
+      const claudeReason = JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason as string;
+      expect(agyReason).toContain(`rg -n "format" ${JSON.stringify(join(repo, "src"))}`);
+      expect(claudeReason).not.toContain("rg -n");
     });
 
     it.each([
