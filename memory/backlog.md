@@ -427,3 +427,9 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
   why in the hint. Regression: `cd ~/DEV && rg -l foo .` passes; `rg foo src/` inside an indexed repo is still
   blocked.
 - Source: zuvo-plugin session 2026-10-18 (observed twice).
+- Source: zuvo-plugin session 2026-10-18 (observed twice).
+
+## B-20261129-BOUNDARIES-COMPLEXITY-TIMEOUT-LARGE-APP check_boundaries / analyze_complexity time out at 90 s on a 2,333-file app (2026-11-21)
+- **What:** during an architecture review of tgm-survey-platform `apps/runner` (2,333 files), `check_boundaries` and `analyze_complexity` with the app as scope hit the 90 s tool timeout and returned nothing; the agent fell back to madge/manual reads.
+- **Fix:** stream or paginate results (`token_budget`/`max_files`), or return partial results with a `[truncated]` marker before the timeout instead of failing.
+- Source: tgm-survey-platform architecture review 2026-11-21 (Codex lanes).
