@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 0.26.8
+## [0.26.8] — 2026-11-30
 
 ### Added
 
@@ -12,6 +12,9 @@
 
 ### Fixed
 
+- **Antigravity setup continues when hooks are unreadable.** `codesift setup antigravity` and
+  `codesift setup all` warn and leave empty, whitespace-only, or invalid
+  `~/.gemini/config/hooks.json` files untouched.
 - **`codesift setup codex` preserves the configured MCP transport** when no transport is requested,
   including with `--force`. Older HTTP URLs gain `client=codex` without changing the daemon address.
 
