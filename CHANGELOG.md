@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## 0.26.8
+
+### Added
+
+- **Antigravity CLI support for `precheck-write`.** The hook checks new source files against
+  shell and CodeSift lookups since the last explicit user prompt. `codesift setup antigravity`
+  installs the hook in `~/.gemini/config/hooks.json` and backs up existing hooks before adding it.
+
+### Fixed
+
+- **`codesift setup codex` preserves the configured MCP transport** when no transport is requested,
+  including with `--force`. Older HTTP URLs gain `client=codex` without changing the daemon address.
+
 ## [0.26.7] — 2026-11-29
 
 Codex agents now get the search-first gate too.
