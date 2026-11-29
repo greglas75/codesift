@@ -89,7 +89,7 @@ async function handleSetup(args: string[], flags: Flags): Promise<void> {
     : (getBoolFlag(flags, "git-hooks") ?? hooks);
   // --http points the client at the shared `codesift serve` daemon (one process
   // per machine) instead of spawning a stdio server per editor window.
-  const http = getBoolFlag(flags, "http") ?? false;
+  const http = getBoolFlag(flags, "http");
   const port = getNumFlag(flags, "port");
   // A SHARED daemon needs a host and a token; without these `--http` could only
   // ever mean "the daemon on this machine", which defeats the point of having
@@ -113,7 +113,8 @@ async function handleSetup(args: string[], flags: Flags): Promise<void> {
   // project on the machine.
   const projectScope = getBoolFlag(flags, "project") ?? false;
   const options = {
-    hooks, rules, force, gitHooks, http,
+    hooks, rules, force, gitHooks,
+    ...(http !== undefined ? { http } : {}),
     ...(projectScope ? { projectScope: true, cwd: process.cwd() } : http ? { cwd: null } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(daemonHost ? { host: daemonHost } : {}),

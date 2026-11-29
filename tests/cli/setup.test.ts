@@ -125,13 +125,15 @@ describe("setup", () => {
       });
     });
 
-    it("adds the missing client ID without replacing a legacy HTTP endpoint or its settings", async () => {
+    it.each([
+      ["single-quoted URL with an existing query and fragment", "url", "'", "https://daemon.example.test:8443/custom/mcp?cwd=%2Fwork%20tree#endpoint", "&"],
+      ["double-quoted URL with an apostrophe and ampersand in its path", '"url"', '"', "https://daemon.example.test/tenant's/mcp&client=path#endpoint", "?"],
+    ])("adds the missing client ID without replacing a legacy HTTP endpoint or its settings (%s)", async (_name, key, quote, oldUrl, separator) => {
       const configDir = join(tempHome, ".codex");
       const configPath = join(configDir, "config.toml");
-      const oldUrl = "https://daemon.example.test:8443/custom/mcp?cwd=%2Fwork%20tree#endpoint";
       const original = [
         "[mcp_servers.codesift]",
-        `  url = '${oldUrl}' # shared daemon`,
+        `  ${key} = ${quote}${oldUrl}${quote} # shared daemon`,
         "startup_timeout_sec = 45",
         "required = true",
         'default_tools_approval_mode = "approve"',
@@ -145,7 +147,7 @@ describe("setup", () => {
       await runCodexSetup();
 
       expect(await readFile(configPath, "utf-8"))
-        .toBe(original.replace("#endpoint", "&client=codex#endpoint"));
+        .toBe(original.replace("#endpoint", `${separator}client=codex#endpoint`));
     });
 
     it("creates config.toml when none exists", async () => {
