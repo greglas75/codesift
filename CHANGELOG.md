@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.26.9] — 2026-11-30
+
+### Fixed
+
+- **Antigravity: CodeSift lookups through `call_mcp_tool` now unlock `precheck-write`.** agy loads MCP tools
+  lazily and sends a search as `call_mcp_tool {ServerName, ToolName, Arguments}`; the gate ignored it, so after
+  following its own deny hint agy could not create any new source file.
+
 ## [0.26.8] — 2026-11-30
 
 ### Added
