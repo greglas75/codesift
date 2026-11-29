@@ -16,7 +16,7 @@ import {
 } from "./setup/codex.js";
 import { setupCursor } from "./setup/cursor.js";
 import { setupKimi } from "./setup/kimi.js";
-import { setupAntigravity, setupGemini, setupGeminiHooks } from "./setup/gemini.js";
+import { antigravityHooksPath, setupAntigravity, setupAntigravityHooks, setupGemini, setupGeminiHooks } from "./setup/gemini.js";
 import { buildJsonServerEntry, daemonHttpUrl } from "./setup/mcp.js";
 import { installGlobalClaudeMd, installRules } from "./setup/rules.js";
 import type { InstallRulesResult, SetupOptions, SetupResult } from "./setup/types.js";
@@ -49,10 +49,11 @@ const PLATFORM_HANDLERS: Record<
   antigravity: setupAntigravity,
 };
 
-const PLATFORM_HOOK_INSTALLERS: Partial<Record<HookPlatform, () => Promise<void>>> = {
+const PLATFORM_HOOK_INSTALLERS: Partial<Record<HookPlatform, () => Promise<void | boolean | { warning: string }>>> = {
   claude: setupClaudeHooks,
   codex: setupCodexHooks,
   gemini: setupGeminiHooks,
+  antigravity: setupAntigravityHooks,
   cline: setupClineHooks,
 };
 
@@ -71,7 +72,10 @@ function requirePlatformHandler(
 export async function setupHooksForPlatform(platform: HookPlatform): Promise<void> {
   const installer = PLATFORM_HOOK_INSTALLERS[platform];
   if (installer) {
-    await installer();
+    const result = await installer();
+    if (typeof result === "object") {
+      console.warn(result.warning);
+    }
   }
 }
 
@@ -154,14 +158,19 @@ export async function formatSetupLines(
     if (!hookInstaller) {
       return lines;
     }
-    await hookInstaller();
+    const changed = await hookInstaller();
+    if (typeof changed === "object") {
+      lines.push("⚠️ " + changed.warning);
+      return lines;
+    }
     const hookPaths: Record<string, string> = {
       claude: join(homedir(), ".claude", "settings.json"),
       codex: join(process.env["CODEX_HOME"] ?? join(homedir(), ".codex"), "hooks.json"),
       gemini: join(homedir(), ".gemini", "settings.json"),
+      antigravity: antigravityHooksPath(),
     };
     const hooksPath = hookPaths[platform] ?? "hooks";
-    lines.push("✓ hooks configured " + hooksPath);
+    lines.push((changed === false ? "✓ hooks already configured " : "✓ hooks configured ") + hooksPath);
     const codeMarker = String.fromCharCode(96);
     lines.push(
       "  ↳ wiki: run " +

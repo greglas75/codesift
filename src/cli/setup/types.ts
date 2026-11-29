@@ -18,7 +18,7 @@ export interface SetupOptions {
   force?: boolean;
   /** Install the shared post-commit hook when editor hooks are enabled. */
   gitHooks?: boolean;
-  /** Write shared-daemon HTTP client config instead of stdio config. */
+  /** Select shared-daemon HTTP (true) or stdio (false). Omit to keep Codex's existing transport. */
   http?: boolean;
   /**
    * Project directory to pin into the daemon URL. Defaults to the CWD.

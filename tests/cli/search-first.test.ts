@@ -265,6 +265,20 @@ describe("parseWriteHookInput", () => {
     const parsed = parseWriteHookInput(JSON.stringify({ transcript_path: "/t.jsonl", tool_input: { file_path: "/r/a.ts", content: "*** Begin Patch\n*** Add File: b.ts" } }));
     expect(parsed).toEqual({ filePath: "/r/a.ts", patchFiles: [], transcriptPath: "/t.jsonl", agentId: null });
   });
+
+  it.each([
+    ["uses the first workspace when cwd is missing", { workspacePaths: ["/work/first", "/work/second"] }, resolve("/work/first", "src/format-percent.ts")],
+    ["prefers cwd when it is present", { cwd: "/work/current", workspacePaths: ["/work/first"] }, resolve("/work/current", "src/format-percent.ts")],
+    ["leaves the write ungated when neither base exists", {}, null],
+  ] as const)("for a relative Antigravity write, %s", (_label, base, expectedPath) => {
+    const raw = JSON.stringify({
+      hookEventName: "PreToolUse",
+      toolCall: { name: "write_file", args: { Path: "src/format-percent.ts" } },
+      ...base,
+    });
+
+    expect(parseWriteHookInput(raw).filePath).toBe(expectedPath);
+  });
 });
 
 describe("readLinesBackward", () => {
@@ -715,6 +729,76 @@ describe("handlePrecheckWrite", () => {
       });
       await handlePrecheckWrite();
       expect(denied()).toBe(true);
+    });
+  });
+
+  describe("Antigravity write_file", () => {
+    const fixtures = join(import.meta.dirname, "..", "fixtures", "agy");
+    const runAgy = async (transcriptPath: string, path = join(repo, "src", "format-percent.ts"), name = "write_file") => {
+      const payload = JSON.parse(readFileSync(join(fixtures, "pre-tool-use-write.json"), "utf-8"));
+      process.env["HOOK_TOOL_INPUT"] = JSON.stringify({
+        ...payload, cwd: repo, transcriptPath,
+        toolCall: { ...payload.toolCall, name, args: { ...payload.toolCall.args, Path: path } },
+      });
+      await handlePrecheckWrite();
+    };
+
+    it("denies when the transcript contains only a read, tool output and the pending write, using Antigravity's decision format", async () => {
+      await runAgy(join(fixtures, "transcript-no-search.jsonl"));
+      const agyOutput = stdout;
+      expect(exitCode).toBe(0);
+      stdout = "";
+      await run(join(repo, "src", "format-percent.ts"), transcript(prompt("create a formatter")));
+      const reason = JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason as string;
+      expect(reason).toContain('New source file "format-percent.ts"');
+      expect(stdout).toBe(JSON.stringify({
+        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+      }));
+      expect(agyOutput).toBe(JSON.stringify({ decision: "deny", reason }));
+    });
+
+    it.each([
+      ["before the latest explicit prompt", "transcript-search-before-latest-prompt.jsonl"],
+      ["for another file", "transcript-unrelated-search.jsonl"],
+    ])("denies a cwd-relative write when the only search was %s", async (_label, fixture) => {
+      await runAgy(join(fixtures, fixture), "src/format-percent.ts");
+      expect(JSON.parse(stdout)).toMatchObject({ decision: "deny", reason: expect.stringContaining("format-percent.ts") });
+      expect(exitCode).toBe(0);
+    });
+
+    it("leaves stdout empty after a shell lookup even with a system-sourced USER_INPUT and pending write after it", async () => {
+      await runAgy(join(fixtures, "transcript-search-before-write.jsonl"));
+      expect(stdout).toBe("");
+      expect(exitCode).toBe(0);
+    });
+
+    it.each(["mcp_codesift_search_text", "codesift__search_text"])("accepts a relevant %s lookup", (name) => {
+      const user = '{"source":"USER_EXPLICIT","type":"USER_INPUT"}';
+      const planner = JSON.stringify({
+        source: "MODEL", type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "read_file" }, { name, args: { query: "formatPercent" } }],
+      });
+      expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
+    });
+
+    it("does not credit an earlier lookup across a spaced Antigravity user prompt", () => {
+      const user = '{"source":"USER_EXPLICIT","type": "USER_INPUT"}';
+      const planner = '{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg formatPercent src"}}]}';
+
+      expect(searchedSinceLastPrompt([user, planner], ["format", "percent"])).toBe(false);
+    });
+
+    it("credits a lookup in a spaced Antigravity planner response after the prompt", () => {
+      const user = '{"source":"USER_EXPLICIT","type":"USER_INPUT"}';
+      const planner = '{"type": "PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg formatPercent src"}}]}';
+
+      expect(searchedSinceLastPrompt([planner, user], ["format", "percent"])).toBe(true);
+    });
+
+    it("leaves stdout empty for edit_file even if its path does not exist", async () => {
+      await runAgy(join(fixtures, "transcript-no-search.jsonl"), undefined, "edit_file");
+      expect(stdout).toBe("");
+      expect(exitCode).toBe(0);
     });
   });
 

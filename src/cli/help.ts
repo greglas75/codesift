@@ -580,7 +580,7 @@ Platforms:
   claude        Add to ~/.claude.json + rules + hooks (Claude Code)
   cursor        Add to ~/.cursor/mcp.json + .cursor/rules/codesift.mdc (Cursor IDE)
   gemini        Add to ~/.gemini/settings.json + GEMINI.md rules (Gemini CLI)
-  antigravity   Add to ~/.gemini/antigravity/mcp_config.json (Google Antigravity)
+  antigravity   Add to ~/.gemini/antigravity/mcp_config.json + CLI write hook
   all       Configure all platforms at once
 
 Options:
@@ -598,6 +598,7 @@ Options:
   --http        Point the client at the shared 'codesift serve' daemon (one
                 process per machine — embeddings load once for all windows)
                 instead of a stdio server per window. Run 'codesift serve' too.
+                Codex keeps its existing transport when this flag is omitted.
   --port N      Daemon port for --http URL (default 7077)
   --host H      Daemon host for --http URL (default 127.0.0.1)
   --scheme S    http (default) or https for the --http URL

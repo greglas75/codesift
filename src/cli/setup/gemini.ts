@@ -1,8 +1,9 @@
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SetupOptions, SetupResult } from "./types.js";
-import { ensureDir } from "./fs.js";
-import { hasCodesiftHook, loadHooksSection, saveHooksSection, type HookEntry } from "./hooks.js";
+import { ensureDir, parseJsonObject, SECRET_FILE_MODE, writeJsonFile } from "./fs.js";
+import { hasCodesiftHook, loadHooksSection, readHooksConfig, saveHooksSection, type HookEntry } from "./hooks.js";
 import { setupJsonPlatform } from "./mcp.js";
 
 const GEMINI_CONFIG = { configDirName: ".gemini", configFileName: "settings.json" };
@@ -54,6 +55,59 @@ export function setupGemini(options?: SetupOptions): Promise<SetupResult> {
 
 export function setupAntigravity(options?: SetupOptions): Promise<SetupResult> {
   return setupJsonPlatform("antigravity", ANTIGRAVITY_CONFIG, options);
+}
+
+const ANTIGRAVITY_PRECHECK_COMMAND = "codesift precheck-write --stdin";
+const ANTIGRAVITY_PRECHECK_WRITE: HookEntry = {
+  matcher: "write_file",
+  hooks: [{ type: "command", command: ANTIGRAVITY_PRECHECK_COMMAND, timeout: 10 }],
+};
+
+export function antigravityHooksPath(): string {
+  return join(homedir(), ".gemini", "config", "hooks.json");
+}
+
+async function loadAntigravityHooks(path: string) {
+  const original = await readHooksConfig(path);
+  const root = parseJsonObject(original ?? "", path);
+  const group = root["codesift"] ?? {};
+  if (typeof group !== "object" || Array.isArray(group)) {
+    throw new Error("Expected an object for the codesift hook group in " + path);
+  }
+  const codesift = group as Record<string, unknown>;
+  const preToolUse = codesift["PreToolUse"] ?? [];
+  if (!Array.isArray(preToolUse)) {
+    throw new Error("Expected a PreToolUse list in the codesift hook group in " + path);
+  }
+  return { original, root, codesift, preToolUse };
+}
+
+export async function setupAntigravityHooks(): Promise<boolean | { warning: string }> {
+  const path = antigravityHooksPath();
+  const config = await loadAntigravityHooks(path).catch((err: unknown) => ({
+    warning: "hooks.json unreadable, Antigravity hook not installed: " +
+      (err instanceof Error ? err.message : String(err)),
+  }));
+  if ("warning" in config) return config;
+
+  const { original, root, codesift, preToolUse } = config;
+  const configured = Object.values(root).some((group) => {
+    if (!group || typeof group !== "object" || !("PreToolUse" in group)) return false;
+    // A direct Node invocation can omit "codesift" from the command entirely.
+    return Array.isArray(group.PreToolUse) && hasCodesiftHook(group.PreToolUse, "precheck-write");
+  });
+  if (configured) {
+    return false;
+  }
+
+  await ensureDir(dirname(path));
+  if (original !== null) {
+    await writeFile(`${path}.bak-${Date.now()}`, original, { mode: SECRET_FILE_MODE, flag: "wx" });
+  }
+  codesift["PreToolUse"] = [...preToolUse, ANTIGRAVITY_PRECHECK_WRITE];
+  root["codesift"] = codesift;
+  await writeJsonFile(path, root);
+  return true;
 }
 
 export async function setupGeminiHooks(): Promise<void> {
