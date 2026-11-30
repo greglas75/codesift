@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
-import { parseArgs, getBoolFlag, die } from "./cli/args.js";
+import { parseArgs, getBoolFlag, die, isWatchRequested } from "./cli/args.js";
 import { MAIN_HELP, COMMAND_HELP } from "./cli/help.js";
 import { COMMAND_MAP } from "./cli/commands.js";
 
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   // `index --watch` keeps a file watcher alive. Watching used to be the default, and agents and
   // scripts that ran `codesift index <path>` expecting it to finish hung for hours (#124).
   // `index-repo` never watches (remote clones are indexed with watch: false).
-  if (command === "index" && getBoolFlag(flags, "watch") === true) {
+  if (command === "index" && isWatchRequested(flags)) {
     keepProcessAlive = true;
   }
 

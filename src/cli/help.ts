@@ -110,7 +110,8 @@ Arguments:
 Options:
   --incremental     Only re-index changed files
   --include-paths   Comma-separated path prefixes to include
-  --watch           Keep running and re-index files as they change (default: exit when done)`,
+  --watch           Keep running and re-index files as they change (default: exit when done)
+  --no-watch        Exit when done (the default; wins over --watch)`,
 
   "index-repo": `codesift index-repo <url> [options]
 

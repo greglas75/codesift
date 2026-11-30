@@ -1,5 +1,5 @@
 import type { Flags } from "./args.js";
-import { getFlag, getBoolFlag, requireArg, parseCommaSeparated, output } from "./args.js";
+import { getFlag, getBoolFlag, requireArg, parseCommaSeparated, output, isWatchRequested } from "./args.js";
 
 // Moved beside the markers it scans for; re-exported for existing importers.
 export { scanEmbeddingMarker } from "./embed-child-marker.js";
@@ -48,7 +48,7 @@ async function handleIndex(args: string[], flags: Flags): Promise<void> {
   // Keep onnxruntime out of THIS process; the embedding runs in a child below.
   process.env["CODESIFT_EMBED_OUT_OF_PROCESS"] = "1";
 
-  const watching = getBoolFlag(flags, "watch") === true && getBoolFlag(flags, "no-watch") !== true;
+  const watching = isWatchRequested(flags);
   const result = await indexFolder(path, {
     incremental: getBoolFlag(flags, "incremental"),
     include_paths: parseCommaSeparated(flags, "include-paths"),

@@ -1,4 +1,4 @@
-import { parseArgs, getFlag, getBoolFlag, getNumFlag, output, requireArg } from "../../src/cli/args.js";
+import { parseArgs, getFlag, getBoolFlag, getNumFlag, output, requireArg, isWatchRequested } from "../../src/cli/args.js";
 import { vi, type MockInstance } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -16,6 +16,12 @@ describe("parseArgs", () => {
     const result = parseArgs(["--verbose", "--compact"]);
     expect(result.flags).toEqual({ verbose: true, compact: true });
     expect(result.positional).toEqual([]);
+  });
+
+  it("does not swallow the path after --watch as the flag's value", () => {
+    const result = parseArgs(["index", "--watch", "./repo"]);
+    expect(result.positional).toEqual(["index", "./repo"]);
+    expect(result.flags).toEqual({ watch: true });
   });
 
   it("extracts string flags with values", () => {
@@ -226,5 +232,18 @@ describe("requireArg", () => {
     requireArg(["only-one"], 2, "file");
     expect(stderrSpy).toHaveBeenCalledWith("Error: Missing required argument: <file>\n");
     expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("isWatchRequested", () => {
+  // The CLI keep-alive and the indexer share this predicate; when they disagreed,
+  // `--watch --no-watch` started no watcher yet kept the process alive forever.
+  it.each([
+    ["no flag (the default exits)", [], false],
+    ["--watch", ["--watch"], true],
+    ["--no-watch", ["--no-watch"], false],
+    ["--watch --no-watch (no-watch wins)", ["--watch", "--no-watch"], false],
+  ])("%s", (_name, argv, expected) => {
+    expect(isWatchRequested(parseArgs(argv as string[]).flags)).toBe(expected);
   });
 });
