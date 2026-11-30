@@ -81,7 +81,9 @@ describe.skipIf(!native)("native DatabaseSync matches node:sqlite", () => {
     };
     const ours = options(nativeDatabaseSyncCtor(native!));
     const theirs = options(DatabaseSync);
-    const notSqlVisible = /^(COMPILER=|ATOMIC_INTRINSICS=|DEFAULT_MEMSTATUS=|ENABLE_PREUPDATE_HOOK$|ENABLE_SESSION$|ENABLE_UNLOCK_NOTIFY$|ENABLE_RBU$|MAX_VARIABLE_NUMBER=)/;
+    // MAX_SCHEMA= is a size cap SQLite 3.54 introduced (Node 24.22 reports 10000000); the bundled
+    // 3.53 has no such cap at all, so ours accepts every schema node's does — the safe direction.
+    const notSqlVisible = /^(COMPILER=|ATOMIC_INTRINSICS=|DEFAULT_MEMSTATUS=|ENABLE_PREUPDATE_HOOK$|ENABLE_SESSION$|ENABLE_UNLOCK_NOTIFY$|ENABLE_RBU$|MAX_VARIABLE_NUMBER=|MAX_SCHEMA=)/;
     const missing = [...theirs].filter((o) => !ours.has(o) && !notSqlVisible.test(o));
     expect(missing).toEqual([]);
     const limit = (set: Set<string>) => Number([...set].find((o) => o.startsWith("MAX_VARIABLE_NUMBER="))?.split("=")[1] ?? 999);
