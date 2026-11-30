@@ -48,10 +48,13 @@ async function handleIndex(args: string[], flags: Flags): Promise<void> {
   // Keep onnxruntime out of THIS process; the embedding runs in a child below.
   process.env["CODESIFT_EMBED_OUT_OF_PROCESS"] = "1";
 
+  const watching = getBoolFlag(flags, "watch") === true && getBoolFlag(flags, "no-watch") !== true;
   const result = await indexFolder(path, {
     incremental: getBoolFlag(flags, "incremental"),
     include_paths: parseCommaSeparated(flags, "include-paths"),
-    watch: getBoolFlag(flags, "no-watch") === true ? false : undefined,
+    // Opt-in (#124): a one-shot command that never returned read as a hang to every caller that
+    // did not know about --no-watch. `--no-watch` is still accepted and is now the default.
+    watch: watching,
   });
 
   // Any in-process embedding scheduled before the opt-out (or by another code
@@ -66,16 +69,14 @@ async function handleIndex(args: string[], flags: Flags): Promise<void> {
 
   output(result, flags);
 
-  // Without `--no-watch` this command does not return: the watcher keeps the
-  // event loop alive so the index stays current. That is the intended default,
-  // but a process that prints a finished-looking result and then sits there is
-  // indistinguishable from a hang — long enough that I read it as one and spent
-  // a `timeout 240` proving otherwise, on a run whose indexing took 125 ms. Say
-  // which of the two it is. On stderr, so `codesift index … | jq` still works.
-  if (getBoolFlag(flags, "no-watch") !== true) {
+  // With `--watch` this command does not return: the watcher keeps the event
+  // loop alive so the index stays current. A process that prints a
+  // finished-looking result and then sits there is indistinguishable from a
+  // hang, so say which of the two it is. On stderr, so `… | jq` still works.
+  if (watching) {
     console.error(
       `[codesift] watching ${root ?? path} for changes — Ctrl-C to stop, `
-      + "or re-run with --no-watch to exit when indexing finishes.",
+      + "or re-run without --watch to exit when indexing finishes.",
     );
   }
 }

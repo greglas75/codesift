@@ -87,8 +87,10 @@ async function main(): Promise<void> {
     die(`Unknown command: ${command}. Run 'codesift --help' for available commands.`);
   }
 
-  // `index` / `index-repo` keep a file watcher alive unless --no-watch is set.
-  if ((command === "index" || command === "index-repo") && getBoolFlag(flags, "no-watch") !== true) {
+  // `index --watch` keeps a file watcher alive. Watching used to be the default, and agents and
+  // scripts that ran `codesift index <path>` expecting it to finish hung for hours (#124).
+  // `index-repo` never watches (remote clones are indexed with watch: false).
+  if (command === "index" && getBoolFlag(flags, "watch") === true) {
     keepProcessAlive = true;
   }
 
