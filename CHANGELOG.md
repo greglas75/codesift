@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.26.11] — 2026-12-01
+
+### Fixed
+
+- **macOS gets the native core again.** GitHub stopped serving the `macos-14` runner label, both
+  macOS native jobs were cancelled in 1 s, and 0.26.5–0.26.10 shipped without
+  `@codesift/core-darwin-*`. On a Mac those versions ran on the TypeScript fallback — and a daemon
+  pinned to `CODESIFT_NATIVE_STORE=1` failed every tool call with `no binary for this platform`.
+  The release now builds on `macos-15`, refuses to publish without `darwin-arm64` and
+  `linux-x64-gnu`, and smoke-tests the published package on macOS and Linux (native core loaded,
+  index + search with `CODESIFT_NATIVE=1`).
+
 ## [0.26.10] — 2026-11-30
 
 ### Fixed
