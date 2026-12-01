@@ -13,13 +13,15 @@ VERSION="${1:?usage: release-smoke.sh <version>}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The registry can take a few minutes to serve a version it just accepted.
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if npm install --prefix "$WORK/prefix" --ignore-scripts --no-audit --no-fund \
+# The registry can take a few minutes to serve a version it just accepted, and npm caches the
+# "no such version" packument for ~5 min — without --prefer-online every retry hit that cache
+# (0.26.11: ten retries over 5 min, all ETARGET, while the version was live).
+for attempt in $(seq 1 20); do
+  if npm install --prefer-online --prefix "$WORK/prefix" --ignore-scripts --no-audit --no-fund \
        "codesift-mcp@$VERSION" >"$WORK/npm.log" 2>&1; then
     break
   fi
-  if [ "$attempt" -eq 10 ]; then
+  if [ "$attempt" -eq 20 ]; then
     tail -20 "$WORK/npm.log" >&2
     echo "FAIL: codesift-mcp@$VERSION did not install" >&2
     exit 1
