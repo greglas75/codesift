@@ -38,9 +38,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { tag: darwin-arm64, os: macos-14 }
+          # macos-15, not macos-14: GitHub stopped serving the macos-14 label ("The configuration
+          # 'macos-14-arm64-us-default' is not supported"), both jobs were cancelled in 1 s, and
+          # 0.26.5–0.26.10 shipped with no macOS binary.
+          - { tag: darwin-arm64, os: macos-15 }
           # Cross-compiled on Apple silicon: Intel macOS runners are being retired.
-          - { tag: darwin-x64, os: macos-14, target: x86_64-apple-darwin }
+          - { tag: darwin-x64, os: macos-15, target: x86_64-apple-darwin }
           # 22.04 rather than latest: the binary links the runner's glibc, and an older one keeps it
           # loadable on more distributions.
           - { tag: linux-x64-gnu, os: ubuntu-22.04 }
@@ -130,6 +133,19 @@ jobs:
         with:
           pattern: native-*
           path: native-artifacts
+      # The platforms the owner's machines run on (the Mac, ryzen-dev and the farm) are NOT optional:
+      # a release without them silently degrades every daemon there, and one pinned to
+      # CODESIFT_NATIVE_STORE=1 fails every tool call. Other platforms still degrade to TypeScript.
+      - name: Require native builds for the core platforms
+        run: |
+          missing=0
+          for tag in darwin-arm64 linux-x64-gnu; do
+            if [ ! -f "native-artifacts/native-$tag/codesift-core.$tag.node" ]; then
+              echo "::error::native build for $tag is missing — refusing to publish"
+              missing=1
+            fi
+          done
+          exit "$missing"
       - name: Publish native platform packages
         run: node scripts/publish-native-packages.mjs --artifacts native-artifacts
 
@@ -162,3 +178,24 @@ jobs:
             exit 1
           fi
           exit "$rc"
+
+  # Install the version just published, the way a user does, and prove the native core loads and a
+  # real index + search works with it required. Publish cannot be undone, but this turns a broken
+  # release into a red run within minutes instead of six silent ones (0.26.5–0.26.10).
+  smoke:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Smoke-test the published package
+        run: bash scripts/release-smoke.sh "${GITHUB_REF_NAME#v}"
