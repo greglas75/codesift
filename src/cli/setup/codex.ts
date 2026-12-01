@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { SetupOptions, SetupResult } from "./types.js";
 import { ensureDir, writeSecretFile } from "./fs.js";
 import { daemonHttpUrl, resolveMcpServerEntry, assertTokenTransportIsSafe } from "./mcp.js";
-import { hasCodesiftHook, loadHooksSection, saveHooksSection } from "./hooks.js";
+import { hasCodesiftHook, loadHooksSection, saveHooksSection, type HookEntry } from "./hooks.js";
 
 export function stripCodesiftToolApprovalOverrides(
   content: string,
@@ -164,6 +164,24 @@ function extractCodesiftTomlBlock(
   return { start, end, block: content.slice(start, end) };
 }
 
+const CODEX_HTTP_URL_KEY = /^[\t ]*(?:url|"url"|'url')[\t ]*=/m;
+const CODEX_HTTP_URL_LINE = /^([\t ]*(?:url|"url"|'url')[\t ]*=[\t ]*)("(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*')(?=[\t ]*(?:#|\r?$))/m;
+const CODEX_STDIO_KEY = /^[\t ]*(command|args)[\t ]*=/m;
+
+/** Add the client ID to a quoted URL without changing its endpoint, encoding, or fragment. */
+function withCodexClient(quoted: string): string {
+  const url = quoted.slice(1, -1);
+  if (!url) return quoted;
+  const fragmentStart = url.indexOf("#");
+  const endpoint = fragmentStart === -1 ? url : url.slice(0, fragmentStart);
+  const queryStart = endpoint.indexOf("?");
+  if (queryStart !== -1 && new URLSearchParams(endpoint.slice(queryStart + 1)).has("client")) return quoted;
+
+  const quote = quoted[0];
+  const separator = queryStart === -1 ? "?" : "&";
+  return `${quote}${endpoint}${separator}client=codex${url.slice(endpoint.length)}${quote}`;
+}
+
 function normalizeCodesiftTomlServerEntry(
   content: string,
   options?: SetupOptions,
@@ -171,10 +189,18 @@ function normalizeCodesiftTomlServerEntry(
   const found = extractCodesiftTomlBlock(content);
   if (!found) return { content, changed: false };
 
-  const desiredHttp = options?.http === true;
   const block = found.block;
-  const hasHttp = /^url[\t ]*=/m.test(block);
-  const hasStdio = /^(command|args)[\t ]*=/m.test(block);
+  const hasHttp = CODEX_HTTP_URL_KEY.test(block);
+  const quotedUrl = CODEX_HTTP_URL_LINE.exec(block)?.[2];
+  const updatedUrl = quotedUrl === undefined ? undefined : withCodexClient(quotedUrl);
+  if (options?.http === undefined && hasHttp) {
+    if (updatedUrl === undefined || quotedUrl === updatedUrl) return { content, changed: false };
+    const updatedBlock = block.replace(CODEX_HTTP_URL_LINE, (_line, key: string) => key + updatedUrl);
+    return { content: content.slice(0, found.start) + updatedBlock + content.slice(found.end), changed: true };
+  }
+
+  const desiredHttp = options?.http === true;
+  const hasStdio = CODEX_STDIO_KEY.test(block);
   const hasDistServer = /dist\/server\.js/.test(block);
 
   // An npx command is only LEGACY when it does not carry the package in args.
@@ -194,14 +220,14 @@ function normalizeCodesiftTomlServerEntry(
   // list and its reveal-dependent tools are unreachable for the whole session. Equivalence used to
   // be "is it HTTP at all", so `setup --http` reported `already configured` and left every existing
   // install on the broken shape, `--force` included.
-  const httpMissingClient = hasHttp && !/^url[\t ]*=[\t ]*"[^"]*[?&]client=/m.test(block);
+  const httpMissingClient = quotedUrl !== updatedUrl;
 
   const shouldRewrite =
     desiredHttp !== hasHttp ||
     (desiredHttp ? hasStdio || httpMissingClient : hasHttp || hasLegacyNpx || hasDistServer);
   if (!shouldRewrite) return { content, changed: false };
 
-  const withoutEntry = block.replace(/^(command|args|url)[\t ]*=.*(?:\r?\n)?/gm, "");
+  const withoutEntry = block.replace(/^[\t ]*(command|args|url|"url"|'url')[\t ]*=.*(?:\r?\n)?/gm, "");
   const rest = withoutEntry
     .replace("[mcp_servers.codesift]", "")
     .replace(/^\s*\n/, "")
@@ -288,7 +314,7 @@ export async function setupCodex(options?: SetupOptions): Promise<SetupResult> {
     if (existsSync(globalToml)) {
       const g = await readFile(globalToml, "utf-8");
       const block = extractCodesiftTomlBlock(g);
-      if (block && /^(command|args)[\t ]*=/m.test(block.block)) {
+      if (block && CODEX_STDIO_KEY.test(block.block)) {
         throw new Error(
           "The global ~/.codex/config.toml still defines mcp_servers.codesift as stdio "
           + "(`command = ...`). Codex MERGES the project config into it, so this project's `url` "
@@ -314,7 +340,8 @@ export async function setupCodex(options?: SetupOptions): Promise<SetupResult> {
   const { content: cleaned, removed } = stripCodesiftToolApprovalOverrides(original);
   // Strip the env sub-table BEFORE normalising: an HTTP entry that keeps it makes Codex refuse the
   // entire config file, taking every other MCP server down with it.
-  const envStripped = options?.http === true
+  const useHttp = options?.http ?? CODEX_HTTP_URL_KEY.test(extractCodesiftTomlBlock(cleaned)?.block ?? "");
+  const envStripped = useHttp
     ? stripCodesiftEnvTable(cleaned)
     : { content: cleaned, changed: false };
   const normalizedEntry = normalizeCodesiftTomlServerEntry(envStripped.content, options);
@@ -339,18 +366,49 @@ export async function setupCodex(options?: SetupOptions): Promise<SetupResult> {
   return { platform: "codex", config_path: configPath, status: "updated", ...noteFields };
 }
 
+/**
+ * The one CodeSift hook Codex keeps: new source files are created through `apply_patch`, and the search-first gate
+ * (`precheck-write`) is the only hook that sees them. The shell hooks (`precheck-bash` and friends) stay retired —
+ * they raised repeated approval prompts. A short timeout: the gate answers in well under a second or lets the patch through.
+ */
+const CODEX_PRECHECK_WRITE: HookEntry = {
+  matcher: "apply_patch",
+  hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+};
+
+function isPrecheckWriteEntry(entry: HookEntry): boolean {
+  const list = entry.hooks as Array<Record<string, unknown>> | undefined;
+  return entry.matcher === "apply_patch" && Array.isArray(list) && list.length === 1 &&
+    typeof list[0]?.["command"] === "string" && (list[0]["command"] as string).includes("codesift precheck-write");
+}
+
 export async function setupCodexHooks(): Promise<void> {
   const configDir = process.env["CODEX_HOME"] ?? join(homedir(), ".codex");
   const hooksPath = join(configDir, "hooks.json");
   await ensureDir(configDir);
   const { root, hooks, original } = await loadHooksSection(hooksPath);
 
+  // Drop every legacy CodeSift hook except the current gate, which keeps its place: Codex trusts a hook by
+  // `hooks.json:<event>:<group index>`, so moving the entry on each run would un-trust it each time. Removing a
+  // legacy entry that sits BEFORE the gate does shift the gate's index once (the owner trusts it again after that
+  // migration); entries after it, and every re-run, leave it where it is. No in-place replacement could avoid this:
+  // the old entry's trusted hash belongs to the old command.
+  let kept = false;
   for (const event of Object.keys(hooks)) {
     const entries = hooks[event];
     if (!Array.isArray(entries)) continue;
-    const kept = entries.filter((entry) => !hasCodesiftHook([entry]));
-    if (kept.length === 0) delete hooks[event];
-    else hooks[event] = kept;
+    const surviving = entries.filter((entry) => {
+      if (!hasCodesiftHook([entry])) return true;
+      if (event !== "PreToolUse" || kept || !isPrecheckWriteEntry(entry)) return false;
+      kept = true;
+      return true;
+    });
+    if (surviving.length === 0) delete hooks[event];
+    else hooks[event] = surviving;
+  }
+  if (!kept) {
+    if (!Array.isArray(hooks["PreToolUse"])) hooks["PreToolUse"] = [];
+    hooks["PreToolUse"].push(CODEX_PRECHECK_WRITE);
   }
 
   await saveHooksSection(hooksPath, root, original);

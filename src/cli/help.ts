@@ -47,6 +47,7 @@ Commands:
   communities <repo>              Detect code clusters via community detection
   patterns <repo> --pattern <name>  Search for structural code patterns
   find-clones <repo>              Find copy-paste code clones
+  dup-check [--base <ref>]        Gate: is code added on this branch a copy of existing code?
 
   setup <platform>                Configure codesift-mcp in an AI coding tool
                                   Platforms: codex, claude, cursor, gemini, all
@@ -54,6 +55,7 @@ Commands:
   precheck-bash                   PreToolUse hook: redirect find/grep to CodeSift (hook handler)
   precheck-glob                   PreToolUse hook: redirect Glob to CodeSift (hook handler)
   precheck-grep                   PreToolUse hook: redirect Grep to CodeSift (hook handler)
+  precheck-write                  PreToolUse hook: look up existing code before creating a new source file (hook handler)
   postindex-file                  PostToolUse hook: re-index edited files (hook handler)
 
 Flags:
@@ -482,6 +484,31 @@ Options:
   --min-lines        Minimum normalized lines to consider (default: 10)
   --include-tests    Include test files (default: false)`,
 
+  "dup-check": `codesift dup-check [--base <ref>] [--repo <name>] [--threshold 0.85] [--min-lines 8] [--json] [--strict]
+
+Duplicated-code gate for pre-push hooks and reviews. Run inside a git checkout (main or linked
+worktree). Only code ADDED since \`git merge-base <base> HEAD\` is checked — committed, staged,
+unstaged and untracked (non-ignored) files — so clones already in the repo are grandfathered.
+
+Each function/method/class/component/hook whose lines intersect the added lines is compared with
+the repo's index (find-clones normalisation): an exact copy, or a near copy with similarity
+>= threshold and >= min-lines shared lines. Test files are skipped; a symbol's own previous version
+(same file and name) is never a match.
+
+Options:
+  --base        Base ref (default: origin/HEAD's target, then origin/main, then main)
+  --repo        Index to compare against (default: this checkout's entry, else the main checkout's)
+  --threshold   Minimum similarity 0-1 (default: 0.85)
+  --min-lines   Minimum shared normalised lines (default: 8)
+  --json        Structured result on stdout
+  --strict      Exit 2 when the repo is not indexed (default: warn and exit 0)
+
+Suppress an intentional copy with a comment within 3 lines above the symbol or inside it:
+  // codesift-dup-ok: <reason>          (a marker without a reason does not count)
+
+Exit codes: 0 clean, 1 duplicates found, 2 could not run (not a git repo, bad base ref, bad flag,
+or not indexed with --strict).`,
+
   "precheck-read": `codesift precheck-read
 
 PreToolUse hook handler for the Read tool.
@@ -509,6 +536,24 @@ raw shell commands. Installed as a Claude Code PreToolUse hook via:
 Env vars:
   HOOK_TOOL_INPUT    JSON with tool_input.command (set by Claude Code)`,
 
+  "precheck-write": `codesift precheck-write
+
+PreToolUse hook handler for the Write tool (Claude Code) and apply_patch (Codex)
+— the search-first gate.
+Denies creating a NEW production source file inside an indexed repo until the
+agent has looked up existing code since the last human prompt (or since its
+brief, in a subagent). Any repo search counts: CodeSift discovery tools
+(search_symbols, semantic_search, find_clones, ...), Grep/Glob, grep/rg in Bash,
+an Explore agent. Edits, tests, .d.ts and generated paths are never gated.
+A Codex patch is gated per "*** Add File:" and judged on the Codex rollout.
+Fails open when the transcript cannot be read. Installed via:
+  codesift setup claude --hooks
+  codesift setup codex --hooks   (apply_patch entry in ~/.codex/hooks.json;
+                                  Codex asks you to trust a new hook once)
+
+Env vars:
+  CODESIFT_SEARCH_FIRST=0   turn the gate off`,
+
   "postindex-file": `codesift postindex-file
 
 PostToolUse hook handler for Write/Edit tools.
@@ -535,7 +580,7 @@ Platforms:
   claude        Add to ~/.claude.json + rules + hooks (Claude Code)
   cursor        Add to ~/.cursor/mcp.json + .cursor/rules/codesift.mdc (Cursor IDE)
   gemini        Add to ~/.gemini/settings.json + GEMINI.md rules (Gemini CLI)
-  antigravity   Add to ~/.gemini/antigravity/mcp_config.json (Google Antigravity)
+  antigravity   Add to ~/.gemini/antigravity/mcp_config.json + CLI write hook
   all       Configure all platforms at once
 
 Options:
@@ -553,6 +598,7 @@ Options:
   --http        Point the client at the shared 'codesift serve' daemon (one
                 process per machine — embeddings load once for all windows)
                 instead of a stdio server per window. Run 'codesift serve' too.
+                Codex keeps its existing transport when this flag is omitted.
   --port N      Daemon port for --http URL (default 7077)
   --host H      Daemon host for --http URL (default 127.0.0.1)
   --scheme S    http (default) or https for the --http URL

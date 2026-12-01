@@ -1,0 +1,16 @@
+{
+  "artifactDirectoryPath": "/tmp/agy/brain/session",
+  "conversationId": "session",
+  "cwd": "/path/project",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Create a percent formatter",
+  "modelName": "gemini-4-neon-high",
+  "stepIdx": 4,
+  "toolCall": {
+    "args": { "Content": "export const formatPercent = (n: number) => n + '%';", "Overwrite": false, "Path": "/path/project/src/format-percent.ts" },
+    "id": "call_1",
+    "name": "write_file"
+  },
+  "transcriptPath": "/tmp/agy/brain/session/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": ["/path/project"]
+}

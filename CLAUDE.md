@@ -158,6 +158,18 @@ in `detectAutoLoadTools` at `src/register-tools.ts`.
 ### search_text ranked mode (NEW)
 `search_text(repo, query, ranked=true)` classifies each hit by its containing function, deduplicates (max 2 per function), and ranks by symbol centrality. Returns `TextMatch` with `containing_symbol` field. Saves 1-3 follow-up get_symbol calls. Takes precedence over `auto_group`.
 
+### `codesift dup-check` — duplicated-code gate for new code (2026-10-28)
+
+CLI-only (`src/cli/commands-dup-check.ts`, `src/tools/dup-check-tools.ts`, `dup-check-git.ts`), for
+pre-push hooks and review skills. Checks only symbols touching lines ADDED since
+`git merge-base <base> HEAD` (working tree, so uncommitted and untracked files count), so existing
+clones need no baseline. Reuses `find_clones`' normalisation/hash/similarity (exported from
+`clone-tools.ts`; keep them shared — two definitions of "clone" would disagree). Touched files are
+re-parsed with `parseOneFile` and REPLACE their index copy in the comparison pool, which is what keeps
+an edited or moved function from matching its own previous version. Exit 0 clean / 1 findings / 2
+cannot run; unindexed warns + 0 (`--strict` → 2). `cli.ts` now keeps a handler's `process.exitCode`
+(it used to force 0). Measured on rdesigner (450k symbols): 6.7–8.8 s wall, ~0.3–0.4 GB RSS.
+
 ### Indexing honours .gitignore (2026-10-11)
 
 The walker knew only `IGNORE_DIRS`, never `.gitignore`. On rdesigner **1,147,279 of 1,429,034 symbols
@@ -293,7 +305,7 @@ sender does) labels it `ryzen-tf`.
 Large responses auto-cascade: >52.5K chars → compact format, >87.5K → counts only, >105K → hard truncate. Skipped when `detail_level` or `token_budget` is explicitly set. Annotation `[compact]` or `[counts]` prepended.
 
 ### CLI hooks (NEW)
-`codesift setup claude --hooks` installs PreToolUse (redirect Read on large code files to CodeSift), PostToolUse (auto index-file after Edit/Write), SessionStart (inject CodeSift availability prompt + wiki project overview), and PreCompact (inject session snapshot before context compaction). Hooks go to `~/.claude/settings.json` (user-level `settings.local.json` is NOT read by Claude Code — versions ≤0.8.9 wrote there, leaving all hooks dead; setup now migrates legacy entries out).
+`codesift setup claude --hooks` installs PreToolUse (redirect Read on large code files to CodeSift; `precheck-write`: a new production file needs a lookup of words from its name since the last prompt, `src/cli/hooks/search-first.ts`), PostToolUse (auto index-file after Edit/Write), SessionStart (inject CodeSift availability prompt + wiki project overview), and PreCompact (inject session snapshot before context compaction). `codesift setup codex --hooks` installs only the `apply_patch` entry for `precheck-write` in `~/.codex/hooks.json` (Codex creates files through patches; its hook payload carries the patch in `tool_input.command` and `transcript_path` is the rollout; Codex asks the owner to trust a new hook once). Hooks go to `~/.claude/settings.json` (user-level `settings.local.json` is NOT read by Claude Code — versions ≤0.8.9 wrote there, leaving all hooks dead; setup now migrates legacy entries out).
 
 The `precheck-bash` hook lexes the command instead of regex-matching the raw string
 (`lexShellSegments` in `src/cli/hooks/pre-tool-use.ts`). Two false positives it used to hit: quoted
@@ -341,6 +353,10 @@ When you add a new tool, change tool count, update benchmarks, or modify behavio
    - `rules/codesift.md` + `rules/codesift.mdc` + `rules/codex.md` + `rules/gemini.md` — update tool mapping
    - `CLAUDE.md` — update architecture section, tool count
    - `README.md` — update tool count, benchmarks, feature table
+   - `src/register-tools/annotations.ts` — classify the tool (read-only, writer, destructive, open
+     world). An unclassified tool sends no MCP annotations and fails
+     `tests/tools/register/tool-annotations.test.ts`. A tool that writes anything (a profile file, the
+     tool list via `enableToolByName`) is not read-only; one that calls a network service is open world.
    - Bump version + publish: see "Release & Install" above
 
 2. **Website (../codesift-website):**
@@ -1315,9 +1331,14 @@ collectable orphans sat in the directory, and only re-running prune by hand coul
 happened.
 
 `runAutoPruneOnce` reads the stamp with `await readFile` and writes it after, so two calls closer
-together than that round trip both see the old stamp and both spawn. Unreachable at an hourly
-interval with a daily throttle — but it is why `tests/cli/auto-prune.test.ts` uses a 40 ms tick and
-not 1 ms, where it fails with "expected 2 to be 1".
+together than that round trip both see the old stamp and both spawn. **`scheduleAutoPrune` therefore
+runs one check at a time** (an `inFlight` flag; a tick that finds a check still running is skipped,
+the next one comes an hour later). Before that the race was left to the tick length — "unreachable
+at an hourly interval" — and the test's 40 ms tick was the only guard: under farm load the stamp's
+round trip outlasted it and the full suite failed with "expected 3 to be 2" (PR #81, 2026-11-02).
+The regression test slows the stamp read with a hoisted `node:fs/promises` mock and a 1 ms tick; it
+fails without the flag. Only this scheduler is serialised: two daemons on one data dir could still
+both sweep (one daemon per machine today).
 
 **The 2026-09-27 note that deleted worktrees were NOT the cause has a shelf life.** It measured 4 of
 1,511 roots gone holding 0.1 GB, and that was true then; seven days later it was 69 and 37 GB, i.e.

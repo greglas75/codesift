@@ -2,6 +2,148 @@
 
 ## [Unreleased]
 
+## [0.26.10] — 2026-11-30
+
+### Fixed
+
+- **Antigravity: the `precheck-write` deny also names an `rg` lookup.** agy without CodeSift MCP tools was
+  offered only MCP searches, could not comply and stopped without writing.
+
+## [0.26.9] — 2026-11-30
+
+### Fixed
+
+- **Antigravity: CodeSift lookups through `call_mcp_tool` now unlock `precheck-write`.** agy loads MCP tools
+  lazily and sends a search as `call_mcp_tool {ServerName, ToolName, Arguments}`; the gate ignored it, so after
+  following its own deny hint agy could not create any new source file.
+
+## [0.26.8] — 2026-11-30
+
+### Added
+
+- **Antigravity CLI support for `precheck-write`.** The hook checks new source files against
+  shell and CodeSift lookups since the last explicit user prompt. `codesift setup antigravity`
+  installs the hook in `~/.gemini/config/hooks.json` and backs up existing hooks before adding it.
+
+### Fixed
+
+- **Antigravity setup continues when hooks are unreadable.** `codesift setup antigravity` and
+  `codesift setup all` warn and leave empty, whitespace-only, or invalid
+  `~/.gemini/config/hooks.json` files untouched.
+- **`codesift setup codex` preserves the configured MCP transport** when no transport is requested,
+  including with `--force`. Older HTTP URLs gain `client=codex` without changing the daemon address.
+
+## [0.26.7] — 2026-11-29
+
+Codex agents now get the search-first gate too.
+
+### Added
+
+- **`precheck-write` covers Codex `apply_patch`.** Every `*** Add File:` in the patch is checked against
+  the lookups in the Codex rollout (CodeSift MCP calls and shell `rg`/`grep` since the last user message);
+  the deny is the standard PreToolUse `permissionDecision: "deny"`, which Codex shows to the agent.
+  `codesift setup codex` installs the `apply_patch` entry at a stable index (Codex trusts hooks by index;
+  trust a new hook once in the TUI `/hooks`). Shell hooks stay retired. (#119)
+
+## [0.26.6] — 2026-11-28
+
+The search-first deny now shows the code that probably already does the job.
+
+### Added
+
+- **`precheck-write` lists existing code in its deny.** Up to 3 existing files and 3 existing symbols
+  whose names match the new file's stem words, read from the repo's SQLite index (read-only, works
+  while the indexer holds it). The queries run in a child process killed after 400 ms
+  (`CODESIFT_HINT_BUDGET_MS`); a timeout or a missing/broken index gives the plain message as before,
+  with one `[codesift] existing-code hint skipped (<reason>)` line on stderr. Tests, declarations and
+  build/vendored paths are never suggested. (#116)
+
+### Changed
+
+- `sqlitePathFor` lives in the dependency-free `src/storage/index-paths.ts` (still re-exported from
+  `index-migration.ts`), so hooks share the storage layer's index path rule.
+
+## [0.26.5] — 2026-11-14
+
+The search-first gate now asks for a lookup of the code being written, not any lookup.
+
+### Changed
+
+- **`precheck-write` unlocks only on a lookup that names the new file.** Agents always run some search
+  after a prompt, so "any lookup" never denied (transcript measurement, 2026-11-13). The wanted words
+  are the file stem's and folder's words (split on camelCase, acronyms and any non-letter, 4+ letters,
+  generic words such as `utils`/`index` dropped); a lookup counts when a word it searched starts with a
+  wanted word's first 6 letters, or a searched word of 4+ letters is a prefix of a wanted one. Regex
+  escapes (`\b`, `\w`) are stripped first, and batch queries (`codebase_retrieval`) are read through.
+  The deny message names the wanted words. Codex is not covered yet: it fails open.
+
+### Fixed
+
+- **Auto-prune runs one check at a time.** A scheduler tick that fired while the previous check was
+  between reading and writing the stamp spawned a second sweep. Seen only in tests under load (the
+  daemon checks hourly), where it made `tests/cli/auto-prune.test.ts` flaky.
+
+## [0.26.4] — 2026-11-02
+
+Clients can now tell a lookup from a tool that changes something.
+
+### Added
+
+- **Every tool now reports MCP annotations** (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+  `openWorldHint`) in `tools/list`, so a client can tell a lookup from a tool that changes something.
+  A new tool with no classification reports none and fails the test until it is listed. They are
+  hints, not a security boundary.
+
+## [0.26.3] — 2026-10-28
+
+Two checks against duplicated code, for every agent in every indexed repo.
+
+### Added
+
+- **`codesift dup-check`** compares every function a branch adds or changes (committed, staged,
+  unstaged and untracked, against the merge base) with the repo's index and reports copies of existing
+  code. Exit 1 on findings; no index exits 0 (`--strict`: 2). Unchanged code is never reported, so old
+  clones need no baseline. An intentional copy carries `// codesift-dup-ok: <reason>` within three lines
+  above it. The default base is the nearest remote integration branch (`origin/develop` before a stale
+  `origin/HEAD`). 6.6–8.8 s on a 16k-file monorepo. `zuvo:review` and `zuvo:build` run it.
+- **`codesift precheck-write`** (PreToolUse Write hook, installed by `codesift setup claude --hooks`):
+  a NEW production source file in an indexed repo is refused until the agent has looked something up
+  since the last prompt — any CodeSift discovery tool, Grep/Glob, grep/rg in Bash or an Explore agent
+  counts. A subagent is judged by its own transcript. Edits, tests, `.d.ts` and generated output are
+  never gated; an unreadable transcript allows. `CODESIFT_SEARCH_FIRST=0` turns it off.
+
+### Changed
+
+- **A command's own exit code survives.** The CLI used to exit 0 after every command, so no gate could
+  fail a hook; `wiki-lint`, `journal-lint` and `telemetry` now also exit 1 when they report problems.
+
+## [0.26.2] — 2026-10-23
+
+### Fixed
+
+- **Codex waits 120 s for the CodeSift handshake instead of its 30 s default.** CodeSift is
+  `required = true`, so a late handshake ended the session before its first turn: every caretaker take
+  that died at start on the sessions host (2026-10-13 ×2, 10-14, 10-19) was "codesift: timed out
+  handshaking with MCP server after 30s" while the daemon was indexing. `setup codex` writes
+  `startup_timeout_sec = 120` and adds it to an existing entry that has none; an explicit value is kept.
+  An unreachable daemon still fails at once (connection refused).
+
+## [0.26.1] — 2026-10-23
+
+A new worktree seeds its index from the right donor again, instead of paying a full index.
+
+### Fixed
+
+- **A near-empty index is no longer picked as a seed donor.** A worktree indexed only through
+  `include_paths`, or whose walk found nothing, registers with a handful of files and still won at the
+  nearest commit. The overlay came out empty ("parent index is empty") and the new worktree paid a
+  full index: on 2026-10-23 every new rdesigner caretaker worktree indexed ~31k files, 35–70 min at
+  ~7 cores each, which overloaded the sessions host. A candidate with under half the files of the
+  largest index in its family is now passed over.
+- **Worktrees seed index and vectors from sibling branches**, not only from commits in their own
+  history. Worktrees cut from one develop commit each sit on their own feature commit, so each seeded
+  from an ancestor far back (best donor 239 → 51 commits on the live registry).
+
 ## [0.26.0] — 2026-10-15
 
 Embeddings can come from any OpenAI-compatible API (OpenRouter + `voyageai/voyage-4-lite` here), and

@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { join } from "node:path";
-import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, readFile, stat, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { parseArgs } from "../../src/cli/args.js";
+import { handleSetup } from "../../src/cli/commands-admin.js";
 
 // Mock homedir to use a temp directory
 let tempHome: string;
@@ -86,6 +88,68 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("codex", () => {
+    const runCodexSetup = async (...flags: string[]) => {
+      try {
+        vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
+        const { positional, flags: parsedFlags } = parseArgs(["codex", "--no-rules", "--no-git-hooks", ...flags]);
+        await handleSetup(positional, parsedFlags);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    };
+
+    it.each([
+      ["plain setup", []],
+      ["setup with --force", ["--force"]],
+    ] as const)("%s leaves an HTTP entry intact and still installs the write hook", async (_name, flags) => {
+      const configDir = join(tempHome, ".codex");
+      const configPath = join(configDir, "config.toml");
+      const original = [
+        "[mcp_servers.codesift]",
+        'url = "http://127.0.0.1:7077/mcp?client=codex"',
+        "startup_timeout_sec = 120",
+        "required = true",
+        'default_tools_approval_mode = "approve"',
+        "",
+      ].join("\n");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(configPath, original);
+
+      await runCodexSetup(...flags);
+
+      expect(await readFile(configPath, "utf-8")).toBe(original);
+      const hooks = JSON.parse(await readFile(join(configDir, "hooks.json"), "utf-8"));
+      expect(hooks.hooks.PreToolUse).toContainEqual({
+        matcher: "apply_patch",
+        hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+      });
+    });
+
+    it.each([
+      ["single-quoted URL with an existing query and fragment", "url", "'", "https://daemon.example.test:8443/custom/mcp?cwd=%2Fwork%20tree#endpoint", "&"],
+      ["double-quoted URL with an apostrophe and ampersand in its path", '"url"', '"', "https://daemon.example.test/tenant's/mcp&client=path#endpoint", "?"],
+    ])("adds the missing client ID without replacing a legacy HTTP endpoint or its settings (%s)", async (_name, key, quote, oldUrl, separator) => {
+      const configDir = join(tempHome, ".codex");
+      const configPath = join(configDir, "config.toml");
+      const original = [
+        "[mcp_servers.codesift]",
+        `  ${key} = ${quote}${oldUrl}${quote} # shared daemon`,
+        "startup_timeout_sec = 45",
+        "required = true",
+        'default_tools_approval_mode = "approve"',
+        "[mcp_servers.codesift.http_headers]",
+        '"X-Workspace" = "example"',
+        "",
+      ].join("\n");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(configPath, original);
+
+      await runCodexSetup();
+
+      expect(await readFile(configPath, "utf-8"))
+        .toBe(original.replace("#endpoint", `${separator}client=codex#endpoint`));
+    });
+
     it("creates config.toml when none exists", async () => {
       const result = await setup("codex");
 
@@ -590,6 +654,120 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("antigravity", () => {
+    const hooksDir = () => join(tempHome, ".gemini", "config");
+    const hooksPath = () => join(hooksDir(), "hooks.json");
+    const expectedGroup = {
+      PreToolUse: [{
+        matcher: "write_file",
+        hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+      }],
+    };
+
+    it("writes the search-first hook in a named global group when setup enables hooks", async () => {
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(JSON.parse(await readFile(hooksPath(), "utf-8"))).toEqual({ codesift: expectedGroup });
+      expect(lines).toContain("✓ hooks configured " + hooksPath());
+    });
+
+    it("backs up the existing hooks and keeps their group order and owner-only mode", async () => {
+      const orca = {
+        PreInvocation: [{ type: "command", command: "orca-status", timeout: 10 }],
+        PreToolUse: [{
+          matcher: "*",
+          hooks: [
+            { type: "command", command: "orca-tool-status", timeout: 10 },
+            { type: "command", command: "codesift precheck-read --stdin", timeout: 10 },
+          ],
+        }],
+      };
+      const other = { PreInvocation: [{ type: "command", command: "track-invocation", timeout: 10 }] };
+      const original = JSON.stringify({ "orca-status": orca, "other-hook": other });
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), original);
+      await chmod(hooksPath(), 0o600);
+
+      await setup("antigravity", { hooks: true, gitHooks: false });
+
+      const hooks = JSON.parse(await readFile(hooksPath(), "utf-8"));
+      expect(hooks).toEqual({ "orca-status": orca, "other-hook": other, codesift: expectedGroup });
+      expect(Object.keys(hooks)).toEqual(["orca-status", "other-hook", "codesift"]);
+      expect((await stat(hooksPath())).mode & 0o777).toBe(0o600);
+      const names = await readdir(hooksDir());
+      expect(names.sort()).toEqual(["hooks.json", expect.stringMatching(/^hooks\.json\.bak-\d+/)]);
+      expect(await readFile(join(hooksDir(), names[1]!), "utf-8")).toBe(original);
+    });
+
+    it("reports that the hook is already configured and leaves its bytes untouched on rerun", async () => {
+      await setupWithLines("antigravity", { hooks: true });
+      const original = JSON.stringify(JSON.parse(await readFile(hooksPath(), "utf-8")));
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(lines).toContain("✓ hooks already configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it.each([
+      ["a Node invocation", "codesift", "write_file", "node /x/dist/cli.js precheck-write --stdin"],
+      ["a broader matcher in another group", "custom", "write_file|edit_file", "codesift precheck-write --stdin"],
+    ])("does not duplicate an existing write precheck with %s", async (_name, group, matcher, command) => {
+      const original = JSON.stringify({
+        [group]: { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 10 }] }] },
+      });
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      expect(lines).toContain("✓ hooks already configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it("does not write a hook file when setup disables hooks", async () => {
+      await setupWithLines("antigravity", { hooks: false });
+      expect(existsSync(hooksPath())).toBe(false);
+    });
+
+    it.each([
+      ["empty", "", "exists but is empty"],
+      ["whitespace-only", " \n\t", "exists but is empty"],
+      ["invalid JSON", '{"codesift":', "Failed to parse"],
+    ])("warns and leaves %s Antigravity hooks untouched", async (_name, original, reason) => {
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), original);
+
+      const { lines } = await setupWithLines("antigravity", { hooks: true });
+
+      const warning = lines.find((line) => line.includes("hooks.json unreadable, Antigravity hook not installed: "));
+      expect(warning).toContain(reason);
+      expect(lines).not.toContain("✓ hooks configured " + hooksPath());
+      expect(await readFile(hooksPath(), "utf-8")).toBe(original);
+      expect(await readdir(hooksDir())).toEqual(["hooks.json"]);
+    });
+
+    it("continues setup all through Kimi when Antigravity hooks are unreadable", async () => {
+      await mkdir(hooksDir(), { recursive: true });
+      await writeFile(hooksPath(), "");
+      const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      try {
+        vi.stubEnv("CODEX_HOME", join(tempHome, ".codex"));
+        const { positional, flags } = parseArgs(["all", "--no-rules", "--no-git-hooks"]);
+
+        await handleSetup(positional, flags);
+
+        expect(output.mock.calls.flat().join("")).toContain("hooks.json unreadable, Antigravity hook not installed: ");
+        const kimi = JSON.parse(await readFile(join(tempHome, ".kimi-code", "mcp.json"), "utf-8"));
+        expectStdioCodesiftEntry(kimi.mcpServers.codesift);
+      } finally {
+        output.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("creates mcp_config.json when none exists", async () => {
       const result = await setup("antigravity");
 
@@ -775,17 +953,11 @@ describe("setup", () => {
       expect(lines.some((l) => l.toLowerCase().includes("hook"))).toBe(false);
     });
 
-    it.each(["cursor", "antigravity"])(
-      "%s with hooks enabled does not report an unconfigured hook installer",
-      async (platform) => {
-        const { lines } = await setupWithLines(platform, { hooks: true });
+    it("reports only the MCP config for Cursor with hooks enabled", async () => {
+      const { lines } = await setupWithLines("cursor", { hooks: true });
 
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toMatch(/(?:mcp\.json|mcp_config\.json)/);
-        expect(lines.some((line) => line.toLowerCase().includes("hook"))).toBe(false);
-        expect(lines.some((line) => line.includes("wiki:"))).toBe(false);
-      },
-    );
+      expect(lines).toEqual([expect.stringContaining("mcp.json")]);
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1272,26 +1444,29 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("setupCodexHooks", () => {
-    it("creates hooks.json without CodeSift hooks when none exists", async () => {
+    const precheckEntry = {
+      matcher: "apply_patch",
+      hooks: [{ type: "command", command: "codesift precheck-write --stdin", timeout: 10 }],
+    };
+    const hooksFile = () => join(tempHome, ".codex", "hooks.json");
+    const readHooks = async () => JSON.parse(await readFile(hooksFile(), "utf-8")).hooks;
+
+    it("creates hooks.json with only the apply_patch search-first gate when none exists", async () => {
       await setupCodexHooks();
 
-      const hooksPath = join(tempHome, ".codex", "hooks.json");
-      expect(existsSync(hooksPath)).toBe(true);
-
-      const content = JSON.parse(await readFile(hooksPath, "utf-8"));
-      expect(content.hooks).toEqual({});
+      // Bug caught: Codex creates files through apply_patch, so without this entry the gate never sees them.
+      expect(await readHooks()).toEqual({ PreToolUse: [precheckEntry] });
     });
 
-    it("is idempotent — no duplicates on second run", async () => {
+    it("is idempotent — no duplicates and no rewrite on the second run", async () => {
       await setupCodexHooks();
+      const first = await readFile(hooksFile(), "utf-8");
       await setupCodexHooks();
 
-      const hooksPath = join(tempHome, ".codex", "hooks.json");
-      const content = JSON.parse(await readFile(hooksPath, "utf-8"));
-      expect(content.hooks).toEqual({});
+      expect(await readFile(hooksFile(), "utf-8")).toBe(first);
     });
 
-    it("preserves existing non-CodeSift hooks in hooks.json", async () => {
+    it("preserves existing non-CodeSift hooks and appends the gate after them", async () => {
       const configDir = join(tempHome, ".codex");
       await mkdir(configDir, { recursive: true });
       await writeFile(
@@ -1302,13 +1477,58 @@ describe("setup", () => {
 
       await setupCodexHooks();
 
-      const content = JSON.parse(await readFile(join(configDir, "hooks.json"), "utf-8"));
-      expect(content.hooks.PreToolUse).toHaveLength(1);
-      expect(content.hooks.PreToolUse[0].hooks[0].command).toBe("my-hook");
-      expect(content.hooks.Stop).toBeUndefined();
+      const hooks = await readHooks();
+      expect(hooks.PreToolUse).toHaveLength(2);
+      expect(hooks.PreToolUse[0].hooks[0].command).toBe("my-hook");
+      expect(hooks.PreToolUse[1]).toEqual(precheckEntry);
+      expect(hooks.Stop).toBeUndefined();
     });
 
-    it("removes legacy CodeSift hooks from hooks.json", async () => {
+    it("adds the gate even when the user already has an apply_patch hook of their own", async () => {
+      // Bug caught: deduping on the matcher alone would skip ours whenever someone else owns "apply_patch".
+      const configDir = join(tempHome, ".codex");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(
+        join(configDir, "hooks.json"),
+        JSON.stringify({ hooks: { PreToolUse: [{ matcher: "apply_patch", hooks: [{ type: "command", command: "my-patch-hook" }] }] } }),
+        "utf-8",
+      );
+
+      await setupCodexHooks();
+
+      const commands = (await readHooks()).PreToolUse.map((e: { hooks: Array<{ command: string }> }) => e.hooks[0]?.command);
+      expect(commands).toEqual(["my-patch-hook", "codesift precheck-write --stdin"]);
+    });
+
+    it("keeps the gate in place when it sits before another hook (Codex trusts a hook by its position)", async () => {
+      const configDir = join(tempHome, ".codex");
+      await mkdir(configDir, { recursive: true });
+      const input = JSON.stringify({ hooks: { PreToolUse: [precheckEntry, { matcher: "Bash", hooks: [{ type: "command", command: "my-hook" }] }] } });
+      await writeFile(join(configDir, "hooks.json"), input, "utf-8");
+
+      await setupCodexHooks();
+
+      expect((await readHooks()).PreToolUse).toEqual([precheckEntry, { matcher: "Bash", hooks: [{ type: "command", command: "my-hook" }] }]);
+    });
+
+    it("leaves the gate's index alone when legacy entries sit after it, and shifts it once when they sit before it", async () => {
+      // Codex trusts a hook as `hooks.json:pre_tool_use:<index>`. Entries after the gate may go without moving it;
+      // an entry before it cannot go without moving it — documented in setupCodexHooks, so the owner re-trusts once.
+      const configDir = join(tempHome, ".codex");
+      await mkdir(configDir, { recursive: true });
+      const mine = { matcher: "Bash", hooks: [{ type: "command", command: "my-hook" }] };
+      const legacy = { matcher: "Bash", hooks: [{ type: "command", command: "codesift precheck-bash --stdin" }] };
+      await writeFile(join(configDir, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [mine, precheckEntry, legacy] } }), "utf-8");
+
+      await setupCodexHooks();
+      expect((await readHooks()).PreToolUse).toEqual([mine, precheckEntry]);
+
+      await writeFile(join(configDir, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [legacy, mine, precheckEntry] } }), "utf-8");
+      await setupCodexHooks();
+      expect((await readHooks()).PreToolUse).toEqual([mine, precheckEntry]);
+    });
+
+    it("removes legacy CodeSift shell hooks but installs the gate", async () => {
       const configDir = join(tempHome, ".codex");
       await mkdir(configDir, { recursive: true });
       await writeFile(
@@ -1327,10 +1547,12 @@ describe("setup", () => {
 
       await setupCodexHooks();
 
-      const content = JSON.parse(await readFile(join(configDir, "hooks.json"), "utf-8"));
-      expect(content.hooks.PreToolUse).toHaveLength(1);
-      expect(content.hooks.PreToolUse[0].hooks[0].command).toBe("my-hook");
-      expect(content.hooks.Stop).toBeUndefined();
+      const hooks = await readHooks();
+      expect(hooks.PreToolUse.map((e: { hooks: Array<{ command: string }> }) => e.hooks[0]?.command)).toEqual([
+        "my-hook",
+        "codesift precheck-write --stdin",
+      ]);
+      expect(hooks.Stop).toBeUndefined();
     });
   });
 
