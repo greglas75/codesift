@@ -50,7 +50,7 @@ describe("find_references lexical scan contract", () => {
     try {
       await writeFile(join(dir, "a.ts"), "// widget mention\nexport function widget() {}\nwidget();\n");
       await writeFile(join(dir, "b.ts"), "export function widget() {}\n");
-      await writeFile(join(dir, "cap.ts"), `export function capped() {}\n${"capped();\n".repeat(101)}`);
+      await writeFile(join(dir, "cap.ts"), `${"// capped mention\n".repeat(101)}export function capped() {}\n${"capped();\n".repeat(101)}`);
       const { repo } = await indexFolder(dir, { watch: false });
       const handler = TOOL_DEFINITION_MAP.get("find_references")!.handler;
       const single = String(await handler({ repo, symbol_name: "widget", max_refs: 2 }));
@@ -67,6 +67,7 @@ describe("find_references lexical scan contract", () => {
         references: { widget: [expect.objectContaining({ context: expect.not.stringContaining("//") }), expect.anything()], absent: [] },
         scan_coverage: { status: "complete", files_scanned: 3 },
         shown_of_total: { widget: 3 },
+        comments_hidden: { widget: 1 },
       });
       const all = await handler({ repo, symbol_names: ["widget"], include_comments: true, max_refs: 4 });
       expect(all).toMatchObject({ references: { widget: expect.arrayContaining([
@@ -79,6 +80,7 @@ describe("find_references lexical scan contract", () => {
       expect(capped).toMatchObject({
         scan_coverage: { status: "partial", files_scanned: 1, files_in_scope: 1, capped_symbols: ["capped"] },
         shown_of_collected: { capped: 100 },
+        comments_hidden: { capped: 101 },
       });
       expect(capped).not.toHaveProperty("shown_of_total");
       const cappedSingle = String(await handler({ repo, symbol_name: "capped", file_pattern: "cap.ts", max_refs: 1 }));
@@ -94,7 +96,7 @@ describe("find_references lexical scan contract", () => {
         const timedOut = await handler({ repo, symbol_names: ["widget"], file_pattern: "a.ts" });
         expect(timedOut).toMatchObject({
           references: { widget: [] },
-          scan_coverage: { status: "partial", files_in_scope: 1, files_scanned: 0, detail: expect.stringContaining("scan exceeded") },
+          scan_coverage: { status: "partial", files_scanned: 0, detail: expect.stringContaining("scan exceeded") },
         });
         const timedOutSingle = String(await handler({ repo, symbol_name: "widget", file_pattern: "a.ts" }));
         expect(timedOutSingle).toContain("scan_coverage: partial");

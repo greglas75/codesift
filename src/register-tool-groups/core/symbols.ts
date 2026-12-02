@@ -2,8 +2,7 @@ import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type Tool
 import { getSymbol, getSymbols, findAndShow, getContextBundle, formatRefsCompact, formatSymbolCompact, formatBundleCompact, findReferencesBatch, traceCallChain, impactAnalysis, traceRoute, goToDefinition, getTypeInfo, renameSymbol, getCallHierarchy, dispatchFormatter, type Direction } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 import type { SymbolIdAmbiguity } from "../../tools/symbol-tools.js";
-// Direct import, not a lazyExport: a pure predicate with no heavy dependencies of its own.
-import { isCommentOnlyReference } from "../../tools/symbol-reference-tools.js";
+import type { ReferenceScanSink } from "../../tools/symbol-reference-tools.js";
 import { commitDelivered, elideShownSource, type ShownSourceView } from "../../server-helpers/shown-source.js";
 import type { CodeSymbol } from "../../types.js";
 
@@ -301,25 +300,22 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
       if (!isBatch && (typeof name !== "string" || !name.trim())) {
         throw new Error("symbol_name or symbol_names is required");
       }
-      const filePattern = args.file_pattern as string | undefined;
-      const sink: { coverage?: import("../../tools/symbol-tools.js").ReferenceScanCoverage } = {};
-      const references = await findReferencesBatch(args.repo as string, isBatch ? names : [name], filePattern, sink);
+      const filePattern = (args.file_pattern as string | undefined) || undefined;
+      const sink: ReferenceScanSink = {};
+      const references = await findReferencesBatch(args.repo as string, isBatch ? names : [name], filePattern, sink, args.include_comments === true);
       const coverage = {
         ...(sink.coverage ?? {
           status: "unknown" as const,
           detail: "the reference scan did not report its reach; treat an empty result as inconclusive",
         }),
-        scope: "indexed files matching the requested file_pattern (all indexed files if omitted)",
+        scope: "indexed files matching the requested file_pattern (if omitted, default generated/vendored exclusions are reported)",
         file_pattern: filePattern ?? null,
       };
 
-      // Apply the same comment policy before the per-name display cap in both modes.
+      // The scanner applies the comment policy before collection; only display trimming happens here.
       const trimmed: Record<string, number> = Object.create(null);
-      const hiddenComments: Record<string, number> = Object.create(null);
-      for (const [key, allRefs] of Object.entries(references)) {
-        const refs = args.include_comments === true
-          ? allRefs : allRefs.filter((r) => !isCommentOnlyReference(r.context));
-        hiddenComments[key] = allRefs.length - refs.length;
+      const hiddenComments = sink.comments_hidden ?? {};
+      for (const [key, refs] of Object.entries(references)) {
         if (refs.length > maxRefs) trimmed[key] = refs.length;
         references[key] = refs.slice(0, maxRefs);
       }
@@ -328,6 +324,7 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
           references,
           warning: LEXICAL_REFERENCE_WARNING,
           scan_coverage: coverage,
+          ...(Object.keys(hiddenComments).length > 0 ? { comments_hidden: hiddenComments } : {}),
           // Keep the existing total field only when the scan actually covered its scope.
           ...(Object.keys(trimmed).length > 0
             ? coverage.status === "complete" ? { shown_of_total: trimmed } : { shown_of_collected: trimmed }
@@ -342,10 +339,12 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         ? `\n… +${collected - shown.length} more (pass max_refs to see more)` : "";
       const commentNote = (hiddenComments[name] ?? 0) > 0
         ? `\n(${hiddenComments[name]} comment mention(s) omitted — include_comments=true to show)` : "";
+      const capped = sink.coverage?.capped_symbols?.includes(name)
+        ? "\nCollection capped — narrow file_pattern to search beyond the collected matches." : "";
       const hint = await checkTextStubHint(args.repo as string, "find_references", collected === 0);
       const count = `shown ${shown.length} of ${collected} collected`;
       const reach = `scan_coverage: ${coverage.status} — ${JSON.stringify(coverage)}`;
-      return `${LEXICAL_REFERENCE_WARNING}\n${reach}\n${count}\n${hint ?? ""}${output}${overflow}${commentNote}`;
+      return `${LEXICAL_REFERENCE_WARNING}\n${reach}\n${count}\n${hint ?? ""}${output}${overflow}${commentNote}${capped}`;
     },
   } },
   { order: 1589, definition: {

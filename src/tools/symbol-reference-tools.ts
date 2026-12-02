@@ -42,6 +42,7 @@ export interface ReferenceScanCoverage {
 
 export interface ReferenceScanSink {
   coverage?: ReferenceScanCoverage;
+  comments_hidden?: Record<string, number>;
 }
 
 /**
@@ -53,6 +54,7 @@ export async function findReferencesBatch(
   symbolNames: string[],
   filePattern?: string,
   sink?: ReferenceScanSink,
+  includeComments = true,
 ): Promise<Record<string, Reference[]>> {
   const index = await requireIndexSummary(repo);
   const uniqueNames = [...new Set(symbolNames)];
@@ -63,20 +65,21 @@ export async function findReferencesBatch(
 
   const result: Record<string, Reference[]> = Object.fromEntries(uniqueNames.map((name) => [name, []]));
 
+  const hiddenComments: Record<string, number> = Object.create(null);
+  let filesInScope = 0;
   let filesScanned = 0;
   let filesSkippedNoise = 0;
   let filesUnreadable = 0;
   let timedOut = false;
-  const scopedFiles = filePattern
-    ? index.files.filter((file) => matchFilePattern(file.path, filePattern))
-    : index.files;
   const searchStart = Date.now();
 
-  for (const fileEntry of scopedFiles) {
+  for (const fileEntry of index.files) {
     if (Date.now() - searchStart > SEARCH_TIMEOUT_MS) {
       timedOut = true;
       break;
     }
+    if (filePattern && !matchFilePattern(fileEntry.path, filePattern)) continue;
+    filesInScope++;
     if (!filePattern && isNoisePath(fileEntry.path)) {
       // Sensible default — but it means "no references" really means "none outside generated
       // and vendored code", and the caller could not tell that scoping had happened.
@@ -105,6 +108,10 @@ export async function findReferencesBatch(
         if (refs.length >= MAX_REFERENCES) continue;
         const match = regex.exec(line);
         if (match) {
+          if (!includeComments && isCommentOnlyReference(line)) {
+            hiddenComments[name] = (hiddenComments[name] ?? 0) + 1;
+            continue;
+          }
           const rawContext = line.trimEnd();
           refs.push({
             file: fileEntry.path,
@@ -120,6 +127,7 @@ export async function findReferencesBatch(
   }
 
   if (sink) {
+    sink.comments_hidden = hiddenComments;
     const capped = uniqueNames.filter((n) => (result[n]?.length ?? 0) >= MAX_REFERENCES);
     const complete = !timedOut && filesSkippedNoise === 0 && filesUnreadable === 0 && capped.length === 0;
     const reasons: string[] = [];
@@ -133,7 +141,7 @@ export async function findReferencesBatch(
       status: complete ? "complete" : "partial",
       files_indexed: index.files.length,
       files_scanned: filesScanned,
-      files_in_scope: scopedFiles.length,
+      ...(!timedOut ? { files_in_scope: filesInScope } : {}),
       ...(filesSkippedNoise > 0 ? { files_skipped_noise: filesSkippedNoise } : {}),
       ...(filesUnreadable > 0 ? { files_unreadable: filesUnreadable } : {}),
       ...(capped.length > 0 ? { capped_symbols: capped } : {}),
