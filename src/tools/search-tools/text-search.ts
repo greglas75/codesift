@@ -158,11 +158,14 @@ const REGEX_SCAN_SCRIPT = `
   parentPort.postMessage(matches);
 `;
 
+class RegexSearchDeadlineError extends Error {}
+
 async function searchRegexInWorker(
   options: MatchCollectionOptions,
   files: string[],
 ): Promise<TextMatch[]> {
-  if (options.signal.aborted || Date.now() >= options.deadline || options.maxResults === 0) return [];
+  if (options.signal.aborted || Date.now() >= options.deadline) throw new RegexSearchDeadlineError();
+  if (files.length === 0 || options.maxResults === 0) return [];
   const worker = new Worker(REGEX_SCAN_SCRIPT, {
     eval: true,
     workerData: {
@@ -181,8 +184,11 @@ async function searchRegexInWorker(
   let abort: (() => void) | undefined;
   try {
     return await new Promise<TextMatch[]>((resolve, reject) => {
-      abort = () => resolve([]);
-      worker.once("message", (matches: TextMatch[]) => resolve(matches));
+      abort = () => reject(new RegexSearchDeadlineError());
+      worker.once("message", (matches: TextMatch[]) => {
+        if (Date.now() >= options.deadline) abort?.();
+        else resolve(matches);
+      });
       worker.once("error", reject);
       worker.once("exit", (code) => reject(new Error(`Regex search worker exited before replying (${code})`)));
       options.signal.addEventListener("abort", abort, { once: true });
@@ -192,7 +198,10 @@ async function searchRegexInWorker(
   } finally {
     clearTimeout(timer);
     if (abort) options.signal.removeEventListener("abort", abort);
-    await worker.terminate();
+    // The result deadline must not also wait for worker teardown.
+    void worker.terminate().catch(() => {
+      console.error("[codesift] Regex search worker termination failed");
+    });
   }
 }
 
@@ -433,23 +442,29 @@ export async function searchText(
   options?: SearchTextOptions,
 ): Promise<SearchTextResult> {
   const controller = new AbortController();
-  const timeoutMessage = `search exceeded ${SEARCH_TEXT_WALL_CLOCK_MS}ms — narrow scope with file_pattern (e.g. "src/**/*.ts") or use search_symbols for identifier lookup. Ranked mode runs after the regex scan and does not speed it up.`;
+  const timeoutResult = (timeoutMs: number): SearchTextResult => {
+    controller.abort();
+    const timeoutMessage = `search exceeded ${timeoutMs}ms — narrow scope with file_pattern (e.g. "src/**/*.ts") or use search_symbols for identifier lookup. Ranked mode runs after the regex scan and does not speed it up.`;
+    if (options?.group_by_file) {
+      return [{ file: "<truncated>", count: 1, lines: [0], first_match: timeoutMessage }];
+    }
+    if (options?.compact) return `<truncated>:0: ${timeoutMessage}`;
+    return [{
+      file: "<truncated>",
+      line: 0,
+      content: timeoutMessage,
+      truncated: true,
+      hint: "narrow scope with file_pattern, or use search_symbols for identifier lookup",
+    }];
+  };
   return raceWallClock(
-    searchTextInner(repo, query, options, controller.signal),
-    SEARCH_TEXT_WALL_CLOCK_MS,
-    () => {
-      controller.abort();
-      if (options?.group_by_file) {
-        return [{ file: "<truncated>", count: 1, lines: [0], first_match: timeoutMessage }];
+    searchTextInner(repo, query, options, controller.signal).catch((error: unknown) => {
+      if (error instanceof RegexSearchDeadlineError) {
+        return timeoutResult(Math.min(SEARCH_TIMEOUT_MS, SEARCH_TEXT_WALL_CLOCK_MS));
       }
-      if (options?.compact) return `<truncated>:0: ${timeoutMessage}`;
-      return [{
-        file: "<truncated>",
-        line: 0,
-        content: timeoutMessage,
-        truncated: true,
-        hint: "narrow scope with file_pattern, or use search_symbols for identifier lookup",
-      }] as TextMatch[];
-    },
+      throw error;
+    }),
+    SEARCH_TEXT_WALL_CLOCK_MS,
+    () => timeoutResult(SEARCH_TEXT_WALL_CLOCK_MS),
   );
 }
