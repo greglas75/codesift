@@ -1,5 +1,5 @@
 import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type ToolDefinitionEntry } from "../shared.js";
-import { getSymbol, getSymbols, findAndShow, getContextBundle, formatRefsCompact, formatSymbolCompact, formatBundleCompact, findReferences, findReferencesBatch, traceCallChain, impactAnalysis, traceRoute, goToDefinition, getTypeInfo, renameSymbol, getCallHierarchy, dispatchFormatter, type Direction } from "../deps.js";
+import { getSymbol, getSymbols, findAndShow, getContextBundle, formatRefsCompact, formatSymbolCompact, formatBundleCompact, findReferencesBatch, traceCallChain, impactAnalysis, traceRoute, goToDefinition, getTypeInfo, renameSymbol, getCallHierarchy, dispatchFormatter, type Direction } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 import type { SymbolIdAmbiguity } from "../../tools/symbol-tools.js";
 // Direct import, not a lazyExport: a pure predicate with no heavy dependencies of its own.
@@ -12,6 +12,10 @@ import type { CodeSymbol } from "../../types.js";
 // 909K tok), most of it unbounded result sets on common symbol names. An explicit
 // higher max_refs opts out.
 const DEFAULT_MAX_REFS = 50;
+const LEXICAL_REFERENCE_WARNING =
+  "Results are lexical name matches, not declaration-resolved references: they may include unrelated symbols " +
+  "with the same name and miss references such as aliases. Neither qualification nor file_pattern makes " +
+  "this semantic. For reliable symbol-specific references, query a language server at the intended declaration position.";
 
 /**
  * Warning banner for a symbol that was picked from several sharing one id.
@@ -276,75 +280,72 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     category: "graph",
     searchHint: "find references usages callers who uses symbol",
     outputSchema: OutputSchemas.references,
-    description: "Find all references to a symbol. Pass symbol_names array for batch search. Capped at max_refs (default 50) — per symbol in batch mode; pass a higher value to see more.",
+    description: LEXICAL_REFERENCE_WARNING + " Scans indexed files. Pass symbol_names for batch search. Display capped at max_refs (default 50) per symbol.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
-      symbol_name: z.string().trim().min(1).optional().describe("Name of the symbol to find references for"),
+      symbol_name: z.string().trim().min(1).optional().describe("Name to match lexically"),
       symbol_names: z.union([
         z.array(z.string().trim().min(1)),
         zJsonArray(z.string().trim().min(1)),
       ]).optional()
         .describe("Array of symbol names for batch search (reads each file once). Can be JSON string."),
-      file_pattern: z.string().optional().describe("Glob pattern to filter files"),
+      file_pattern: z.string().optional().describe("Glob pattern to filter indexed files"),
       max_refs: zNum().describe("Maximum number of references to return, per symbol (default 50). Negative/fractional values are clamped to a whole number ≥ 0."),
       include_comments: zBool().describe("Include matches that are only mentions inside comments. Default false — they consume the max_refs budget that real callers would fill."),
     })),
     handler: async (args) => {
       const maxRefs = normalizeMaxRefs(args.max_refs);
       const names = args.symbol_names as string[] | undefined;
-      if (names && names.length > 0) {
-        // The batch path fans out over MANY symbols — it is the one that most
-        // needs the cap, so apply it per symbol (return shape unchanged).
-        const sink: { coverage?: import("../../tools/symbol-tools.js").ReferenceScanCoverage } = {};
-        const batch = await findReferencesBatch(args.repo as string, names, args.file_pattern as string | undefined, sink);
-        // Display trimming is NOT scan incompleteness — the scan found these, we are just not
-        // printing them all. Reported separately so "shown 50 of 73" never reads as "the scan
-        // only reached 50", which is the confusion the dead-code path had.
-        const trimmedForOutput: Record<string, number> = {};
-        for (const name of Object.keys(batch)) {
-          const refs = batch[name];
-          if (refs && refs.length > maxRefs) {
-            trimmedForOutput[name] = refs.length;
-            batch[name] = refs.slice(0, maxRefs);
-          }
-        }
-        // Always the same shape. A response that changes structure depending on the data is
-        // worse than the problem being fixed — a consumer that reads `result[name]` would work
-        // until the first partial scan. An empty list here is the input to "nobody uses this,
-        // safe to rename or delete", so the scan's reach travels beside it, always.
+      const isBatch = !!names?.length;
+      const name = args.symbol_name as string;
+      if (!isBatch && (typeof name !== "string" || !name.trim())) {
+        throw new Error("symbol_name or symbol_names is required");
+      }
+      const filePattern = args.file_pattern as string | undefined;
+      const sink: { coverage?: import("../../tools/symbol-tools.js").ReferenceScanCoverage } = {};
+      const references = await findReferencesBatch(args.repo as string, isBatch ? names : [name], filePattern, sink);
+      const coverage = {
+        ...(sink.coverage ?? {
+          status: "unknown" as const,
+          detail: "the reference scan did not report its reach; treat an empty result as inconclusive",
+        }),
+        scope: "indexed files matching the requested file_pattern (all indexed files if omitted)",
+        file_pattern: filePattern ?? null,
+      };
+
+      // Apply the same comment policy before the per-name display cap in both modes.
+      const trimmed: Record<string, number> = Object.create(null);
+      const hiddenComments: Record<string, number> = Object.create(null);
+      for (const [key, allRefs] of Object.entries(references)) {
+        const refs = args.include_comments === true
+          ? allRefs : allRefs.filter((r) => !isCommentOnlyReference(r.context));
+        hiddenComments[key] = allRefs.length - refs.length;
+        if (refs.length > maxRefs) trimmed[key] = refs.length;
+        references[key] = refs.slice(0, maxRefs);
+      }
+      if (isBatch) {
         return {
-          references: batch,
-          // `unknown`, never `complete`. The sink is only filled when the scan ran to the end,
-          // so an unset sink means an early exit or a throw — exactly the case where claiming a
-          // full scan turns "no references" into a false licence to delete. Defaulting to the
-          // reassuring value is the bug this field exists to prevent.
-          scan_coverage: sink.coverage ?? {
-            status: "unknown" as const,
-            detail: "the reference scan did not report its reach; treat an empty result as inconclusive",
-          },
-          ...(Object.keys(trimmedForOutput).length > 0
-            ? { shown_of_total: trimmedForOutput }
+          references,
+          warning: LEXICAL_REFERENCE_WARNING,
+          scan_coverage: coverage,
+          // Keep the existing total field only when the scan actually covered its scope.
+          ...(Object.keys(trimmed).length > 0
+            ? coverage.status === "complete" ? { shown_of_total: trimmed } : { shown_of_collected: trimmed }
             : {}),
         };
       }
-      if (typeof args.symbol_name !== "string" || args.symbol_name.trim().length === 0) {
-        throw new Error("symbol_name or symbol_names is required");
-      }
-      const allRefs = await findReferences(args.repo as string, args.symbol_name as string, args.file_pattern as string | undefined);
-      // Drop comment mentions BEFORE the cap, not after: they consume max_refs slots that real
-      // callers would otherwise fill. See isCommentOnlyReference for the measurement.
-      const includeComments = args.include_comments === true;
-      const refs = includeComments ? allRefs : allRefs.filter((r) => !isCommentOnlyReference(r.context));
-      const commentsHidden = allRefs.length - refs.length;
-      const truncated = refs.length > maxRefs;
-      const shown = truncated ? refs.slice(0, maxRefs) : refs;
+
+      const shown = references[name] ?? [];
+      const collected = trimmed[name] ?? shown.length;
       const output = await formatRefsCompact(shown);
-      const overflow = truncated ? `\n… +${refs.length - maxRefs} more (pass max_refs to see more)` : "";
-      const commentNote = commentsHidden > 0
-        ? `\n(${commentsHidden} comment mention(s) omitted — include_comments=true to show)`
-        : "";
-      const hint = await checkTextStubHint(args.repo as string, "find_references", refs.length === 0);
-      return (hint ? hint + output : output) + overflow + commentNote;
+      const overflow = collected > shown.length
+        ? `\n… +${collected - shown.length} more (pass max_refs to see more)` : "";
+      const commentNote = (hiddenComments[name] ?? 0) > 0
+        ? `\n(${hiddenComments[name]} comment mention(s) omitted — include_comments=true to show)` : "";
+      const hint = await checkTextStubHint(args.repo as string, "find_references", collected === 0);
+      const count = `shown ${shown.length} of ${collected} collected`;
+      const reach = `scan_coverage: ${coverage.status} — ${JSON.stringify(coverage)}`;
+      return `${LEXICAL_REFERENCE_WARNING}\n${reach}\n${count}\n${hint ?? ""}${output}${overflow}${commentNote}`;
     },
   } },
   { order: 1589, definition: {

@@ -30,6 +30,8 @@ export interface ReferenceScanCoverage {
   status: "complete" | "partial" | "unknown";
   files_indexed: number;
   files_scanned: number;
+  /** Indexed files matching the requested filter, before default noise exclusions. */
+  files_in_scope?: number;
   /** Generated/vendored paths skipped because no file_pattern was given. */
   files_skipped_noise?: number;
   files_unreadable?: number;
@@ -59,21 +61,22 @@ export async function findReferencesBatch(
     regex: wordBoundaryPattern(name),
   }));
 
-  const result: Record<string, Reference[]> = {};
-  for (const name of uniqueNames) result[name] = [];
+  const result: Record<string, Reference[]> = Object.fromEntries(uniqueNames.map((name) => [name, []]));
 
   let filesScanned = 0;
   let filesSkippedNoise = 0;
   let filesUnreadable = 0;
   let timedOut = false;
+  const scopedFiles = filePattern
+    ? index.files.filter((file) => matchFilePattern(file.path, filePattern))
+    : index.files;
   const searchStart = Date.now();
 
-  for (const fileEntry of index.files) {
+  for (const fileEntry of scopedFiles) {
     if (Date.now() - searchStart > SEARCH_TIMEOUT_MS) {
       timedOut = true;
       break;
     }
-    if (filePattern && !matchFilePattern(fileEntry.path, filePattern)) continue;
     if (!filePattern && isNoisePath(fileEntry.path)) {
       // Sensible default — but it means "no references" really means "none outside generated
       // and vendored code", and the caller could not tell that scoping had happened.
@@ -125,11 +128,12 @@ export async function findReferencesBatch(
     }
     if (filesUnreadable > 0) reasons.push(`${filesUnreadable} files could not be read`);
     if (timedOut) reasons.push(`scan exceeded ${SEARCH_TIMEOUT_MS}ms`);
-    if (capped.length > 0) reasons.push(`${capped.length} symbol(s) hit the ${MAX_REFERENCES}-reference cap`);
+    if (capped.length > 0) reasons.push(`${capped.length} symbol(s) hit the ${MAX_REFERENCES}-reference collection cap; collected counts are lower bounds`);
     sink.coverage = {
       status: complete ? "complete" : "partial",
       files_indexed: index.files.length,
       files_scanned: filesScanned,
+      files_in_scope: scopedFiles.length,
       ...(filesSkippedNoise > 0 ? { files_skipped_noise: filesSkippedNoise } : {}),
       ...(filesUnreadable > 0 ? { files_unreadable: filesUnreadable } : {}),
       ...(capped.length > 0 ? { capped_symbols: capped } : {}),
