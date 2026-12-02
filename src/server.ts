@@ -29,6 +29,7 @@ import { isLoopbackHost } from "./utils/loopback.js";
 import { runWithRequestContext } from "./server-helpers/request-context.js";
 import { envelopeClientName, observeInbound } from "./server-helpers/stdio-envelope.js";
 import { enableShownSourceLedger } from "./server-helpers/shown-source.js";
+import { installStdioDiagnostics } from "./server-helpers/stdio-diagnostics.js";
 
 // Re-export for test compatibility
 export { buildResponseHint, resetSessionState } from "./server-helpers.js";
@@ -751,6 +752,7 @@ const isEntrypoint = (() => {
 })();
 
 if (isEntrypoint) {
+  if (process.env["CODESIFT_TRANSPORT"] !== "http") installStdioDiagnostics(loadConfig().dataDir);
   main().catch((err: unknown) => {
     console.error("Fatal error starting CodeSift MCP server:", err);
     process.exit(1);
