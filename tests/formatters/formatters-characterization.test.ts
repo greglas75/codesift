@@ -120,7 +120,7 @@ const formatterCases: FormatterCase[] = [
   ["formatCallTree", () => formatCallTree({ symbol, children: [] }), "src/example.ts:4"],
   ["formatTraceRoute", () => formatTraceRoute(route), "route: /users"],
   ["formatDiffOutline", () => formatDiffOutline({ added: [symbol], modified: [], deleted: [] }), "added (1)"],
-  ["formatChangedSymbols", () => formatChangedSymbols([{ file: "src/example.ts", symbols: ["example"] }]), "example"],
+  ["formatChangedSymbols", () => formatChangedSymbols([{ file: "src/example.ts", change: "M", symbols: ["example"] }]), "example"],
   ["formatImpactAnalysis", () => formatImpactAnalysis({
     changed_files: ["src/example.ts"],
     affected_symbols: [symbol],

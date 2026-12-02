@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CodeSymbol, SymbolKind } from "../types.js";
+import type { Tree } from "web-tree-sitter";
+import { getLanguageForPath, parseFile } from "../parser/parser-manager.js";
+import { MAX_SOURCE_LENGTH } from "../parser/extractors/_shared.js";
 import {
   findRepoSymbols,
   findRepoSymbolsByRequestedIds,
@@ -124,8 +127,52 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
   } catch {
     return undefined;
   }
-  if (offsetsStillMatch(content, sym)) return content.slice(sym.start_byte, sym.end_byte);
-  return content.split("\n").slice(sym.start_line - 1, sym.end_line).join("\n");
+  return sliceDeclaration(content, sym, await declarationTree(sym.file, content, [sym]));
+}
+
+/** Parse once per file, only when an exported JS/TS symbol may need its enclosing wrapper. */
+async function declarationTree(file: string, content: string, symbols: CodeSymbol[]): Promise<Tree | null> {
+  if (!isJsTsFile(file) || !symbols.some((sym) => sym.is_exported)) return null;
+  try {
+    return await parseFile(file, content);
+  } catch {
+    // Parser initialization can fail before parseFile's own recovery path.
+    // A source lookup must still return the indexed lines in that case.
+    return null;
+  }
+}
+
+function isJsTsFile(file: string): boolean {
+  const language = getLanguageForPath(file);
+  return language === "typescript" || language === "tsx" || language === "javascript";
+}
+
+/** Use the same fresh declaration boundaries for single and bulk lookups. */
+function sliceDeclaration(content: string, sym: CodeSymbol, tree: Tree | null, lines?: string[], lineStarts?: number[]): string {
+  const missingExportTree = sym.is_exported && isJsTsFile(sym.file) && !tree;
+  if (!missingExportTree && offsetsStillMatch(content, sym, lineStarts)) {
+    const start = sym.is_exported
+      ? exportedDeclarationStart(tree, sym.start_byte, sym.end_byte)
+      : sym.start_byte;
+    return content.slice(start, sym.end_byte);
+  }
+  return (lines ?? content.split("\n")).slice(sym.start_line - 1, sym.end_line).join("\n");
+}
+
+/** TypeScript indexes the declaration child, not the surrounding export/ambient wrappers. */
+function exportedDeclarationStart(tree: Tree | null, start: number, end: number): number {
+  let node = tree?.rootNode.descendantForIndex(start, end - 1) ?? null;
+  // Only extend an exact declaration node, never a re-exported local, a nested member,
+  // or a declaration whose old offsets land inside an unrelated export statement.
+  while (node && node.startIndex >= start && node.endIndex <= end) {
+    if (node.startIndex === start && node.endIndex === end) {
+      let parent = node.parent;
+      if (parent?.type === "ambient_declaration") parent = parent.parent;
+      if (parent?.type === "export_statement") return parent.startIndex;
+    }
+    node = node.parent;
+  }
+  return start;
 }
 
 /**
@@ -134,13 +181,31 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
  * enough — one inserted line moved the old offset onto the comment above, which had become the
  * symbol's line number.
  */
-function offsetsStillMatch(content: string, sym: CodeSymbol): sym is CodeSymbol & { start_byte: number; end_byte: number } {
+function offsetsStillMatch(content: string, sym: CodeSymbol, lineStarts?: number[]): sym is CodeSymbol & { start_byte: number; end_byte: number } {
   const { start_byte: start, end_byte: end } = sym;
   if (start == null || end == null || end <= start || end > content.length) return false;
-  if (lineAt(content, start) !== sym.start_line || lineAt(content, end) !== sym.end_line) return false;
+  if (!offsetOnLine(content, start, sym.start_line, lineStarts) || !offsetOnLine(content, end, sym.end_line, lineStarts)) return false;
   // No stored opening to compare against: the line checks alone are what let a stale offset through.
-  const opening = sym.source?.split("\n", 1)[0];
-  return !!opening && content.startsWith(opening, start);
+  const stored = sym.source;
+  if (!stored) return false;
+  // The extractor appends an ellipsis only to bodies clipped at MAX_SOURCE_LENGTH.
+  // Keep the validated offsets for those bodies instead of shipping adjacent lines.
+  const truncated = stored.length === MAX_SOURCE_LENGTH + 3 && stored.endsWith("...");
+  if (truncated) {
+    const prefix = stored.slice(0, -3);
+    return end - start >= prefix.length && content.startsWith(prefix, start);
+  }
+  const opening = stored.split("\n", 1)[0];
+  if (!opening || !content.startsWith(opening, start)) return false;
+  // A same-line edit can move the closing token without moving either indexed line.
+  const ending = stored.slice(stored.lastIndexOf("\n") + 1);
+  return ending.length > 0 && end - ending.length >= start && content.startsWith(ending, end - ending.length);
+}
+
+function offsetOnLine(content: string, offset: number, line: number, starts?: number[]): boolean {
+  if (!starts) return lineAt(content, offset) === line;
+  const first = starts[line - 1];
+  return first !== undefined && offset >= first && offset < (starts[line] ?? content.length + 1);
 }
 
 /** The 1-based line holding code unit `offset`. */
@@ -385,14 +450,20 @@ export async function getSymbols(
   );
 
   for (let i = 0; i < fileEntries.length; i++) {
-    const [, symbols] = fileEntries[i]!;
-    const lines = fileContents[i]?.split("\n");
+    const [file, symbols] = fileEntries[i]!;
+    const content = fileContents[i];
+    const tree = content === undefined ? null : await declarationTree(file, content, symbols.map(({ symbol }) => symbol));
+    const lines = content?.split("\n");
+    let offset = 0;
+    const lineStarts = lines?.map((line) => {
+      const start = offset;
+      offset += line.length + 1;
+      return start;
+    });
 
     for (const { requestedId, symbol: sym } of symbols) {
       const result = { ...sym };
-      if (lines) {
-        result.source = lines.slice(sym.start_line - 1, sym.end_line).join("\n");
-      }
+      if (content !== undefined) result.source = sliceDeclaration(content, sym, tree, lines, lineStarts);
       results.set(requestedId, result);
     }
   }

@@ -110,7 +110,8 @@ Arguments:
 Options:
   --incremental     Only re-index changed files
   --include-paths   Comma-separated path prefixes to include
-  --no-watch        Disable file watcher for incremental updates`,
+  --watch           Keep running and re-index files as they change (default: exit when done)
+  --no-watch        Exit when done (the default; wins over --watch)`,
 
   "index-repo": `codesift index-repo <url> [options]
 
@@ -525,12 +526,11 @@ Env vars:
   "precheck-bash": `codesift precheck-bash
 
 PreToolUse hook handler for the Bash tool.
-Exits 2 (deny) when the agent attempts to run file-finding (find ... -name) or
-content-searching (grep -r, rg) commands, redirecting to CodeSift tools instead.
-Exits 0 (allow) for all other Bash commands.
-
-This ensures sub-agents (Explore, Plan, etc.) use the CodeSift index rather than
-raw shell commands. Installed as a Claude Code PreToolUse hook via:
+Redirects file-finding (find ... -name) or content-searching (grep -r, rg)
+commands only when their literal search paths are inside the indexed checkout
+and the configured Claude HTTP MCP endpoint responds. Allows mixed, unknown
+or unindexed scopes, and stdio sessions whose reachability cannot be verified.
+Installed as a Claude Code PreToolUse hook via:
   codesift setup claude --hooks
 
 Env vars:
@@ -542,11 +542,15 @@ PreToolUse hook handler for the Write tool (Claude Code) and apply_patch (Codex)
 — the search-first gate.
 Denies creating a NEW production source file inside an indexed repo until the
 agent has looked up existing code since the last human prompt (or since its
-brief, in a subagent). Any repo search counts: CodeSift discovery tools
+brief, in a subagent). Lookups must name a specific word (3+ characters) from
+the new file stem or folder, if it has one. CodeSift discovery tools
 (search_symbols, semantic_search, find_clones, ...), Grep/Glob, grep/rg in Bash,
 an Explore agent. Edits, tests, .d.ts and generated paths are never gated.
 A Codex patch is gated per "*** Add File:" and judged on the Codex rollout.
-Fails open when the transcript cannot be read. Installed via:
+Fails open when the transcript cannot be read or the 1 s wall-clock budget is
+spent. The CLI launcher supervises the hook process, including startup and
+synchronous transcript/index work; the existing-code hint has a 400 ms cap.
+Installed via:
   codesift setup claude --hooks
   codesift setup codex --hooks   (apply_patch entry in ~/.codex/hooks.json;
                                   Codex asks you to trust a new hook once)

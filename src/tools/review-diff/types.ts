@@ -1,3 +1,5 @@
+import type { DiffCoverage } from "../diff-coverage.js";
+
 export interface ReviewDiffOptions {
   /**
    * Ceiling for the preparation phase (git range, changed files, changed symbols) — everything
@@ -54,7 +56,9 @@ export interface ReviewDiffResult {
   since: string;
   checks: CheckResult[];
   findings: ReviewFinding[];
-  /** 0-100 quality score */
+  coverage?: DiffCoverage;
+  score_scope?: "none" | "analyzed_paths" | "whole_diff";
+  /** 0-100 quality score; see score_scope for partial reviews. */
   score: number;
   verdict: "pass" | "warn" | "fail";
   duration_ms: number;

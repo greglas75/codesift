@@ -373,8 +373,8 @@ describe("reviewDiff orchestrator", () => {
   // 1. Happy path
   it("returns pass with score 100 when diff has 2 files and all checks pass", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
-      { file: "src/b.ts", symbols: ["bar"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
+      { file: "src/b.ts", change: "M", symbols: ["bar"] },
     ]);
 
     const result = await reviewDiff("local/test-repo", {
@@ -421,7 +421,7 @@ describe("reviewDiff orchestrator", () => {
   // 4. Check filtering
   it("runs only specified checks when checks option is provided", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
     ]);
 
     const result = await reviewDiff("local/test-repo", {
@@ -438,7 +438,7 @@ describe("reviewDiff orchestrator", () => {
 
   it("ignores unknown checks before dispatching adapters", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
     ]);
 
     const result = await reviewDiff("local/test-repo", {
@@ -454,7 +454,7 @@ describe("reviewDiff orchestrator", () => {
 
   it("normalizes rejected check adapter promises into error check results", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
     ]);
     mockedScanSecretsOrch.mockRejectedValue(new Error("secret scanner unavailable"));
 
@@ -480,7 +480,7 @@ describe("reviewDiff orchestrator", () => {
     vi.useFakeTimers();
     try {
       mockedChangedSymbols.mockResolvedValue([
-        { file: "src/a.ts", symbols: ["foo"] },
+        { file: "src/a.ts", change: "M", symbols: ["foo"] },
       ]);
       mockedScanSecretsOrch.mockReturnValue(new Promise(() => {}) as ReturnType<typeof scanSecrets>);
 
@@ -514,6 +514,7 @@ describe("reviewDiff orchestrator", () => {
   it("adds T3 finding and sets files_capped when diff exceeds max_files", async () => {
     const manyFiles = Array.from({ length: 51 }, (_, i) => ({
       file: `src/file-${i}.ts`,
+      change: "M",
       symbols: [`fn${i}`],
     }));
     mockedChangedSymbols.mockResolvedValue(manyFiles);
@@ -534,8 +535,8 @@ describe("reviewDiff orchestrator", () => {
   // 6. Exclude patterns
   it("excludes files matching exclude_patterns from checks", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
-      { file: "package-lock.json", symbols: [] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
+      { file: "package-lock.json", change: "M", symbols: [] },
     ]);
 
     const result = await reviewDiff("local/test-repo", {
@@ -563,7 +564,7 @@ describe("reviewDiff orchestrator", () => {
   // 8. Index warning
   it("sets index_warning when since ref is not HEAD~N pattern", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
     ]);
 
     const result = await reviewDiff("local/test-repo", {
@@ -595,7 +596,7 @@ describe("reviewDiff orchestrator", () => {
   // 10. Check timeout
   it("marks check as timeout when it exceeds check_timeout_ms", async () => {
     mockedChangedSymbols.mockResolvedValue([
-      { file: "src/a.ts", symbols: ["foo"] },
+      { file: "src/a.ts", change: "M", symbols: ["foo"] },
     ]);
 
     // With default stubs (synchronous resolve), 0ms timeout won't trigger

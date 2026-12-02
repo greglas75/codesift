@@ -256,6 +256,10 @@ When running as an MCP server, CodeSift exposes 51 core tools directly. The rema
 | **Meta** | `index_status` (check if repo is indexed: file/symbol counts, language breakdown, text_stub languages), `analyze_project` (stack + conventions detection), `get_extractor_versions` (parser language support) |
 | **Utility** | `generate_claude_md` (architecture + behavioral guidance), `usage_stats` (with token savings tracking) |
 
+### Bounded boundary checks
+
+`check_boundaries` checks at most 512 matching indexed files per call (`max_files` can lower this limit). A partial page always reports `incomplete: true` and `passed: false`, even on the last page, because it cannot certify earlier pages. Start at offset 0; follow each `next_offset` as `file_offset`, passing the returned `index_updated_at` and the same rules and scope. Restart if the index revision changes. A complete paginated scan passes **only** when all pages have been consumed (no `next_offset`, total `files_checked` across pages equals `total_files`) and the combined `violations` list is empty. A single complete scan continues to return `passed` directly.
+
 ### Conversation search
 
 Search past Claude Code conversation history — the decisions, rationale, and debugging sessions that shaped your code.

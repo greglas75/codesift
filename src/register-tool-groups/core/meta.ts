@@ -1,5 +1,5 @@
 import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry } from "../shared.js";
-import { detectCommunities, assembleContext, getKnowledgeMap, diffOutline, changedSymbols, generateClaudeMd, dispatchFormatter } from "../deps.js";
+import { detectCommunities, assembleContext, getKnowledgeMap, diffOutline, changedSymbols, generateClaudeMd, dispatchFormatter, formatChangedSymbols } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 
 /**
@@ -64,7 +64,7 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "check_boundaries",
     category: "architecture",
     searchHint: "boundary rules architecture enforcement imports CI gate hexagonal onion",
-    description: "Check architecture boundary rules against imports. Path substring matching.",
+    description: "Check architecture boundary rules against imports. Path substring matching. Scans at most 512 matching indexed files; incomplete scans never pass. Follow next_offset with index_updated_at and the same rules and scope; combine page violations.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
       rules: z.union([
@@ -79,14 +79,17 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
           can_only_import: z.array(z.string().trim().min(1)).optional(),
         })),
       ]).describe("Array of boundary rules to check. JSON string OK."),
-      file_pattern: z.string().optional().describe("Filter to files matching this path substring"),
+      file_pattern: z.string().optional().describe("Filter source files matching this path substring"),
+      max_files: zNum().describe("Maximum matching indexed files to check (1–512, default 512)"),
+      file_offset: zNum().describe("Start offset in the sorted matching file set (default 0); use next_offset to continue"),
+      index_updated_at: zNum().describe("Index revision returned by the first page; required for a continuation"),
     })),
     handler: async (args) => {
       const { checkBoundaries } = await import("../../tools/boundary-tools.js");
       return checkBoundaries(
         args.repo as string,
         args.rules as Array<{ from: string; cannot_import?: string[]; can_only_import?: string[] }>,
-        { file_pattern: args.file_pattern as string | undefined },
+        { file_pattern: args.file_pattern as string | undefined, max_files: args.max_files as number | undefined, file_offset: args.file_offset as number | undefined, index_updated_at: args.index_updated_at as number | undefined },
       );
     },
   } },
@@ -195,8 +198,7 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         ? Math.floor(rawMax)
         : DEFAULT_CHANGED_FILES_LIMIT;
       const overflow = result.length - maxFiles;
-      const shown = overflow > 0 ? result.slice(0, maxFiles) : result;
-      const output = dispatchFormatter("changed_symbols", shown);
+      const output = formatChangedSymbols(result, maxFiles);
       return overflow > 0
         ? `${output}\n… +${overflow} more changed file(s) (pass max_files to see more, or narrow the range)`
         : output;

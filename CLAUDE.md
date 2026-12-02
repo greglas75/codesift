@@ -305,7 +305,7 @@ sender does) labels it `ryzen-tf`.
 Large responses auto-cascade: >52.5K chars → compact format, >87.5K → counts only, >105K → hard truncate. Skipped when `detail_level` or `token_budget` is explicitly set. Annotation `[compact]` or `[counts]` prepended.
 
 ### CLI hooks (NEW)
-`codesift setup claude --hooks` installs PreToolUse (redirect Read on large code files to CodeSift; `precheck-write`: a new production file needs a lookup of words from its name since the last prompt, `src/cli/hooks/search-first.ts`), PostToolUse (auto index-file after Edit/Write), SessionStart (inject CodeSift availability prompt + wiki project overview), and PreCompact (inject session snapshot before context compaction). `codesift setup codex --hooks` installs only the `apply_patch` entry for `precheck-write` in `~/.codex/hooks.json` (Codex creates files through patches; its hook payload carries the patch in `tool_input.command` and `transcript_path` is the rollout; Codex asks the owner to trust a new hook once). Hooks go to `~/.claude/settings.json` (user-level `settings.local.json` is NOT read by Claude Code — versions ≤0.8.9 wrote there, leaving all hooks dead; setup now migrates legacy entries out).
+`codesift setup claude --hooks` installs PreToolUse (redirect Read on large code files to CodeSift; `precheck-write`: a new production file needs a lookup of specific words of 3+ characters from its name or folder since the last prompt; the CLI launcher fails open on a 1 s wall-clock budget, including process startup and synchronous work; the existing-code hint has a separate 400 ms cap, `src/cli/hooks/search-first.ts`), PostToolUse (auto index-file after Edit/Write), SessionStart (inject CodeSift availability prompt + wiki project overview), and PreCompact (inject session snapshot before context compaction). `codesift setup codex --hooks` installs only the `apply_patch` entry for `precheck-write` in `~/.codex/hooks.json` (Codex creates files through patches; its hook payload carries the patch in `tool_input.command` and `transcript_path` is the rollout; Codex asks the owner to trust a new hook once). Hooks go to `~/.claude/settings.json` (user-level `settings.local.json` is NOT read by Claude Code — versions ≤0.8.9 wrote there, leaving all hooks dead; setup now migrates legacy entries out).
 
 The `precheck-bash` hook lexes the command instead of regex-matching the raw string
 (`lexShellSegments` in `src/cli/hooks/pre-tool-use.ts`). Two false positives it used to hit: quoted
@@ -1404,9 +1404,8 @@ Three rules the review of 29b8025 added, each from a way the first version lied:
   truncation dropped.
 - **SessionStart touches the marker too.** `/clear` keeps the stdio server — and its ledger — alive.
 - **The key is `file:name:line`, not the id.** get_symbol returns ids without the repo prefix,
-  search/explore with it. Note also that get_symbol/find_and_show render a declaration WITHOUT its
-  `export` keyword while get_symbols/explore include it, so those pairs hash differently and are
-  (correctly) resent — a pre-existing inconsistency, not a ledger bug.
+  search/explore with it. Single and bulk lookup use the same fresh declaration slice, including
+  the export modifier, so the ledger recognises a repeat across tools.
 
 **The hard response cap cuts at a record boundary and always saves the rest.** Before, a response
 between the cap (105K chars) and the 200K persist threshold was cut mid-line and the tail was gone.

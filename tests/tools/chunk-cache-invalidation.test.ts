@@ -7,7 +7,12 @@
 //
 // Symbol search stayed correct throughout, which is what made it invisible: the symptom is one of
 // two retrieval paths quietly disagreeing with the file on disk.
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 import {
   embeddingCaches,
   chunkCacheKey,
@@ -103,4 +108,64 @@ describe("every invalidation site goes through the helper", () => {
 
     expect(offenders).toEqual([]);
   });
+});
+
+// Published chunks, rather than just their vectors, should survive a resumed embedding pass.
+it("reuses unchanged chunk inputs and rebuilds changed, new and invalid files while dropping deleted files", async () => {
+  const fs = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { readAndChunkFiles } = await import("../../src/tools/index-tools/parse.js");
+  const { saveChunkIndex, loadChunkManifest } = await import("../../src/storage/chunk-store.js");
+  const root = await fs.mkdtemp(join(tmpdir(), "chunk-input-cache-"));
+  const chunkPath = join(root, "test.chunks.ndjson");
+  const embeddingPath = join(root, "test.chunk-embeddings.ndjson");
+  const entries = async (paths: string[]) => Promise.all(paths.map(async (path) => ({
+    path, language: "typescript", symbol_count: 0, last_modified: 0,
+    mtime_ms: Math.round((await fs.stat(join(root, path))).mtimeMs),
+  })));
+  try {
+    await fs.writeFile(join(root, "same.ts"), "const same = 1;\n");
+    await fs.writeFile(join(root, "changed.ts"), "const old = 1;\n");
+    await fs.writeFile(join(root, "deleted.ts"), "const gone = 1;\n");
+    await fs.writeFile(join(root, "invalid.ts"), "const invalid = 1;\n");
+    const inputs = new Map<string, { key: string; digest: string }>();
+    const initial = await readAndChunkFiles(await entries(["same.ts", "changed.ts", "deleted.ts", "invalid.ts"]), root, REPO, undefined, { path: chunkPath, inputs });
+    await saveChunkIndex(chunkPath, initial, embeddingPath, new Map(), undefined, inputs);
+    const manifest = await loadChunkManifest(chunkPath);
+    const generation = join(root, manifest!.chunks);
+    const lines = (await fs.readFile(generation, "utf8")).trimEnd().split("\n");
+    await fs.writeFile(generation, lines.filter((line) => !line.includes("invalid.ts")).join("\n") + "\n");
+    await fs.writeFile(join(root, "changed.ts"), "const changed = 2;\n");
+    await fs.writeFile(join(root, "added.ts"), "const added = 3;\n");
+    await fs.unlink(join(root, "deleted.ts"));
+    const current = await entries(["same.ts", "changed.ts", "added.ts", "invalid.ts"]);
+    const reads = vi.mocked(fs.readFile);
+    reads.mockClear();
+    try {
+      const started = performance.now();
+      const resumed = await readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() });
+      const sourceReads = reads.mock.calls.filter(([file]) => String(file).endsWith(".ts"));
+      console.info(`chunk resume: ${sourceReads.length} source reads, ${(performance.now() - started).toFixed(1)} ms`);
+      expect(sourceReads.map(([file]) => String(file)).sort()).toEqual(["added.ts", "changed.ts", "invalid.ts"].map((file) => join(root, file)).sort());
+      expect(resumed).toEqual(await readAndChunkFiles(current, root, REPO));
+      // A missing generation must be rebuilt, and a file deleted after indexing must stay gone.
+      await fs.unlink(generation);
+      await fs.unlink(join(root, "same.ts"));
+      const rebuilt = await readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() });
+      expect(rebuilt).toEqual(resumed.filter((chunk) => chunk.file !== "same.ts"));
+      // A real I/O failure must instead abort the generation before publication.
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      reads.mockImplementationOnce(actual.readFile).mockRejectedValueOnce(Object.assign(new Error("I/O error"), { code: "EIO" }));
+      await expect(readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("I/O error");
+      const emptyRoot = join(root, "empty");
+      await fs.mkdir(emptyRoot);
+      await expect(readAndChunkFiles(current, emptyRoot, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("All indexed chunk source files vanished");
+      await expect(readAndChunkFiles(current, join(root, "added.ts"), REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("not a directory");
+    } finally {
+      reads.mockClear();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

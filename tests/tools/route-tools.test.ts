@@ -468,6 +468,114 @@ urlpatterns = [path('users/', views.UserList.as_view())]`,
   });
 });
 
+describe("traceRoute — route framework regressions", () => {
+  it("matches a concrete Pages API parameter but not an unrelated URL (#93)", async () => {
+    const repo = await createIndexedFixture({
+      "next.config.js": "module.exports = {};",
+      "pages/api/users/[id].ts": "export default function handler(req, res) { return res.json(req.query.id); }",
+      "pages/api/users/new.ts": "export default function create(req, res) { return res.json({}); }",
+    });
+    expect(await traceRoute(repo, "/api/users/42")).toMatchObject({
+      handlers: [expect.objectContaining({ router: "pages", symbol: expect.objectContaining({ name: "handler" }) })],
+    });
+    expect(await traceRoute(repo, "/api/orders/42")).toMatchObject({ handlers: [] });
+    expect(await traceRoute(repo, "/api/users/new")).toMatchObject({
+      handlers: [expect.objectContaining({ file: "pages/api/users/new.ts" })],
+    });
+  });
+
+  it("honors the requested format even when no route matches (#96)", async () => {
+    await withIndex(makeIndex([]), async () => {
+      expect(await traceRoute("test", "/missing", "mermaid")).toEqual({
+        mermaid: "sequenceDiagram\n    Note over Client: No handler found for /missing",
+      });
+      expect(await traceRoute("test", "/missing", "json")).toEqual({
+        path: "/missing", handlers: [], call_chain: [], db_calls: [],
+      });
+    });
+  });
+
+  it("binds same-named Nest methods to their own controller, including stacked verbs (#97)", async () => {
+    const repo = await createIndexedFixture({
+      "users.controller.ts": `@Controller('api/users')
+export class UsersController {
+  @Get('list')
+  list() { return 'users'; }
+}
+@Controller('api/admins')
+export class AdminsController {
+  @Get('list')
+  @Post('list')
+  list<T extends { id: string }>() { return 'admins'; }
+}`,
+    });
+    const users = await traceRoute(repo, "/api/users/list");
+    if ("mermaid" in users) throw new Error("Expected RouteTraceResult");
+    expect(users.handlers.filter((handler) => handler.framework === "nestjs")).toEqual([
+      expect.objectContaining({ method: "GET", symbol: expect.objectContaining({ name: "list", start_line: 4 }) }),
+    ]);
+    const admins = await traceRoute(repo, "/api/admins/list");
+    if ("mermaid" in admins) throw new Error("Expected RouteTraceResult");
+    expect(admins.handlers.filter((handler) => handler.framework === "nestjs")).toEqual([
+      expect.objectContaining({ method: "GET", symbol: expect.objectContaining({ name: "list", start_line: 10 }) }),
+      expect.objectContaining({ method: "POST", symbol: expect.objectContaining({ name: "list", start_line: 10 }) }),
+    ]);
+  });
+
+  it("recognizes Kotlin annotations and modifiers without crossing declarations (#98)", async () => {
+    const repo = await createIndexedFixture({
+      "Users.kt": `@RestController
+class Users {
+  @GetMapping("/annotated", produces = arrayOf("application/json"))
+  @ResponseStatus(HttpStatus.OK)
+  @Operation(summary = "status :)")
+  fun annotated() = "ok"
+
+  @GetMapping("/suspended")
+  suspend fun suspended() = "ok"
+
+  @GetMapping("/property")
+  val property = "not a function"
+  fun unrelated() = "no"
+}`,
+    });
+    expect(await traceRoute(repo, "/annotated")).toMatchObject({
+      handlers: [expect.objectContaining({ framework: "spring-kotlin", symbol: expect.objectContaining({ name: "annotated" }) })],
+    });
+    expect(await traceRoute(repo, "/suspended")).toMatchObject({
+      handlers: [expect.objectContaining({ framework: "spring-kotlin", symbol: expect.objectContaining({ name: "suspended" }) })],
+    });
+    expect(await traceRoute(repo, "/property")).toMatchObject({ handlers: [] });
+  });
+
+  it("ignores Kotlin string and comment braces but ends scopes at real braces (#100)", async () => {
+    const repo = await createIndexedFixture({
+      "Application.kt": `fun Application.routes() {
+  routing {
+    route("/api") {
+      val closing = "}"
+      val template = "\${if (true) "}" else ""}"
+      // }
+      /* }
+         } */
+      val raw = """{
+        {
+      quote""""
+      /* get("/wrong") { */ get("/users") { call.respondText("ok") } }
+    get("/health") { call.respondText("ok") }
+  }
+}`,
+    });
+    expect(await traceRoute(repo, "/api/users")).toMatchObject({
+      handlers: [expect.objectContaining({ framework: "ktor", method: "GET" })],
+    });
+    expect(await traceRoute(repo, "/health")).toMatchObject({
+      handlers: [expect.objectContaining({ framework: "ktor", method: "GET" })],
+    });
+    expect(await traceRoute(repo, "/api/health")).toMatchObject({ handlers: [] });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // traceRoute — Astro dispatch (Task 15)
 // ---------------------------------------------------------------------------

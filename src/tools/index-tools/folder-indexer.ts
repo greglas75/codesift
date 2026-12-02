@@ -351,7 +351,7 @@ export async function indexFolder(
   // Short-circuit: if a watcher is already keeping the index for this root
   // live and we re-indexed recently, return a skipped status instead of
   // walking the filesystem again.
-  if (!options?.force) {
+  if (!options?.force && !options?.include_paths?.length) {
     const lastTs = lastFullIndexAt.get(rootPath);
     const watcher = activeWatchers.get(repoName);
     if (watcher && lastTs && Date.now() - lastTs < INDEX_FOLDER_REDUNDANT_WINDOW_MS) {
@@ -909,6 +909,9 @@ export async function indexFolder(
     file_count: mergedEntries.length,
     symbol_count: mergedSymbols.length,
     duration_ms: Date.now() - startTime,
+    ...(options?.include_paths?.length && files.length === 0
+      ? { hint: `No indexable files matched include_paths=[${options.include_paths.join(", ")}].` }
+      : {}),
     ...(hitFileLimit
       ? {
           file_limit_hit: true,

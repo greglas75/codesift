@@ -939,6 +939,34 @@ describe("indexFolder persistent snapshot diff", () => {
     ]);
   });
 
+  it("applies glob and directory scopes to the walk and merge without touching siblings", async () => {
+    await writeFiles({
+      "apps/runner/main.ts": A_TS,
+      "apps/runner-v2/main.ts": B_TS,
+      "src/api/main.ts": A_TS,
+      "src/api-v2/main.ts": C_TS,
+    });
+    const locate = getIndexPath(join(tmpDir, ".codesift"), fixtureDir);
+    const scoped = await indexFolder(fixtureDir, { include_paths: ["apps/runner/**"], watch: false });
+    expect(scoped.file_count).toBe(1);
+    expect((await loadIndex(locate))!.files.map(f => f.path)).toEqual(["apps/runner/main.ts"]);
+
+    await indexFolder(fixtureDir, { watch: false });
+    await writeFiles({ "src/api-v2/main.ts": "export function unexpectedChange() {}" });
+    await rm(join(fixtureDir, "src/api/main.ts"));
+    const result = await indexFolder(fixtureDir, { include_paths: ["src/api"], watch: false });
+    expect(result.hint).toContain("include_paths");
+    const merged = (await loadIndex(locate))!;
+    expect(merged.files.map(f => f.path).sort()).toEqual([
+      "apps/runner-v2/main.ts", "apps/runner/main.ts", "src/api-v2/main.ts",
+    ]);
+    expect(merged.symbols.find(s => s.file === "src/api-v2/main.ts")?.name).toBe("gamma");
+
+    const invalidScope = await indexFolder(fixtureDir, { include_paths: ["/"], watch: false });
+    expect(invalidScope.hint).toContain("No indexable files matched include_paths");
+    expect((await loadIndex(locate))!.symbols.find(s => s.file === "src/api-v2/main.ts")?.name).toBe("gamma");
+  });
+
   it("(k4) include_paths matching zero files is a no-op-ish merge (file_count unchanged, no throw)", async () => {
     await writeFiles({
       "src/a.ts": A_TS,

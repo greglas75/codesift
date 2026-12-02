@@ -25,7 +25,7 @@ import { cleanupOrphanTempFiles } from "../../storage/_shared.js";
  * replayed while the file's mtime holds: a mismatch rebuilds rather than misreads. 3: an exported
  * string value (`export default "./x"`) stopped producing an edge.
  */
-const FORMAT_VERSION = 3;
+const FORMAT_VERSION = 4; // PHP rooted imports and syntax-aware use declarations.
 
 export interface CachedEdgeCall {
   to: string;

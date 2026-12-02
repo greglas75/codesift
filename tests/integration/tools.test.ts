@@ -14,6 +14,7 @@ import {
   getSymbol,
   getSymbols,
 } from "../../src/tools/symbol-tools.js";
+import { formatKnowledgeMap } from "../../src/formatters-graph.js";
 import { assembleContext, getKnowledgeMap } from "../../src/tools/context-tools.js";
 import { analyzeComplexity } from "../../src/tools/complexity-tools.js";
 import { findClones } from "../../src/tools/clone-tools.js";
@@ -829,6 +830,26 @@ describe("context_tools", () => {
 // context_tools: getKnowledgeMap + circular dependency detection
 // ---------------------------------------------------------------------------
 describe("knowledge_map", () => {
+  it.each([
+    { name: "ambiguous and missing", declarations: "export class First {}\nexport class Unique {}",
+      other: "export class First {}", child: "export class Child extends Unique implements First, Missing {}",
+      ambiguous: 1, unresolved: 1 },
+    { name: "fully resolved", declarations: "export class Unique {}", other: "export class Other {}",
+      child: "export class Child extends Unique {}", ambiguous: 0, unresolved: 0 },
+  ])("reports heritage resolution for $name maps", async ({ declarations, other, child, ambiguous, unresolved }) => {
+    await writeFile(join(fixtureDir, "types.ts"), declarations);
+    await writeFile(join(fixtureDir, "other.ts"), other);
+    await writeFile(join(fixtureDir, "child.ts"), child);
+    await indexFolder(fixtureDir, { watch: false });
+
+    const map = await getKnowledgeMap(REPO);
+    expect(map.edges).toContainEqual({ from: "child.ts", to: "types.ts" });
+    expect(map).toHaveProperty("heritage_stats", { ambiguous, unresolved });
+    const focused = await getKnowledgeMap(REPO, "child");
+    expect(focused).toHaveProperty("heritage_stats", { ambiguous, unresolved });
+    expect(formatKnowledgeMap(focused)).toContain(`${ambiguous} ambiguous, ${unresolved} unresolved`);
+  });
+
   it("returns modules and edges for the fixture project", async () => {
     const repo = await indexFixture();
 

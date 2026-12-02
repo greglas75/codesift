@@ -1,4 +1,5 @@
 /** Review, performance, coupling, and architecture text formatters. */
+import { formatDiffCoverage } from "./formatters-graph.js";
 import type { ReviewDiffResult, ReviewFinding } from "./tools/review-diff-tools.js";
 import type { PerfHotspotsResult, PerfFinding } from "./tools/perf-tools.js";
 import type { FanInFanOutResult, CoChangeResult } from "./tools/coupling-tools.js";
@@ -12,7 +13,10 @@ const STATUS_ICON: Record<string, string> = { pass: "✓", fail: "✗", warn: "~
 export function formatReviewDiff(data: unknown): string {
   const r = data as ReviewDiffResult;
   const parts: string[] = [];
-  parts.push(`review_diff: ${r.verdict} (score=${r.score}) | ${r.diff_stats?.files_reviewed ?? 0} files | ${r.duration_ms}ms`);
+  const score = r.score_scope === "none" ? "not scored"
+    : r.score_scope === "analyzed_paths" ? `score=${r.score} (analyzed paths only)` : `score=${r.score}`;
+  parts.push(`review_diff: ${r.verdict} (${score}) | ${r.diff_stats?.files_reviewed ?? 0} files | ${r.duration_ms}ms`);
+  if (r.coverage) parts.push(formatDiffCoverage(r.coverage));
 
   if (r.checks && r.checks.length > 0) {
     parts.push("─── checks ───");

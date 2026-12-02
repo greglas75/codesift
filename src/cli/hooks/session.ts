@@ -204,7 +204,9 @@ export async function handlePrecheckAgent(): Promise<void> {
 
     denyTool(
       `Subagent '${subagentType}' prompt does not mention any CodeSift tool.\n` +
-        `Explore subagent does NOT have access to mcp__codesift__* tools — it will use Grep/Glob/Read.\n` +
+        (subagentType === "Explore"
+          ? `Explore subagent does NOT have access to mcp__codesift__* tools — it will use Grep/Glob/Read.\n`
+          : `Ask the ${subagentType} subagent to use CodeSift for code discovery.\n`) +
         `Either:\n` +
         `  1. Add CodeSift tool names to the subagent prompt (search_text, get_file_tree, etc.)\n` +
         `  2. Do the work yourself using mcp__codesift__* tools — usually faster and cheaper`,

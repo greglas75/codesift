@@ -85,7 +85,8 @@ export async function traceRoute(
 
   const handlers = await collectRouteHandlers(repo, index, path);
   if (handlers.length === 0) {
-    return { path, handlers: [], call_chain: [], db_calls: [] };
+    const empty: RouteTraceResult = { path, handlers: [], call_chain: [], db_calls: [] };
+    return outputFormat === "mermaid" ? { mermaid: routeToMermaid(empty) } : empty;
   }
 
   const { callChain, calleeSymbols } = await traceHandlerCalls(repo, index, handlers);

@@ -1,5 +1,6 @@
 import picomatch from "picomatch";
 import { changedSymbols } from "../diff-tools.js";
+import { summarizeDiffCoverage, type ChangedPath, type DiffCoverage } from "../diff-coverage.js";
 import { getCodeIndex, getIndexSummary } from "../index-tools.js";
 import { validateGitRef } from "../../utils/git-validation.js";
 import { reviewIndexFromSummary, type ReviewIndex } from "./review-index.js";
@@ -26,6 +27,7 @@ interface DiffReviewState {
   totalFilesChanged: number;
   allFindings: ReviewFinding[];
   metadata: ReviewMetadata;
+  coverage: DiffCoverage;
 }
 
 interface ReadyReview {
@@ -143,38 +145,21 @@ async function prepareReview(
     await getCodeIndex(repo, { skipFreshness: true });
   }
 
-  const changedFiles = await getFilteredChangedFiles(repo, since, until, opts);
-  if (changedFiles.length === 0) {
+  const diffResult = await changedSymbols(repo, since, until ?? "HEAD", undefined);
+  const paths = diffResult.map(({ symbols: _symbols, diff: _diff, ...path }) => path);
+  const reviewState = prepareDiffReviewState(paths, maxFiles, since, opts.exclude_patterns);
+  if (reviewState.changedFiles.length === 0) {
     return {
       status: "early",
-      result: emptyDiffResult(repo, since, startTime),
+      result: reviewResult(repo, since, startTime, reviewState, []),
     };
   }
 
   return {
     status: "ready",
     index: reviewIndexFromSummary(summary),
-    reviewState: prepareDiffReviewState(changedFiles, maxFiles, since),
+    reviewState,
   };
-}
-
-async function getFilteredChangedFiles(
-  repo: string,
-  since: string,
-  until: string | undefined,
-  opts: ReviewDiffOptions,
-): Promise<string[]> {
-  const diffResult = await changedSymbols(
-    repo,
-    since,
-    until ?? "HEAD",
-    undefined,
-  );
-
-  return applyExcludePatterns(
-    diffResult.map((f) => f.file),
-    opts.exclude_patterns,
-  );
 }
 
 function validateDiffRefs(since: string, until: string | undefined): string | null {
@@ -196,14 +181,6 @@ function failReviewResult(
   error: string,
 ): ReviewDiffResult {
   return earlyReviewResult(repo, since, startTime, 0, "fail", error);
-}
-
-function emptyDiffResult(
-  repo: string,
-  since: string,
-  startTime: number,
-): ReviewDiffResult {
-  return earlyReviewResult(repo, since, startTime, 100, "pass");
 }
 
 function earlyReviewResult(
@@ -229,33 +206,27 @@ function earlyReviewResult(
   return result;
 }
 
-function applyExcludePatterns(
-  changedFiles: string[],
-  excludePatterns: string[] | undefined,
-): string[] {
-  if (!excludePatterns || excludePatterns.length === 0) return changedFiles;
-  const isExcluded = picomatch(excludePatterns);
-  return changedFiles.filter((f) => !isExcluded(f));
-}
-
 function prepareDiffReviewState(
-  changedFiles: string[],
+  paths: ChangedPath[],
   maxFiles: number,
   since: string,
+  excludePatterns: string[] | undefined,
 ): DiffReviewState {
   const allFindings: ReviewFinding[] = [];
   const metadata: ReviewMetadata = {};
-  const totalFilesChanged = changedFiles.length;
-  let filesToReview = changedFiles;
+  const isExcluded = excludePatterns?.length ? picomatch(excludePatterns) : () => false;
+  const inScope = paths.filter((path) => !isExcluded(path.file));
+  const reviewable = inScope.filter((path) => !path.uncovered_reason);
+  const filesToReview = reviewable.slice(0, maxFiles).map((path) => path.file);
+  const reviewed = new Set(filesToReview);
 
-  if (filesToReview.length > maxFiles) {
+  if (reviewable.length > maxFiles) {
     metadata.files_capped = true;
     allFindings.push({
       check: "large-diff",
       severity: "info",
-      message: `Large diff: ${filesToReview.length} files changed, reviewing first ${maxFiles}. Consider smaller commits.`,
+      message: `Large diff: ${reviewable.length} reviewable files, reviewing first ${maxFiles}. Consider smaller commits.`,
     });
-    filesToReview = filesToReview.slice(0, maxFiles);
   }
 
   if (!HEAD_TILDE_PATTERN.test(since)) {
@@ -263,11 +234,18 @@ function prepareDiffReviewState(
       `Ref "${since}" is not a HEAD~N pattern. Index may not reflect this commit range.`;
   }
 
+  const coverage = summarizeDiffCoverage(paths.map((path) => {
+    if (isExcluded(path.file)) return { ...path, uncovered_reason: "excluded by review scope" };
+    if (path.uncovered_reason || reviewed.has(path.file)) return path;
+    return { ...path, uncovered_reason: "not reviewed (max_files cap)" };
+  }));
+
   return {
     changedFiles: filesToReview,
-    totalFilesChanged,
+    totalFilesChanged: inScope.length,
     allFindings,
     metadata,
+    coverage,
   };
 }
 
@@ -278,13 +256,19 @@ function reviewResult(
   reviewState: DiffReviewState,
   checkResults: CheckResult[],
 ): ReviewDiffResult {
+  const coverage = reviewState.coverage;
+  const verdict = determineVerdict(checkResults);
+  const notAnalyzed = coverage.status === "not_analyzed";
+  const degraded = coverage.status === "degraded";
   return {
     repo,
     since,
     checks: checkResults,
     findings: reviewState.allFindings,
-    score: calculateScore(reviewState.allFindings, checkResults),
-    verdict: determineVerdict(checkResults),
+    score: notAnalyzed ? 0 : calculateScore(reviewState.allFindings, checkResults),
+    verdict: (notAnalyzed || degraded) && verdict === "pass" ? "warn" : verdict,
+    coverage,
+    score_scope: notAnalyzed ? "none" : degraded ? "analyzed_paths" : "whole_diff",
     duration_ms: Date.now() - startTime,
     diff_stats: {
       files_changed: reviewState.totalFilesChanged,
