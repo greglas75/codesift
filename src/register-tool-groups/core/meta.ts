@@ -64,7 +64,7 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "check_boundaries",
     category: "architecture",
     searchHint: "boundary rules architecture enforcement imports CI gate hexagonal onion",
-    description: "Check architecture boundary rules against imports. Path substring matching. Scans at most 512 source files; incomplete scans never pass. Narrow file_pattern to check larger scopes.",
+    description: "Check architecture boundary rules against imports. Path substring matching. Scans at most 512 matching indexed files; incomplete scans never pass. Follow next_offset with the same rules and scope on an unchanged index, and combine page violations.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
       rules: z.union([
@@ -80,14 +80,15 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         })),
       ]).describe("Array of boundary rules to check. JSON string OK."),
       file_pattern: z.string().optional().describe("Filter source files matching this path substring"),
-      max_files: zNum().describe("Maximum source files to check (1–512, default 512)"),
+      max_files: zNum().describe("Maximum matching indexed source files to check (1–512, default 512)"),
+      file_offset: zNum().describe("Start offset in the sorted matching file set (default 0); use next_offset to continue"),
     })),
     handler: async (args) => {
       const { checkBoundaries } = await import("../../tools/boundary-tools.js");
       return checkBoundaries(
         args.repo as string,
         args.rules as Array<{ from: string; cannot_import?: string[]; can_only_import?: string[] }>,
-        { file_pattern: args.file_pattern as string | undefined, max_files: args.max_files as number | undefined },
+        { file_pattern: args.file_pattern as string | undefined, max_files: args.max_files as number | undefined, file_offset: args.file_offset as number | undefined },
       );
     },
   } },

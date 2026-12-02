@@ -425,6 +425,9 @@ export async function readAndChunkFiles(
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           console.warn(`[codesift] Failed to read ${entry.path} for chunking: ${message}`);
+          // A cache-backed embedding run publishes one complete generation. Do not replace
+          // the previous one with a partial (possibly empty) result after an I/O failure.
+          if (cache) throw err;
           return [];
         }
       }),

@@ -149,6 +149,9 @@ it("reuses unchanged chunk inputs and rebuilds changed, new and invalid files wh
       console.info(`chunk resume: ${sourceReads.length} source reads, ${(performance.now() - started).toFixed(1)} ms`);
       expect(sourceReads.map(([file]) => String(file)).sort()).toEqual(["added.ts", "changed.ts", "invalid.ts"].map((file) => join(root, file)).sort());
       expect(resumed).toEqual(await readAndChunkFiles(current, root, REPO));
+      // A transient read failure must not allow publishing an empty replacement generation.
+      await fs.unlink(join(root, "same.ts"));
+      await expect(readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow();
     } finally {
       reads.mockClear();
     }

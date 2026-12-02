@@ -22,6 +22,7 @@ export interface CheckBoundariesResult {
   incomplete: boolean;
   files_checked: number;
   total_files: number;
+  next_offset?: number;
 }
 
 // A hard ceiling keeps a cold parse bounded even when the repo spans many applications.
@@ -40,7 +41,7 @@ const MAX_BOUNDARY_FILES = 512;
 export async function checkBoundaries(
   repo: string,
   rules: BoundaryRule[],
-  options?: { file_pattern?: string | undefined; max_files?: number | undefined },
+  options?: { file_pattern?: string | undefined; max_files?: number | undefined; file_offset?: number | undefined },
 ): Promise<CheckBoundariesResult> {
   if (!rules.length) {
     return { violations: [], edges_checked: 0, rules_applied: 0, passed: true, incomplete: false, files_checked: 0, total_files: 0 };
@@ -54,8 +55,16 @@ export async function checkBoundaries(
     throw new Error(`max_files must be an integer from 1 to ${MAX_BOUNDARY_FILES}`);
   }
   const matching = index.files.filter((file) => !options?.file_pattern || file.path.includes(options.file_pattern));
-  const incomplete = matching.length > limit;
-  const selected = incomplete ? matching.slice(0, limit) : matching;
+  const offset = options?.file_offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0 || offset > matching.length) {
+    throw new Error("file_offset must be an integer within the matching file set");
+  }
+  const incomplete = offset > 0 || matching.length > limit;
+  // Sort only paginated scans, preserving the existing full-scan edge order.
+  const selected = incomplete
+    ? matching.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).slice(offset, offset + limit)
+    : matching;
+  const nextOffset = offset + selected.length;
   // Limit sources, not the resolution context: imports can point outside the scope.
   const filter = selected.length === index.files.length ? undefined : new Set(selected.map((file) => file.path));
   const edges = await collectImportEdges(index, filter);
@@ -104,5 +113,6 @@ export async function checkBoundaries(
     incomplete,
     files_checked: selected.length,
     total_files: matching.length,
+    ...(nextOffset < matching.length ? { next_offset: nextOffset } : {}),
   };
 }

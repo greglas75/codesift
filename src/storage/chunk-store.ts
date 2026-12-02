@@ -406,8 +406,9 @@ export async function loadReusableChunks(chunkPath: string): Promise<Map<string,
         result.set(file, { input, chunks });
       }
     }
-  } catch {
+  } catch (err: unknown) {
     // Legacy, missing or damaged cache: chunk from source instead.
+    console.warn(`[codesift] Chunk metadata cache unavailable: ${err instanceof Error ? err.message : String(err)}`);
     result.clear();
   }
   return result;
