@@ -32,7 +32,7 @@ beforeEach(async () => {
   await writeFile(join(root, "src", "ambient.d.ts"), "export declare function ambientOne(): void;\n");
   await writeFile(join(root, "src", "commented.ts"), "export /* public API */ function commentedOne() {}\n// do not export\nfunction reexportedOne() {}\nexport { reexportedOne };\n");
   const body = Array.from({ length: 200 }, (_, i) => `  const value${i} = "${"x".repeat(20)}";`).join("\n");
-  await writeFile(join(root, "src", "big.ts"), `export function hugeOne(): number {\n${body}\n  return 0;\n}\n`);
+  await writeFile(join(root, "src", "big.ts"), `export function hugeOne(): number {\n${body}\n  return 0;\n} const adjacentValue = 1;\n`);
   // No watcher: every test indexes a fresh temp tree under the SAME repo name, and the previous test's
   // watcher, seeing its tree deleted in afterEach, removed src/small.ts from THIS index — under load
   // its events landed after this indexFolder, and smallOne vanished (CI flake, 2026-10-11).
@@ -87,6 +87,7 @@ describe("shown-source dedup through the tool handlers", () => {
     expect(await call("get_symbols", { symbol_ids: ["ambientOne"] })).toContain("source unchanged");
     expect(await call("get_symbol", { symbol_id: "commentedOne" })).toContain("export /* public API */ function commentedOne() {}");
     expect(await call("get_symbol", { symbol_id: "reexportedOne" })).not.toContain("export\nfunction reexportedOne");
+    expect(await call("get_symbol", { symbol_id: "hugeOne", full_source: true })).not.toContain("adjacentValue");
   });
 
   // get_context_bundle is the one handler that splices the pointer into a multi-section reply.

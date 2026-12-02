@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { CodeSymbol, SymbolKind } from "../types.js";
 import type { Tree } from "web-tree-sitter";
 import { getLanguageForPath, parseFile } from "../parser/parser-manager.js";
+import { MAX_SOURCE_LENGTH } from "../parser/extractors/_shared.js";
 import {
   findRepoSymbols,
   findRepoSymbolsByRequestedIds,
@@ -131,15 +132,25 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
 
 /** Parse once per file, only when an exported JS/TS symbol may need its enclosing wrapper. */
 async function declarationTree(file: string, content: string, symbols: CodeSymbol[]): Promise<Tree | null> {
+  if (!isJsTsFile(file) || !symbols.some((sym) => sym.is_exported)) return null;
+  try {
+    return await parseFile(file, content);
+  } catch {
+    // Parser initialization can fail before parseFile's own recovery path.
+    // A source lookup must still return the indexed lines in that case.
+    return null;
+  }
+}
+
+function isJsTsFile(file: string): boolean {
   const language = getLanguageForPath(file);
-  if (language !== "typescript" && language !== "tsx" && language !== "javascript") return null;
-  if (!symbols.some((sym) => sym.is_exported)) return null;
-  return parseFile(file, content);
+  return language === "typescript" || language === "tsx" || language === "javascript";
 }
 
 /** Use the same fresh declaration boundaries for single and bulk lookups. */
 function sliceDeclaration(content: string, sym: CodeSymbol, tree: Tree | null, lines?: string[], lineStarts?: number[]): string {
-  if (offsetsStillMatch(content, sym, lineStarts)) {
+  const missingExportTree = sym.is_exported && isJsTsFile(sym.file) && !tree;
+  if (!missingExportTree && offsetsStillMatch(content, sym, lineStarts)) {
     const start = sym.is_exported
       ? exportedDeclarationStart(tree, sym.start_byte, sym.end_byte)
       : sym.start_byte;
@@ -176,13 +187,19 @@ function offsetsStillMatch(content: string, sym: CodeSymbol, lineStarts?: number
   if (!offsetOnLine(content, start, sym.start_line, lineStarts) || !offsetOnLine(content, end, sym.end_line, lineStarts)) return false;
   // No stored opening to compare against: the line checks alone are what let a stale offset through.
   const stored = sym.source;
-  const opening = stored?.split("\n", 1)[0];
+  if (!stored) return false;
+  // The extractor appends an ellipsis only to bodies clipped at MAX_SOURCE_LENGTH.
+  // Keep the validated offsets for those bodies instead of shipping adjacent lines.
+  const truncated = stored.length === MAX_SOURCE_LENGTH + 3 && stored.endsWith("...");
+  if (truncated) {
+    const prefix = stored.slice(0, -3);
+    return end - start >= prefix.length && content.startsWith(prefix, start);
+  }
+  const opening = stored.split("\n", 1)[0];
   if (!opening || !content.startsWith(opening, start)) return false;
   // A same-line edit can move the closing token without moving either indexed line.
-  // For truncated indexed bodies the ending is unavailable; use the line fallback.
-  if (!stored || stored.endsWith("...")) return false;
   const ending = stored.slice(stored.lastIndexOf("\n") + 1);
-  return content.startsWith(ending, end - ending.length);
+  return ending.length > 0 && end - ending.length >= start && content.startsWith(ending, end - ending.length);
 }
 
 function offsetOnLine(content: string, offset: number, line: number, starts?: number[]): boolean {
