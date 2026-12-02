@@ -124,7 +124,19 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
   } catch {
     return undefined;
   }
-  if (offsetsStillMatch(content, sym)) return content.slice(sym.start_byte, sym.end_byte);
+  return sliceDeclaration(content, sym);
+}
+
+/** Use the same fresh declaration boundaries for single and bulk lookups. */
+function sliceDeclaration(content: string, sym: CodeSymbol): string {
+  if (offsetsStillMatch(content, sym)) {
+    // TypeScript indexes the child of an export_statement, not the export wrapper.
+    // Restore the immediately preceding modifier without including unrelated same-line code.
+    const modifier = sym.is_exported
+      ? /\bexport\s+(?:default\s+)?$/.exec(content.slice(0, sym.start_byte))
+      : null;
+    return content.slice(modifier?.index ?? sym.start_byte, sym.end_byte);
+  }
   return content.split("\n").slice(sym.start_line - 1, sym.end_line).join("\n");
 }
 
@@ -386,13 +398,11 @@ export async function getSymbols(
 
   for (let i = 0; i < fileEntries.length; i++) {
     const [, symbols] = fileEntries[i]!;
-    const lines = fileContents[i]?.split("\n");
+    const content = fileContents[i];
 
     for (const { requestedId, symbol: sym } of symbols) {
       const result = { ...sym };
-      if (lines) {
-        result.source = lines.slice(sym.start_line - 1, sym.end_line).join("\n");
-      }
+      if (content !== undefined) result.source = sliceDeclaration(content, sym);
       results.set(requestedId, result);
     }
   }

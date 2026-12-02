@@ -72,11 +72,15 @@ describe("shown-source dedup through the tool handlers", () => {
     expect(await call("get_symbol", { symbol_id: "smallOne" })).toContain("source unchanged");
   });
 
-  // get_symbol/find_and_show render the declaration without its `export` keyword; get_symbols and
-  // explore include it. A different body is resent: the pointer may only claim "unchanged" when it is.
-  it("resends when another tool's rendering of the body differs", async () => {
-    await call("get_symbol", { symbol_id: "smallOne" });
-    expect(await call("get_symbols", { symbol_ids: ["smallOne"] })).toContain("return 42;");
+  it("returns the exported declaration consistently and deduplicates it across lookup tools", async () => {
+    const declaration = "export function smallOne(): number {\n  return 42;\n}";
+    expect(await call("get_symbol", { symbol_id: "smallOne" })).toContain(declaration);
+    expect(await call("get_symbols", { symbol_ids: ["smallOne"] })).toContain("source unchanged");
+    expect(await call("find_and_show", { query: "smallOne" })).toContain("source unchanged");
+    expect(await call("explore", { query: "smallOne", top: 1 })).toContain("source unchanged");
+    expect(await call("get_symbols", { symbol_ids: ["smallOne"], full_source: true })).toContain(declaration);
+    expect(await call("find_and_show", { query: "smallOne", full_source: true })).toContain(declaration);
+    expect(await call("explore", { query: "smallOne", top: 1, full_source: true })).toContain(declaration);
   });
 
   // get_context_bundle is the one handler that splices the pointer into a multi-section reply.
