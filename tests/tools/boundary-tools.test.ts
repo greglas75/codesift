@@ -7,7 +7,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 import { checkBoundaries } from "../../src/tools/boundary-tools.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
 import { resetConfigCache } from "../../src/config.js";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import { execSync } from "node:child_process";
@@ -23,7 +23,7 @@ beforeAll(async () => {
   process.env["CODESIFT_DATA_DIR"] = path.join(dataDir, ".codesift");
   resetConfigCache();
 
-  testDir = mkdtempSync(path.join(tmpdir(), "boundary-test-"));
+  testDir = realpathSync(mkdtempSync(path.join(tmpdir(), "boundary-test-")));
   execSync("git init", { cwd: testDir, stdio: "ignore" });
   execSync("git config user.email test@test.com && git config user.name Test", { cwd: testDir, stdio: "ignore" });
 
@@ -128,7 +128,7 @@ describe("checkBoundaries", () => {
       const rules = [{ from: "src/", cannot_import: ["src/infrastructure"] }];
       const started = performance.now();
       const result = await checkBoundaries(repo, rules, { file_pattern: "src/domain", max_files: 1 });
-      const sourceReads = reads.mock.calls.filter(([file]) => String(file).startsWith(testDir + "/src/"));
+      const sourceReads = reads.mock.calls.filter(([file]) => String(file).startsWith(path.join(testDir, "src") + path.sep));
       console.info(`boundary scan: ${sourceReads.length} source reads, ${(performance.now() - started).toFixed(1)} ms`);
       expect(sourceReads.map(([file]) => String(file))).toEqual([path.join(testDir, "src/domain/bad-dependency.ts")]);
       expect(result.violations).toEqual([expect.objectContaining({ imports: "src/infrastructure/db.ts" })]);

@@ -158,6 +158,10 @@ it("reuses unchanged chunk inputs and rebuilds changed, new and invalid files wh
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
       reads.mockImplementationOnce(actual.readFile).mockRejectedValueOnce(Object.assign(new Error("I/O error"), { code: "EIO" }));
       await expect(readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("I/O error");
+      const emptyRoot = join(root, "empty");
+      await fs.mkdir(emptyRoot);
+      await expect(readAndChunkFiles(current, emptyRoot, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("All indexed chunk source files vanished");
+      await expect(readAndChunkFiles(current, join(root, "added.ts"), REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("not a directory");
     } finally {
       reads.mockClear();
     }

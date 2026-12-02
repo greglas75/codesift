@@ -395,7 +395,9 @@ export async function readAndChunkFiles(
   cache?: { path: string; inputs: Map<string, ChunkFileInput> },
 ): Promise<CodeChunk[]> {
   // A missing checkout is not an empty checkout: never publish a replacement for it.
-  if (cache) await stat(rootPath);
+  if (cache && !(await stat(rootPath)).isDirectory()) {
+    throw new Error(`Chunk repository root is not a directory: ${rootPath}`);
+  }
   const reusable = cache ? await loadReusableChunks(cache.path) : undefined;
   const symbolsByFile = new Map<string, ChunkSymbol[]>();
   for (const symbol of symbols ?? []) {
@@ -404,6 +406,7 @@ export async function readAndChunkFiles(
     else symbolsByFile.set(symbol.file, [symbol]);
   }
   const allChunks: CodeChunk[] = [];
+  let missingFiles = 0;
   for (let i = 0; i < fileEntries.length; i += PARSE_CONCURRENCY) {
     const batch = fileEntries.slice(i, i + PARSE_CONCURRENCY);
     const batchResults = await Promise.all(
@@ -434,13 +437,17 @@ export async function readAndChunkFiles(
             if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
             // An indexed file may have been deleted since the walk. Dropping just its chunks
             // is correct, provided the checkout itself is still available.
-            await stat(rootPath);
+            if (!(await stat(rootPath)).isDirectory()) throw err;
+            missingFiles++;
           }
           return [];
         }
       }),
     );
     for (const chunks of batchResults) allChunks.push(...chunks);
+  }
+  if (cache && missingFiles > 0 && missingFiles === fileEntries.length) {
+    throw new Error("All indexed chunk source files vanished; re-index before publishing chunks");
   }
   return allChunks;
 }
