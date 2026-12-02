@@ -28,7 +28,8 @@ function runIndex(repo: string, env: Record<string, string>): { code: number; ms
   const start = Date.now();
   let code = 0;
   try {
-    execFileSync(process.execPath, [CLI, "index", repo, "--no-watch"], {
+    // No flag: the default must exit. It watched forever before #124.
+    execFileSync(process.execPath, [CLI, "index", repo], {
       env: { ...process.env, ...env },
       stdio: "ignore",
       timeout: 90_000,
@@ -66,7 +67,7 @@ describe("codesift index — clean, prompt exit", () => {
 });
 
 describe("codesift index — says whether it is staying", () => {
-  // Without --no-watch the command deliberately never returns; the watcher keeps
+  // With --watch the command deliberately never returns; the watcher keeps
   // the index current. But it prints a finished-looking JSON result first, so the
   // running process reads as a hang — during release verification I timed one out
   // at 240s to prove it wasn't, on a run whose indexing took 125ms.
@@ -75,7 +76,7 @@ describe("codesift index — says whether it is staying", () => {
     try {
       const staying = execFileSync(
         process.execPath,
-        [CLI, "index", repo],
+        [CLI, "index", repo, "--watch"],
         { env: { ...process.env, CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1" }, encoding: "utf-8", timeout: 20_000, stdio: "pipe" },
       );
       expect(staying).toBe("unreachable — the watching run does not exit");
@@ -83,7 +84,7 @@ describe("codesift index — says whether it is staying", () => {
       // Timed out because it is watching: that IS the behavior under test.
       const stderr = String((e as { stderr?: Buffer }).stderr ?? "");
       expect(stderr).toMatch(/watching .* for changes/);
-      expect(stderr).toMatch(/--no-watch/);
+      expect(stderr).toMatch(/without --watch/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

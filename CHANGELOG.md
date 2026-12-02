@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **`codesift index <path>` exits when indexing finishes; `--watch` keeps it running.** Watching was the
+  default, so agents and scripts that expected the command to return hung for hours (#124). `--no-watch` is
+  still accepted.
+
 ## [0.26.11] — 2026-12-01
 
 ### Fixed

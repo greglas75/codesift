@@ -9,6 +9,12 @@ export interface ParsedArgs {
 
 export type Flags = Record<string, string | boolean>;
 
+/**
+ * Flags that never take a value. Without this, `codesift index --watch ./repo` stored the path as
+ * the flag's value and then died on a missing positional argument.
+ */
+const VALUELESS_FLAGS = new Set(["watch", "no-watch"]);
+
 export function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Flags = {};
@@ -24,7 +30,7 @@ export function parseArgs(args: string[]): ParsedArgs {
       } else {
         const next = args[i + 1];
         // Boolean flags: no next value, or next value is also a flag
-        if (next === undefined || next.startsWith("--")) {
+        if (next === undefined || next.startsWith("--") || VALUELESS_FLAGS.has(key)) {
           flags[key] = true;
         } else {
           flags[key] = next;
@@ -37,6 +43,15 @@ export function parseArgs(args: string[]): ParsedArgs {
   }
 
   return { positional, flags };
+}
+
+/**
+ * `codesift index` watches only on `--watch`, and `--no-watch` wins a conflict. One predicate for
+ * both the indexer and the CLI's keep-alive decision: when they disagreed, `--watch --no-watch`
+ * started no watcher yet kept the process alive forever (#124 again).
+ */
+export function isWatchRequested(flags: Flags): boolean {
+  return getBoolFlag(flags, "watch") === true && getBoolFlag(flags, "no-watch") !== true;
 }
 
 export function getFlag(flags: Flags, name: string): string | undefined {
