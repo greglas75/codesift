@@ -2,7 +2,7 @@ import { findRepoSymbols, getBM25Index, getIndexSummary } from "./index-tools.js
 import { searchBM25Async } from "../search/bm25.js";
 import { loadConfig } from "../config.js";
 import { collectImportEdges } from "../utils/import-graph.js";
-import { collectHeritageFileEdgesFrom, HERITAGE_DECL_KINDS, type HeritageFileEdge } from "../utils/heritage-edges.js";
+import { collectHeritageFileEdgesFrom, HERITAGE_DECL_KINDS, type HeritageFileEdge, type HeritageResolutionStats } from "../utils/heritage-edges.js";
 import { getGraphPath, loadGraph, saveGraph, computeIndexHash } from "../storage/graph-store.js";
 import { getRepo } from "../storage/registry.js";
 import type { IndexSummary } from "../storage/sqlite-index-store.js";
@@ -34,6 +34,8 @@ export interface KnowledgeMap {
   modules: KnowledgeMapModule[];
   edges: KnowledgeMapEdge[];
   circular_deps: CircularDep[];
+  /** Repository-wide counts before focus filtering or output caps. */
+  heritage_stats: HeritageResolutionStats;
 }
 
 /**
@@ -87,7 +89,8 @@ export async function assembleContext(
  * Capped at 30 nodes and 50 edges.
  */
 function knowledgeMapToMermaid(result: KnowledgeMap): string {
-  const lines: string[] = ["graph TD"];
+  const { ambiguous, unresolved } = result.heritage_stats;
+  const lines: string[] = ["graph TD", `    %% Heritage references (repo-wide): ${ambiguous} ambiguous, ${unresolved} unresolved`];
   const MAX_NODES = 30;
   const MAX_EDGES = 50;
 
@@ -145,10 +148,10 @@ export async function getKnowledgeMap(
   if (!index) {
     throw new Error(`Repository not found: ${repo}`);
   }
-  const heritage = async (): Promise<HeritageFileEdge[]> => collectHeritageFileEdgesFrom(
+  const heritage = collectHeritageFileEdgesFrom(
     await findRepoSymbols(repo, { kinds: HERITAGE_DECL_KINDS, withSource: false }, { skipFreshness: true }),
     await findRepoSymbols(repo, { hasHeritage: true, withSource: false }, { skipFreshness: true }),
-  ).edges;
+  );
 
   const maxDepth = depth ?? 3;
 
@@ -162,7 +165,7 @@ export async function getKnowledgeMap(
   }
 
   // Collect all import edges by reading file source from disk (may use cached graph)
-  const collected = await collectEdges(index, moduleMap, heritage);
+  const collected = await collectEdges(index, moduleMap, heritage.edges);
   const edges = collected.edges;
 
   const circularDeps = collected.cachedCircularDeps ?? findCircularDeps(edges);
@@ -216,6 +219,7 @@ export async function getKnowledgeMap(
       modules: cappedModules,
       edges: cappedEdges,
       circular_deps: circularDeps,
+      heritage_stats: heritage.stats,
       ...(allModules.length > MAX_UNFOCUSED_MODULES
         ? { truncated: true, total_modules: allModules.length, hint: `Showing top ${MAX_UNFOCUSED_MODULES} by symbol count. Use focus param to narrow.` }
         : {}),
@@ -226,7 +230,10 @@ export async function getKnowledgeMap(
   }
 
   // Filter to focus path and neighbors within depth
-  const result = filterToFocus(moduleMap, edges, focus, maxDepth, circularDeps);
+  const result: KnowledgeMap = {
+    ...filterToFocus(moduleMap, edges, focus, maxDepth, circularDeps),
+    heritage_stats: heritage.stats,
+  };
   if (outputFormat === "mermaid") return { mermaid: knowledgeMapToMermaid(result) };
   return result;
 }
@@ -265,14 +272,15 @@ function dedupeKnowledgeEdges(...groups: KnowledgeMapEdge[][]): KnowledgeMapEdge
 async function collectEdges(
   index: IndexSummary,
   moduleMap: Map<string, KnowledgeMapModule>,
-  heritage: () => Promise<HeritageFileEdge[]>,
+  heritage: HeritageFileEdge[],
 ): Promise<CollectedEdges> {
   // Try loading cached graph
   const config = loadConfig();
   const meta = await getRepo(config.registryPath, index.repo);
   if (meta) {
     const graphPath = getGraphPath(meta.index_path);
-    const indexHash = computeIndexHash(index.files);
+    // Invalidate maps produced before rooted PHP imports were resolved.
+    const indexHash = `2:${computeIndexHash(index.files)}`;
     const cached = await loadGraph(graphPath, indexHash);
     if (cached) {
       const importKm = cached.edges
@@ -283,7 +291,7 @@ async function collectEdges(
             moduleMap.has(e.to),
         )
         .map((e) => ({ from: e.from, to: e.to }));
-      const heritageKm = (await heritage())
+      const heritageKm = heritage
         .filter((e) => moduleMap.has(e.from) && moduleMap.has(e.to))
         .map((e) => ({ from: e.from, to: e.to }));
       const edges = dedupeKnowledgeEdges(importKm, heritageKm);
@@ -298,7 +306,7 @@ async function collectEdges(
     const importKm = importEdges
       .filter((e) => moduleMap.has(e.from) && moduleMap.has(e.to))
       .map((e) => ({ from: e.from, to: e.to }));
-    const heritageEdges = (await heritage()).filter(
+    const heritageEdges = heritage.filter(
       (e) => moduleMap.has(e.from) && moduleMap.has(e.to),
     );
     const heritageKm = heritageEdges.map((e) => ({ from: e.from, to: e.to }));
@@ -316,7 +324,7 @@ async function collectEdges(
   const importKm = importEdges
     .filter((e) => moduleMap.has(e.from) && moduleMap.has(e.to))
     .map((e) => ({ from: e.from, to: e.to }));
-  const heritageEdges = (await heritage()).filter(
+  const heritageEdges = heritage.filter(
     (e) => moduleMap.has(e.from) && moduleMap.has(e.to),
   );
   const heritageKm = heritageEdges.map((e) => ({ from: e.from, to: e.to }));
@@ -409,7 +417,7 @@ function filterToFocus(
   focus: string,
   maxDepth: number,
   circularDeps: CircularDep[] = [],
-): KnowledgeMap {
+): Omit<KnowledgeMap, "heritage_stats"> {
   // Build adjacency lists (bidirectional for neighbor traversal)
   const adjacency = new Map<string, Set<string>>();
   for (const edge of edges) {

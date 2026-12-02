@@ -180,6 +180,7 @@ interface KnowledgeMapResult {
   circular_deps: Array<{ cycle: string[] }>;
   truncated?: boolean;
   total_modules?: number;
+  heritage_stats?: { ambiguous: number; unresolved: number };
 }
 
 export function formatKnowledgeMap(data: KnowledgeMapResult | { mermaid: string }): string {
@@ -187,6 +188,10 @@ export function formatKnowledgeMap(data: KnowledgeMapResult | { mermaid: string 
   const parts: string[] = [];
   parts.push(`${data.modules.length} modules, ${data.edges.length} edges`);
   if (data.truncated) parts[0] += ` (truncated from ${data.total_modules})`;
+  if (data.heritage_stats) {
+    const { ambiguous, unresolved } = data.heritage_stats;
+    parts.push(`heritage references (repo-wide): ${ambiguous} ambiguous, ${unresolved} unresolved`);
+  }
 
   if (data.modules.length > 0) {
     parts.push("\nmodules:");
