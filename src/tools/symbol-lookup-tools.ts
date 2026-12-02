@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CodeSymbol, SymbolKind } from "../types.js";
+import type { Tree } from "web-tree-sitter";
+import { getLanguageForPath, parseFile } from "../parser/parser-manager.js";
 import {
   findRepoSymbols,
   findRepoSymbolsByRequestedIds,
@@ -124,48 +126,42 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
   } catch {
     return undefined;
   }
-  return sliceDeclaration(content, sym);
+  return sliceDeclaration(content, sym, await declarationTree(sym.file, content, [sym]));
+}
+
+/** Parse once per file, only when an exported JS/TS symbol may need its enclosing wrapper. */
+async function declarationTree(file: string, content: string, symbols: CodeSymbol[]): Promise<Tree | null> {
+  const language = getLanguageForPath(file);
+  if (language !== "typescript" && language !== "tsx" && language !== "javascript") return null;
+  if (!symbols.some((sym) => sym.is_exported)) return null;
+  return parseFile(file, content);
 }
 
 /** Use the same fresh declaration boundaries for single and bulk lookups. */
-function sliceDeclaration(content: string, sym: CodeSymbol, lines?: string[], lineStarts?: number[]): string {
+function sliceDeclaration(content: string, sym: CodeSymbol, tree: Tree | null, lines?: string[], lineStarts?: number[]): string {
   if (offsetsStillMatch(content, sym, lineStarts)) {
-    const start = sym.is_exported ? exportedDeclarationStart(content, sym.start_byte) : sym.start_byte;
+    const start = sym.is_exported
+      ? exportedDeclarationStart(tree, sym.start_byte, sym.end_byte)
+      : sym.start_byte;
     return content.slice(start, sym.end_byte);
   }
   return (lines ?? content.split("\n")).slice(sym.start_line - 1, sym.end_line).join("\n");
 }
 
 /** TypeScript indexes the declaration child, not the surrounding export/ambient wrappers. */
-function exportedDeclarationStart(content: string, start: number): number {
-  let end = skipTriviaBefore(content, start);
-  for (const modifier of ["default", "declare"]) {
-    if (content.slice(end - modifier.length, end) === modifier) {
-      end = skipTriviaBefore(content, end - modifier.length);
-      break;
+function exportedDeclarationStart(tree: Tree | null, start: number, end: number): number {
+  let node = tree?.rootNode.descendantForIndex(start, end - 1) ?? null;
+  // Only extend an exact declaration node, never a re-exported local, a nested member,
+  // or a declaration whose old offsets land inside an unrelated export statement.
+  while (node && node.startIndex >= start && node.endIndex <= end) {
+    if (node.startIndex === start && node.endIndex === end) {
+      let parent = node.parent;
+      if (parent?.type === "ambient_declaration") parent = parent.parent;
+      if (parent?.type === "export_statement") return parent.startIndex;
     }
+    node = node.parent;
   }
-  const exportStart = end - "export".length;
-  if (exportStart < 0 || content.slice(exportStart, end) !== "export") return start;
-  const lineStart = content.lastIndexOf("\n", exportStart - 1) + 1;
-  const prefix = content.slice(lineStart, exportStart);
-  // A later re-export can mark a declaration exported even when the word before it is prose.
-  // Do not mistake a preceding line comment or an identifier ending in "export" for a modifier.
-  if (!/(?:^|[;{}]|\*\/)\s*$/.test(prefix)) return start;
-  if (content.slice(exportStart, start).includes("\n") && prefix.includes("//")) return start;
-  return exportStart;
-}
-
-function skipTriviaBefore(content: string, offset: number): number {
-  let cursor = offset;
-  while (cursor > 0) {
-    while (cursor > 0 && /\s/.test(content[cursor - 1]!)) cursor--;
-    if (content.slice(cursor - 2, cursor) !== "*/") break;
-    const opener = content.lastIndexOf("/*", cursor - 2);
-    if (opener < 0) break;
-    cursor = opener;
-  }
-  return cursor;
+  return start;
 }
 
 /**
@@ -179,8 +175,14 @@ function offsetsStillMatch(content: string, sym: CodeSymbol, lineStarts?: number
   if (start == null || end == null || end <= start || end > content.length) return false;
   if (!offsetOnLine(content, start, sym.start_line, lineStarts) || !offsetOnLine(content, end, sym.end_line, lineStarts)) return false;
   // No stored opening to compare against: the line checks alone are what let a stale offset through.
-  const opening = sym.source?.split("\n", 1)[0];
-  return !!opening && content.startsWith(opening, start);
+  const stored = sym.source;
+  const opening = stored?.split("\n", 1)[0];
+  if (!opening || !content.startsWith(opening, start)) return false;
+  // A same-line edit can move the closing token without moving either indexed line.
+  // For truncated indexed bodies the ending is unavailable; use the line fallback.
+  if (!stored || stored.endsWith("...")) return false;
+  const ending = stored.slice(stored.lastIndexOf("\n") + 1);
+  return content.startsWith(ending, end - ending.length);
 }
 
 function offsetOnLine(content: string, offset: number, line: number, starts?: number[]): boolean {
@@ -431,8 +433,9 @@ export async function getSymbols(
   );
 
   for (let i = 0; i < fileEntries.length; i++) {
-    const [, symbols] = fileEntries[i]!;
+    const [file, symbols] = fileEntries[i]!;
     const content = fileContents[i];
+    const tree = content === undefined ? null : await declarationTree(file, content, symbols.map(({ symbol }) => symbol));
     const lines = content?.split("\n");
     let offset = 0;
     const lineStarts = lines?.map((line) => {
@@ -443,7 +446,7 @@ export async function getSymbols(
 
     for (const { requestedId, symbol: sym } of symbols) {
       const result = { ...sym };
-      if (content !== undefined) result.source = sliceDeclaration(content, sym, lines, lineStarts);
+      if (content !== undefined) result.source = sliceDeclaration(content, sym, tree, lines, lineStarts);
       results.set(requestedId, result);
     }
   }
