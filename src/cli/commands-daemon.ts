@@ -4,6 +4,7 @@ import type { Flags } from "./args.js";
 import type { HttpServerHandle } from "../server.js";
 import { getFlag, getNumFlag, output, die } from "./args.js";
 import { scheduleAutoPrune } from "./auto-prune.js";
+import { startDaemonErrorLogRotation } from "./service.js";
 import { loadConfig } from "../config.js";
 import { fileURLToPath } from "node:url";
 
@@ -112,7 +113,9 @@ export async function startDaemon(
     throw new Error(`codesift serve already running or starting${detail}. Stop it first.`, { cause: error });
   }
 
+  const stopLogRotation = startDaemonErrorLogRotation(dataDir);
   const release = (): void => {
+    stopLogRotation();
     if (readDaemonPid(pidPath) === process.pid) {
       try { unlinkSync(pidPath); } catch { /* already gone */ }
       try { unlinkSync(portPath); } catch { /* already gone */ }

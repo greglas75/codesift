@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { Transport } from "@modelcontextprotocol/server";
 import { envelopeClientName, observeInbound } from "../../src/server-helpers/stdio-envelope.js";
 
@@ -113,3 +118,41 @@ describe("observeInbound", () => {
     expect(onClosed).toHaveBeenCalledOnce();
   });
 });
+
+
+it("retains timestamped transport failures after exit without exceeding the per-process log budget", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codesift-stdio-log-"));
+  const logs = join(dir, "logs");
+  const mib = 1024 * 1024;
+  await mkdir(logs);
+  const child = spawn(process.execPath, ["--import", resolve("node_modules/tsx/dist/loader.mjs"), resolve("src/server.ts")], {
+    cwd: dir,
+    env: { ...process.env, CODESIFT_DATA_DIR: dir, CODESIFT_TRANSPORT: "stdio" },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  const exited = once(child, "close");
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  try {
+    await vi.waitFor(() => expect(stderr).toContain("CodeSift MCP server started"), { timeout: 15000 });
+    const log = join(logs, `stdio-${child.pid}.log`);
+    await writeFile(log, "x".repeat(mib));
+    await writeFile(`${log}.1`, "previous one");
+    await writeFile(`${log}.2`, "previous two");
+    await writeFile(`${log}.3`, "expired");
+    child.stdin.end();
+    await exited;
+    expect(stderr).toMatch(/parent gone|transport closed/);
+
+    const message = await readFile(log, "utf8");
+    expect(message).toMatch(/\d{4}-\d{2}-\d{2}T[^\s]+ .*(?:parent gone|transport closed)/);
+    expect(await readFile(`${log}.3`, "utf8")).toBe("previous two");
+    expect(await stat(`${log}.1`)).toMatchObject({ size: mib });
+    expect((await stat(log)).size).toBeLessThanOrEqual(mib);
+    expect((await readdir(logs)).filter((name) => name.startsWith(`stdio-${child.pid}.log`))).toHaveLength(4);
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);

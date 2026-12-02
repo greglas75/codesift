@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, existsSync, unlinkSync, statSync, openSync, closeSync, fstatSync, ftruncateSync, readSync, writeFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir, platform, totalmem } from "node:os";
 import { join, dirname } from "node:path";
 import { isLoopbackHost } from "../utils/loopback.js";
@@ -90,6 +90,85 @@ export function escapeXml(value: string): string {
  * anything that can reach the port. There is no authentication by default.
  */
 export { isLoopbackHost } from "../utils/loopback.js";
+
+const DAEMON_ERROR_LOG_BYTES = 10 * 1024 * 1024;
+const DAEMON_ERROR_LOG_CHECK_MS = 1000;
+
+/**
+ * Keep the supervisor's append descriptor attached to the active file. Renaming it would send
+ * the running daemon's subsequent errors to the archive instead of the active log.
+ */
+export function startDaemonErrorLogRotation(dataDir: string): () => void {
+  const path = join(dataDir, "logs", "daemon.err.log");
+  const archive = `${path}.1`;
+  const pending = `${archive}.tmp`;
+  let warned = false;
+  let deferred = false;
+  const warn = (err: unknown): void => {
+    if (!warned) console.error(`[codesift] daemon error log rotation failed (${(err as NodeJS.ErrnoException).code ?? "unknown"}); will retry`);
+    warned = true;
+  };
+  const rotate = (): void => {
+    try {
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.size <= DAEMON_ERROR_LOG_BYTES) return;
+      const fd = openSync(path, "r+");
+      try {
+        const size = fstatSync(fd).size;
+        if (size <= DAEMON_ERROR_LOG_BYTES) return;
+        const tail = Buffer.alloc(DAEMON_ERROR_LOG_BYTES);
+        let offset = 0;
+        while (offset < tail.length) {
+          const n = readSync(fd, tail, offset, tail.length - offset, size - tail.length + offset);
+          if (n === 0) return;
+          offset += n;
+        }
+        // Publish a complete archive before reclaiming space, or retain a smaller active tail.
+        try {
+          rmSync(pending, { force: true });
+          try {
+            writeFileSync(pending, tail, { mode: 0o600, flag: "wx" });
+            renameSync(pending, archive);
+          } finally {
+            rmSync(pending, { force: true });
+          }
+        } catch (err) {
+          // If the disk is full or the archive cannot be published, keep a recent tail in the
+          // active file itself rather than allowing the very log filling the disk to keep growing.
+          const recent = tail.subarray(DAEMON_ERROR_LOG_BYTES / 2);
+          // Free blocks before rewriting: even overwrites allocate on copy-on-write filesystems.
+          ftruncateSync(fd, 0);
+          let written = 0;
+          while (written < recent.length) {
+            const n = writeSync(fd, recent, written, recent.length - written, written);
+            if (n === 0) throw new Error("short write retaining daemon diagnostics");
+            written += n;
+          }
+          deferred = false;
+          warn(err);
+          return;
+        }
+        // JS and relayed child writes are serialized on the daemon thread. Give unexpected native
+        // or external appends one extra tick to be archived, but never let them starve rotation.
+        if (!deferred && fstatSync(fd).size !== size) {
+          deferred = true;
+          return;
+        }
+        ftruncateSync(fd, 0);
+        deferred = false;
+        warned = false;
+      } finally {
+        closeSync(fd);
+      }
+    } catch (err) {
+      warn(err);
+    }
+  };
+  rotate();
+  const timer = setInterval(rotate, DAEMON_ERROR_LOG_CHECK_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
 
 /** Resolve the CLI entry point for the currently running codesift install. */
 export function resolveCliPath(): string {

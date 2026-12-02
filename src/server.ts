@@ -29,6 +29,7 @@ import { isLoopbackHost } from "./utils/loopback.js";
 import { runWithRequestContext } from "./server-helpers/request-context.js";
 import { envelopeClientName, observeInbound } from "./server-helpers/stdio-envelope.js";
 import { enableShownSourceLedger } from "./server-helpers/shown-source.js";
+import { installStdioDiagnostics } from "./server-helpers/stdio-diagnostics.js";
 
 // Re-export for test compatibility
 export { buildResponseHint, resetSessionState } from "./server-helpers.js";
@@ -699,6 +700,8 @@ async function main(): Promise<void> {
     });
     return;
   }
+
+  installStdioDiagnostics(loadConfig().dataDir);
 
   // stdio only: stdin EOF/close is the canonical "parent died" signal. Attached
   // here (not globally) so the HTTP daemon path is unaffected.
