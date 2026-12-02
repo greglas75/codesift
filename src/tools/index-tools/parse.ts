@@ -394,6 +394,8 @@ export async function readAndChunkFiles(
   symbols?: CodeSymbol[],
   cache?: { path: string; inputs: Map<string, ChunkFileInput> },
 ): Promise<CodeChunk[]> {
+  // A missing checkout is not an empty checkout: never publish a replacement for it.
+  if (cache) await stat(rootPath);
   const reusable = cache ? await loadReusableChunks(cache.path) : undefined;
   const symbolsByFile = new Map<string, ChunkSymbol[]>();
   for (const symbol of symbols ?? []) {
@@ -427,7 +429,13 @@ export async function readAndChunkFiles(
           console.warn(`[codesift] Failed to read ${entry.path} for chunking: ${message}`);
           // A cache-backed embedding run publishes one complete generation. Do not replace
           // the previous one with a partial (possibly empty) result after an I/O failure.
-          if (cache) throw err;
+          if (cache) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+            // An indexed file may have been deleted since the walk. Dropping just its chunks
+            // is correct, provided the checkout itself is still available.
+            await stat(rootPath);
+          }
           return [];
         }
       }),

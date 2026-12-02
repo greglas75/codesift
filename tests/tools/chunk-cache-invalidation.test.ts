@@ -149,9 +149,15 @@ it("reuses unchanged chunk inputs and rebuilds changed, new and invalid files wh
       console.info(`chunk resume: ${sourceReads.length} source reads, ${(performance.now() - started).toFixed(1)} ms`);
       expect(sourceReads.map(([file]) => String(file)).sort()).toEqual(["added.ts", "changed.ts", "invalid.ts"].map((file) => join(root, file)).sort());
       expect(resumed).toEqual(await readAndChunkFiles(current, root, REPO));
-      // A transient read failure must not allow publishing an empty replacement generation.
+      // A missing generation must be rebuilt, and a file deleted after indexing must stay gone.
+      await fs.unlink(generation);
       await fs.unlink(join(root, "same.ts"));
-      await expect(readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow();
+      const rebuilt = await readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() });
+      expect(rebuilt).toEqual(resumed.filter((chunk) => chunk.file !== "same.ts"));
+      // A real I/O failure must instead abort the generation before publication.
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      reads.mockImplementationOnce(actual.readFile).mockRejectedValueOnce(Object.assign(new Error("I/O error"), { code: "EIO" }));
+      await expect(readAndChunkFiles(current, root, REPO, undefined, { path: chunkPath, inputs: new Map() })).rejects.toThrow("I/O error");
     } finally {
       reads.mockClear();
     }

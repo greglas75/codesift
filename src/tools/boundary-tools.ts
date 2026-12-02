@@ -23,6 +23,7 @@ export interface CheckBoundariesResult {
   files_checked: number;
   total_files: number;
   next_offset?: number;
+  index_updated_at?: number;
 }
 
 // A hard ceiling keeps a cold parse bounded even when the repo spans many applications.
@@ -41,7 +42,7 @@ const MAX_BOUNDARY_FILES = 512;
 export async function checkBoundaries(
   repo: string,
   rules: BoundaryRule[],
-  options?: { file_pattern?: string | undefined; max_files?: number | undefined; file_offset?: number | undefined },
+  options?: { file_pattern?: string | undefined; max_files?: number | undefined; file_offset?: number | undefined; index_updated_at?: number | undefined },
 ): Promise<CheckBoundariesResult> {
   if (!rules.length) {
     return { violations: [], edges_checked: 0, rules_applied: 0, passed: true, incomplete: false, files_checked: 0, total_files: 0 };
@@ -56,8 +57,11 @@ export async function checkBoundaries(
   }
   const matching = index.files.filter((file) => !options?.file_pattern || file.path.includes(options.file_pattern));
   const offset = options?.file_offset ?? 0;
-  if (!Number.isInteger(offset) || offset < 0 || offset > matching.length) {
+  if (!Number.isInteger(offset) || offset < 0 || (offset > 0 && offset >= matching.length)) {
     throw new Error("file_offset must be an integer within the matching file set");
+  }
+  if (offset > 0 && options?.index_updated_at !== index.updated_at) {
+    throw new Error("Boundary scan index changed or revision missing; restart at file_offset 0");
   }
   const incomplete = offset > 0 || matching.length > limit;
   // Sort only paginated scans, preserving the existing full-scan edge order.
@@ -113,6 +117,7 @@ export async function checkBoundaries(
     incomplete,
     files_checked: selected.length,
     total_files: matching.length,
+    index_updated_at: index.updated_at,
     ...(nextOffset < matching.length ? { next_offset: nextOffset } : {}),
   };
 }

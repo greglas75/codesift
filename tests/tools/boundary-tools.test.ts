@@ -133,9 +133,10 @@ describe("checkBoundaries", () => {
       expect(sourceReads.map(([file]) => String(file))).toEqual([path.join(testDir, "src/domain/bad-dependency.ts")]);
       expect(result.violations).toEqual([expect.objectContaining({ imports: "src/infrastructure/db.ts" })]);
       expect(result).toMatchObject({ incomplete: true, passed: false, files_checked: 1, total_files: 3, next_offset: 1 });
-      const nextPage = await checkBoundaries(repo, rules, { file_pattern: "src/domain", max_files: 2, file_offset: result.next_offset });
+      const nextPage = await checkBoundaries(repo, rules, { file_pattern: "src/domain", max_files: 2, file_offset: result.next_offset, index_updated_at: result.index_updated_at });
       expect(nextPage).toMatchObject({ incomplete: true, passed: false, files_checked: 2, violations: [] });
       expect(nextPage.next_offset).toBeUndefined();
+      await expect(checkBoundaries(repo, rules, { file_pattern: "src/domain", file_offset: 1, index_updated_at: -1 })).rejects.toThrow("index changed");
       const noViolation = await checkBoundaries(repo, [{ from: "src/domain", cannot_import: ["missing"] }], { file_pattern: "src/domain", max_files: 1 });
       expect(noViolation).toMatchObject({ incomplete: true, passed: false, violations: [] });
       expect(await checkBoundaries(repo, rules, { file_pattern: "src/domain" })).toMatchObject({ incomplete: false, passed: false, files_checked: 3 });
