@@ -3,6 +3,7 @@ import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
+import { maskKotlinSource } from "./kotlin-source.js";
 
 const MAPPINGS = [
   { annotation: "GetMapping", method: "GET" },
@@ -17,16 +18,42 @@ interface SpringScanContext {
   file: string;
   source: string;
   classPrefix: string;
+  code: string;
   searchPath: string;
+}
+
+function functionAfterMapping(code: string, start: number): string | undefined {
+  const annotation = /^\s*@[\w.]+\s*/;
+  const modifier = /^\s*(?:public|private|protected|internal|open|final|abstract|override|suspend|inline|tailrec|operator|infix|external)\b/;
+  let cursor = start;
+  while (cursor < code.length) {
+    const rest = code.slice(cursor);
+    const match = annotation.exec(rest);
+    if (match) {
+      cursor += match[0].length;
+      if (code[cursor] === "(") {
+        let depth = 1;
+        for (cursor++; cursor < code.length && depth > 0; cursor++) {
+          if (code[cursor] === "(") depth++;
+          else if (code[cursor] === ")") depth--;
+        }
+      }
+      continue;
+    }
+    const mod = modifier.exec(rest);
+    if (mod) { cursor += mod[0].length; continue; }
+    return /^\s*fun\s+(\w+)/.exec(rest)?.[1];
+  }
+  return undefined;
 }
 
 async function scanMapping(
   context: SpringScanContext,
   mapping: typeof MAPPINGS[number],
 ): Promise<RouteHandler[]> {
-  const { index, file, source, classPrefix, searchPath } = context;
+  const { index, file, source, code, classPrefix, searchPath } = context;
   const pattern = new RegExp(
-    `@${mapping.annotation}\\s*\\(\\s*(?:value\\s*=\\s*)?["']([^"']*)["'](?:[^)]*)?\\)\\s*(?:fun|\\n\\s*fun)\\s+(\\w+)`,
+    `@${mapping.annotation}\\s*\\(\\s*(?:value\\s*=\\s*)?["']([^"']*)["'](?:[^)]*)?\\)`,
     "g",
   );
   const handlers: RouteHandler[] = [];
@@ -34,7 +61,9 @@ async function scanMapping(
     const fullPath = `${classPrefix}/${match[1] ?? ""}`.replace(/\/+/g, "/");
     if (!matchPath(fullPath, searchPath)) continue;
 
-    const functionName = match[2] ?? "";
+    if (code[match.index] !== "@") continue;
+    const functionName = functionAfterMapping(code, match.index + match[0].length);
+    if (!functionName) continue;
     const [symbol] = await index.find({ file, name: functionName, withSource: false, limit: 1 });
     handlers.push({
       symbol: symbol
@@ -68,7 +97,7 @@ async function scanSpringFile(
   // on the one that actually precedes the class declaration.
   const classPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"']*)["'][\s\S]{0,400}?\bclass\b/
     .exec(source)?.[1] ?? "";
-  const context = { index, file, source, classPrefix, searchPath };
+  const context = { index, file, source, code: maskKotlinSource(source), classPrefix, searchPath };
   const handlers: RouteHandler[] = [];
   for (const mapping of MAPPINGS) handlers.push(...await scanMapping(context, mapping));
   return handlers;

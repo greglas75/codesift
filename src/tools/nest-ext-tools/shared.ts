@@ -126,7 +126,7 @@ export function findNestMethodAfter(
     skipWhitespace();
   }
 
-  const method = /^(?:(?:public|private|protected|static|abstract|readonly)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*\(/.exec(
+  const method = /^(?:(?:public|private|protected|static|abstract|readonly|override)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*(?:<[^;{}\n]*>)?\s*\(/.exec(
     masked.slice(cursor),
   );
   if (!method) return undefined;

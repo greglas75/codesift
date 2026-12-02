@@ -1,98 +1,73 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
+import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter } from "../nest-ext-tools/shared.js";
 import { asRouteIndex, type RouteIndex, type RouteIndexInput } from "./route-index.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
 
 interface NestHandlerInput {
-  handlers: RouteHandler[],
-  index: RouteIndex,
-  filePath: string,
-  functionName: string,
-  method: string,
-  deduplicate: boolean,
-}
-
-interface NestScanContext {
-  handlers: RouteHandler[];
   index: RouteIndex;
-  filePath: string;
-  source: string;
-  controllerPrefix: string;
-  searchPath: string;
+  file: string;
+  name: string;
+  line: number;
+  method: string;
 }
 
-async function addNestHandler(input: NestHandlerInput): Promise<void> {
-  const { handlers, index, filePath, functionName, method, deduplicate } = input;
-  if (deduplicate && handlers.some((handler) =>
-    handler.file === filePath &&
-    handler.symbol.name === functionName &&
-    handler.method === method
-  )) return;
-
-  const [symbol] = await index.find({ file: filePath, name: functionName, withSource: false, limit: 1 });
-  handlers.push({
+async function resolveNestHandler(input: NestHandlerInput): Promise<RouteHandler> {
+  const { index, file, name, line, method } = input;
+  const symbols = await index.find({ file, name, kind: "method", withSource: false });
+  const symbol = symbols.find((candidate) => candidate.start_line <= line && line <= candidate.end_line);
+  return {
     symbol: symbol
       ? stripSource(symbol)
       : {
-          id: `${filePath}:${functionName}`,
-          name: functionName,
+          id: `${file}:${name}:${line}`,
+          name,
           kind: "method",
-          file: filePath,
-          start_line: 1,
-          end_line: 1,
+          file,
+          start_line: line,
+          end_line: line,
         } as ReturnType<typeof stripSource>,
-    file: filePath,
+    file,
     method,
     framework: "nestjs",
-  });
+  };
 }
 
-async function appendPathDecorators(
-  context: NestScanContext,
-  decorator: string,
-): Promise<void> {
-  const { handlers, index, filePath, source, controllerPrefix, searchPath } = context;
-  const pattern = new RegExp(
-    `@${decorator}\\s*\\(\\s*['"\`]([^'"\`]*)['"\`]\\s*\\)\\s*(?:\\n\\s*@[^\\n]+)*\\n\\s*(?:(?:public|private|protected|static|readonly|override|async)\\s+)*(\\w+)`,
-    "g",
-  );
-  for (const match of source.matchAll(pattern)) {
-    const fullPath = `/${controllerPrefix}/${match[1] ?? ""}`.replace(/\/+/g, "/");
-    if (matchPath(fullPath, searchPath)) {
-      await addNestHandler({
-        handlers,
-        index,
-        filePath,
-        functionName: match[2] ?? "",
-        method: decorator.toUpperCase(),
-        deduplicate: false,
-      });
+function literalPath(args: string): string | undefined {
+  return args === "" ? "" : /^['"`]([^'"`]*)['"`]$/.exec(args)?.[1];
+}
+
+async function scanNestFile(
+  index: RouteIndex,
+  file: string,
+  source: string,
+  searchPath: string,
+): Promise<RouteHandler[]> {
+  const classes = findNestClassRanges(source);
+  const controllers = new Map(findDecoratorCalls(source, "Controller").flatMap((call) => {
+    const owner = findDecoratedClass(classes, call);
+    return owner ? [[owner, literalPath(call.args) ?? ""]] as const : [];
+  }));
+
+  const handlers: RouteHandler[] = [];
+  for (const decorator of ["Get", "Post", "Put", "Delete", "Patch"]) {
+    for (const call of findDecoratorCalls(source, decorator)) {
+      const owner = findClassAtPosition(classes, call.start);
+      if (!owner || !controllers.has(owner)) continue;
+      const routePath = literalPath(call.args);
+      if (routePath === undefined || !matchPath(`/${controllers.get(owner)}/${routePath}`.replace(/\/+/g, "/"), searchPath)) continue;
+
+      const method = findNestMethodAfter(source, call.end);
+      if (!method || method.start >= owner.end) continue;
+      const line = source.slice(0, method.start).split("\n").length;
+      const handler = await resolveNestHandler({ index, file, name: method.name, line, method: decorator.toUpperCase() });
+      if (!handlers.some((existing) => existing.symbol.id === handler.symbol.id && existing.method === handler.method)) {
+        handlers.push(handler);
+      }
     }
   }
-}
-
-async function appendEmptyDecorators(
-  context: NestScanContext,
-  decorator: string,
-): Promise<void> {
-  const { handlers, index, filePath, source, controllerPrefix, searchPath } = context;
-  const pattern = new RegExp(
-    `@${decorator}\\s*\\(\\s*\\)\\s*(?:\\n\\s*@[^\\n]+)*\\n\\s*(?:(?:public|private|protected|static|readonly|override|async)\\s+)*(\\w+)`,
-    "g",
-  );
-  const fullPath = `/${controllerPrefix}`.replace(/\/+/g, "/") || "/";
-  if (!matchPath(fullPath, searchPath)) return;
-  for (const match of source.matchAll(pattern)) {
-    await addNestHandler({
-      handlers,
-      index,
-      filePath,
-      functionName: match[1] ?? "",
-      method: decorator.toUpperCase(),
-      deduplicate: true,
-    });
-  }
+  return handlers;
 }
 
 /** Find NestJS handlers from controller and method decorators. */
@@ -108,12 +83,7 @@ export async function findNestJSHandlers(
   );
 
   for (const { path, source } of controllerFiles) {
-    const controllerPrefix = /@Controller\s*\(\s*['"`]([^'"`]*)['"`]/.exec(source)?.[1] ?? "";
-    const context = { handlers, index, filePath: path, source, controllerPrefix, searchPath };
-    for (const decorator of ["Get", "Post", "Put", "Delete", "Patch"]) {
-      await appendPathDecorators(context, decorator);
-      await appendEmptyDecorators(context, decorator);
-    }
+    handlers.push(...await scanNestFile(index, path, source, searchPath));
   }
   return handlers;
 }
