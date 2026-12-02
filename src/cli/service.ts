@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, existsSync, unlinkSync, statSync, openSync, closeSync, fstatSync, ftruncateSync, readSync, writeFileSync } from "node:fs";
 import { homedir, platform, totalmem } from "node:os";
 import { join, dirname } from "node:path";
 import { isLoopbackHost } from "../utils/loopback.js";
@@ -90,6 +90,46 @@ export function escapeXml(value: string): string {
  * anything that can reach the port. There is no authentication by default.
  */
 export { isLoopbackHost } from "../utils/loopback.js";
+
+const DAEMON_ERROR_LOG_BYTES = 10 * 1024 * 1024;
+const DAEMON_ERROR_LOG_CHECK_MS = 1000;
+
+/**
+ * Keep the supervisor's append descriptor attached to the active file. Renaming it would send
+ * the running daemon's subsequent errors to the archive instead of the active log.
+ */
+export function startDaemonErrorLogRotation(dataDir: string): () => void {
+  const path = join(dataDir, "logs", "daemon.err.log");
+  const rotate = (): void => {
+    try {
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.size <= DAEMON_ERROR_LOG_BYTES) return;
+      const fd = openSync(path, "r+");
+      try {
+        const size = fstatSync(fd).size;
+        if (size <= DAEMON_ERROR_LOG_BYTES) return;
+        const tail = Buffer.alloc(DAEMON_ERROR_LOG_BYTES);
+        let offset = 0;
+        while (offset < tail.length) {
+          const n = readSync(fd, tail, offset, tail.length - offset, size - tail.length + offset);
+          if (n === 0) return;
+          offset += n;
+        }
+        writeFileSync(`${path}.1`, tail, { mode: 0o600 });
+        // A child may also write to stderr. Retry on the next tick if the file grew during copying.
+        if (fstatSync(fd).size === size) ftruncateSync(fd, 0);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      // Rotation is maintenance, not a reason to stop serving requests; retry on the next tick.
+    }
+  };
+  rotate();
+  const timer = setInterval(rotate, DAEMON_ERROR_LOG_CHECK_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
 
 /** Resolve the CLI entry point for the currently running codesift install. */
 export function resolveCliPath(): string {

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, readFile, mkdir, writeFile } from "node:fs/promises";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, rm, readFile, mkdir, writeFile, open, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,6 +18,8 @@ import {
   SERVICE_LABEL,
   type CommandRunner,
 } from "../../src/cli/service.js";
+
+import { startDaemon } from "../../src/cli/commands-daemon.js";
 
 let home: string;
 let dataDir: string;
@@ -359,3 +361,39 @@ describe("serviceEnvFromShell", () => {
     ]);
   });
 });
+
+
+it("rotates a live daemon error log without detaching the supervisor's append descriptor, including after restart", async () => {
+  const { stderrLog } = buildServicePlan({ home, dataDir, os: "linux" });
+  const mib = 1024 * 1024;
+  await mkdir(join(dataDir, "logs"));
+  const output = await open(stderrLog, "a");
+  try {
+    const daemon = await startDaemon({ dataDir, port: 0 });
+    try {
+      await output.write("x".repeat(11 * mib) + "recent diagnostic\n");
+      await vi.waitFor(async () => expect((await stat(stderrLog)).size).toBeLessThanOrEqual(10 * mib), { timeout: 5000 });
+      expect((await stat(`${stderrLog}.1`)).size).toBe(10 * mib);
+      expect(await readFile(`${stderrLog}.1`, "utf8")).toMatch(/recent diagnostic\n$/);
+      await output.write("still running\n");
+      expect(await readFile(stderrLog, "utf8")).toContain("still running");
+    } finally {
+      await daemon.close();
+    }
+  } finally {
+    await output.close();
+  }
+  const restarted = await startDaemon({ dataDir, port: 0 });
+  try {
+    const reopened = await open(stderrLog, "a");
+    try {
+      await reopened.write("after restart\n");
+    } finally {
+      await reopened.close();
+    }
+    expect(await readFile(stderrLog, "utf8")).toContain("after restart");
+    expect(await readFile(`${stderrLog}.1`, "utf8")).toMatch(/recent diagnostic\n$/);
+  } finally {
+    await restarted.close();
+  }
+}, 30000);
