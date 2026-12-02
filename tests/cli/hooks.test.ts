@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 
 // Static import — handlePrecheckRead reads env vars at call time, not module load time,
@@ -38,11 +39,11 @@ vi.mock("../../src/tools/index-tools.js", () => ({
 // redirect LOGIC on any machine; `serverRunning` is flipped by the dedicated
 // tests below that cover the not-running branch.
 // ---------------------------------------------------------------------------
-const hookEnv = { serverRunning: true };
+const hookEnv = { serverRunning: true, useRealSession: false };
 
 vi.mock("../../src/cli/hooks/shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/cli/hooks/shared.js")>();
-  return { ...actual, isCodesiftServerRunning: () => hookEnv.serverRunning };
+  return { ...actual, isCodesiftServerRunning: () => hookEnv.serverRunning, isCodesiftSessionReachable: async (cwd: string, root: string) => hookEnv.useRealSession ? actual.isCodesiftSessionReachable(cwd, root) : hookEnv.serverRunning };
 });
 
 describe("handlePrecheckRead", () => {
@@ -782,7 +783,7 @@ describe("handlePrecheckBash", () => {
   it("exits 2 for find with -name (file exploration)", async () => {
     process.env["HOOK_TOOL_INPUT"] = JSON.stringify({
       tool_name: "Bash",
-      tool_input: { command: 'find /project -type f -name "*.ts"' },
+      tool_input: { command: 'find . -type f -name "*.ts"' },
     });
 
     await handlePrecheckBash();
@@ -790,6 +791,60 @@ describe("handlePrecheckBash", () => {
     expect(exitCode).toBe(0);
     expect(stdoutOutput).toContain('"permissionDecision":"deny"');
     expect(stdoutOutput).toContain("get_file_tree");
+  });
+
+  it.each([
+    'rg TODO /tmp',
+    'rg TODO src /tmp',
+    'grep -rn TODO /tmp',
+    'find . /tmp -name "*.ts"',
+    'cd /tmp && rg TODO',
+  ])("allows searches whose scope is not entirely indexed: %s", async (command) => {
+    process.env["HOOK_TOOL_INPUT"] = JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+    await handlePrecheckBash();
+    expect(stdoutOutput).toBe("");
+  });
+
+  it("allows an unindexed linked worktree inside an indexed checkout", async () => {
+    const parent = join(dataDir, "parent");
+    const worktree = join(parent, "worktree");
+    mkdirSync(worktree, { recursive: true });
+    writeFileSync(join(worktree, ".git"), "gitdir: ../.git/worktrees/worktree\n");
+    const indexPath = join(dataDir, "current.index.json");
+    writeFileSync(join(dataDir, "registry.json"), JSON.stringify({ repos: { parent: { root: parent, index_path: indexPath } } }));
+    process.env["HOOK_TOOL_INPUT"] = JSON.stringify({ cwd: worktree, tool_input: { command: "rg TODO" } });
+    await handlePrecheckBash();
+    expect(stdoutOutput).toBe("");
+  });
+
+  it("retains guidance only while the configured session endpoint is reachable", async () => {
+    const server = createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ status: "ok", version: "test", sessions: 0 }));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("expected TCP address");
+    const configDir = join(dataDir, "claude");
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, ".claude.json"), JSON.stringify({
+      mcpServers: { codesift: { type: "http", url: `http://127.0.0.1:${address.port}/mcp` } },
+    }));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
+    hookEnv.useRealSession = true;
+    try {
+      process.env["HOOK_TOOL_INPUT"] = JSON.stringify({ tool_input: { command: "rg TODO" } });
+      await handlePrecheckBash();
+      expect(stdoutOutput).toContain('"permissionDecision":"deny"');
+      await new Promise<void>((done, reject) => server.close((err) => err ? reject(err) : done()));
+      stdoutOutput = "";
+      await handlePrecheckBash();
+      expect(stdoutOutput).toBe("");
+    } finally {
+      server.close();
+      hookEnv.useRealSession = false;
+      vi.unstubAllEnvs();
+    }
   });
 
   it("exits 2 for find with -iname", async () => {
@@ -880,7 +935,8 @@ describe("handlePrecheckBash", () => {
   it("redirects rg when CWD is a SUBDIRECTORY of an indexed repo (R-2 fix)", async () => {
     // Register the parent directory of CWD as an indexed repo. Before the
     // R-2 fix, only exact-equality match worked → subdirectory ran free.
-    const parent = join(process.cwd(), "..");
+    const parent = join(dataDir, "parent");
+    mkdirSync(join(parent, "subdir"), { recursive: true });
     const indexPath = join(dataDir, "parent.index.json");
     writeFileSync(indexPath, "{}");
     writeFileSync(
@@ -901,6 +957,7 @@ describe("handlePrecheckBash", () => {
     );
     process.env["HOOK_TOOL_INPUT"] = JSON.stringify({
       tool_name: "Bash",
+      cwd: join(parent, "subdir"),
       tool_input: { command: 'rg "createUser" --type ts' },
     });
 
@@ -1649,6 +1706,20 @@ describe("additional hook handlers", () => {
 
     expect(exitCode).toBe(0);
     expect(stdoutOutput).toContain('"permissionDecision":"deny"');
+    expect(stdoutOutput).toContain("search_text");
+    expect(stdoutOutput).toContain("Explore subagent does NOT have access");
+  });
+
+  it.each(["general-purpose", "Plan"])("explains the prompt requirement for %s, not Explore", async (subagent_type) => {
+    registerIndexedRepo();
+    process.env["HOOK_TOOL_INPUT"] = JSON.stringify({
+      tool_name: "Agent",
+      tool_input: { subagent_type, prompt: "Find the implementation of the hook handler function." },
+    });
+    await handlePrecheckAgent();
+    expect(stdoutOutput).toContain('"permissionDecision":"deny"');
+    expect(stdoutOutput).toContain(subagent_type);
+    expect(stdoutOutput).not.toContain("Explore subagent");
     expect(stdoutOutput).toContain("search_text");
   });
 

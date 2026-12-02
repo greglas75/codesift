@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { extname } from "node:path";
-import { CODE_EXTENSIONS, DEFAULT_MIN_LINES, denyTool, isCodesiftServerRunning, isCurrentRepoIndexed } from "./shared.js";
+import { extname, resolve } from "node:path";
+import { CODE_EXTENSIONS, DEFAULT_MIN_LINES, denyTool, findIndexedRepo, isCodesiftServerRunning, isCodesiftSessionReachable, isCurrentRepoIndexed, isSearchPathInRepo } from "./shared.js";
 import { parseHookInput, readRawInput } from "./input.js";
 import { tryLoadWikiSummary } from "./wiki.js";
 
@@ -353,6 +353,70 @@ function isContentGrepCommand(cmd: string): boolean {
   return false;
 }
 
+/** Extract literal search roots. Unknown options/expansions are deliberately not redirected. */
+function searchPaths(name: string, args: ShellToken[]): string[] | null {
+  const paths: string[] = [];
+  let patternSeen = false;
+  let positionalOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    const value = token.text;
+    if (!positionalOnly && !token.quoted && value === "--") {
+      positionalOnly = true;
+      continue;
+    }
+    if (!positionalOnly && !token.quoted && value.startsWith("-")) {
+      if (name === "find") {
+        if (paths.length === 0 && /^-[HLP]$/.test(value)) continue;
+        // find expressions follow all starting paths; unknown leading options
+        // might consume a path, so we cannot establish their scope.
+        if (paths.length === 0 && !/^-i?name$/.test(value)) return null;
+        break;
+      }
+      if (/^(?:-e|--regexp)$/.test(value)) {
+        if (!args[++i]) return null;
+        patternSeen = true;
+        continue;
+      }
+      if (/^(?:-e.+|--regexp=)/.test(value)) {
+        patternSeen = true;
+        continue;
+      }
+      if (/^(?:-g|-t|-T|--glob|--type|--type-not|--exclude|--include|--exclude-dir|-A|-B|-C|--max-count|-m)$/.test(value)) {
+        if (!args[++i]) return null;
+        continue;
+      }
+      if (/^(?:--(?:glob|type|type-not|exclude|include|exclude-dir|max-count)=|-g.+|-t.+|-T.+|-[ABCm]\d+)$/.test(value)) continue;
+      if (/^(?:-[rinRIlLcHhwsvoFEPq]+|--(?:recursive|line-number|ignore-case|hidden|files|files-with-matches|fixed-strings|no-ignore|smart-case|word-regexp))$/.test(value)) {
+        if (value === "--files") patternSeen = true;
+        continue;
+      }
+      return null;
+    }
+    if (name === "find" && !token.quoted && ["!", "("].includes(value)) break;
+    if (name !== "find" && !patternSeen) {
+      patternSeen = true;
+      continue;
+    }
+    if (!value || /[~$*?\[\]<>]/.test(value) || value === "-") return null;
+    paths.push(value);
+  }
+  return paths.length > 0 ? paths : ["."];
+}
+
+function bashSearchScopeIsIndexed(command: string, cwd: string, root: string): boolean {
+  for (const segment of lexShellSegments(command)) {
+    const invocation = segmentInvocation(segment);
+    if (!invocation) continue;
+    const { name, args } = invocation;
+    if (["cd", "pushd", "popd"].includes(name)) return false;
+    if (!["find", "rg", "grep", "egrep"].includes(name)) continue;
+    const paths = searchPaths(name, args);
+    if (!paths || !paths.every((path) => isSearchPathInRepo(resolve(cwd, path), root))) return false;
+  }
+  return true;
+}
+
 export async function handlePrecheckBash(): Promise<void> {
   try {
     const raw = readRawInput();
@@ -373,7 +437,12 @@ export async function handlePrecheckBash(): Promise<void> {
       return;
     }
 
-    if (!isCurrentRepoIndexed() || !isCodesiftServerRunning()) {
+    const payload = JSON.parse(raw) as { cwd?: unknown };
+    const cwd = typeof payload.cwd === "string" ? payload.cwd : process.cwd();
+    const repo = findIndexedRepo(cwd);
+    if (!repo || !isSearchPathInRepo(cwd, repo.root) ||
+        !bashSearchScopeIsIndexed(command, cwd, repo.root) ||
+        !await isCodesiftSessionReachable(cwd, repo.root)) {
       process.exit(0);
       return;
     }

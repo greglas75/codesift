@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { closeAllIndexDbs, openIndexDb } from "../../src/storage/sqlite/connection.js";
 import { resetIndexBackendForTesting, saveIndex } from "../../src/storage/index-store.js";
 import type { CodeIndex } from "../../src/types.js";
@@ -305,7 +306,8 @@ describe("relevantTerms", () => {
     ["kebab stem + folder", "/r/apps/reporting/format-percent.ts", ["format", "percent", "reporting"]],
     ["camelCase stem", "/r/src/lib/formatPercent.ts", ["format", "percent"]],
     // Bug caught: `HTTPClient` stayed one word, so a lookup for "client" never counted
-    ["acronym stem", "/r/src/net/HTTPClient.ts", ["http", "client"]],
+    ["acronym stem", "/r/src/net/HTTPClient.ts", ["http", "client", "net"]],
+    ["three-letter specific stem", "/r/src/utils/tax.ts", ["tax"]],
     // generic names say nothing about the code: any lookup counts for them
     ["generic stem and folder", "/r/src/utils/index.ts", []],
     ["Windows path", "C:\\r\\src\\quota\\quotaGuard.ts", ["quota", "guard"]],
@@ -321,6 +323,7 @@ describe("lookupNames", () => {
     ["a symbol query", "mcp__codesift__search_symbols", { query: "formatPercent" }, ["format", "percent"], true],
     ["a plural in a phrase", "mcp__codesift__semantic_search", { query: "percentages in reports" }, ["percent"], true],
     ["a kebab grep pattern", "Grep", { pattern: "format-percent" }, ["format", "percent"], true],
+    ["three-letter prefix", "Grep", { pattern: "tax" }, ["taxation"], true],
     ["a short form of a long word", "Grep", { pattern: "auth" }, ["authentication"], true],
     ["an unrelated query", "mcp__codesift__search_symbols", { query: "useQuery" }, ["format", "percent"], false],
     // Bugs caught by review: the whole serialized input was matched, so keys and paths unlocked the gate
@@ -590,6 +593,20 @@ describe("handlePrecheckWrite", () => {
     delete process.env["CODESIFT_SEARCH_FIRST"];
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === "win32")("fails open within one second when the transcript blocks synchronous work", () => {
+    const fifo = join(dataDir, "blocked.jsonl");
+    execFileSync("mkfifo", [fifo]);
+    const input = JSON.stringify({ tool_name: "Write", transcript_path: fifo, tool_input: { file_path: join(repo, "tax.ts") } });
+    const started = performance.now();
+    const output = execFileSync(process.execPath, [join(process.cwd(), "dist/cli.js"), "precheck-write", "--stdin"], {
+      input, env: { ...process.env, HOOK_TOOL_INPUT: input }, encoding: "utf-8", timeout: 2500, killSignal: "SIGKILL",
+    });
+    const elapsed = performance.now() - started;
+    process.stderr.write(`blocked Write hook (including startup): ${Math.round(elapsed)} ms\n`);
+    expect(output).toBe("");
+    expect(elapsed).toBeLessThan(1000);
   });
 
   it("denies a new source file when nothing was looked up since the prompt, naming the lookups", async () => {

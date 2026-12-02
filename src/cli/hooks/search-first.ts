@@ -82,7 +82,7 @@ function words(text: string): string[] {
 }
 
 /**
- * Words a lookup must name to count for `filePath`: the words of the file stem and its folder, at least 4 letters,
+ * Words a lookup must name to count for `filePath`: the words of the file stem and its folder, at least 3 letters,
  * generic ones dropped. Empty → nothing specific to ask for, and any lookup counts.
  */
 export function relevantTerms(filePath: string): string[] {
@@ -95,7 +95,7 @@ function nameTerms(filePath: string): { stem: string[]; folder: string[] } {
   const parts = filePath.split(/[\\/]/).filter(Boolean);
   const stem = (parts.pop() ?? "").replace(/\.[^.]+$/, "");
   const folder = parts.pop() ?? "";
-  const keep = (text: string) => [...new Set(words(text).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)))];
+  const keep = (text: string) => [...new Set(words(text).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w)))];
   return { stem: keep(stem), folder: keep(folder) };
 }
 
@@ -105,7 +105,7 @@ function nameTerms(filePath: string): { stem: string[]; folder: string[] } {
  * would let `query.ts` unlock on every `{ query: … }`. find_clones has no query; its file_pattern is the lookup.
  * A shell command and an agent prompt count whole (their paths too): telling the searched word from the scope in
  * free text is guesswork, and a false unlock only costs a missed nudge, while a false deny stops real work. For the
- * same reason a file whose name has no usable word (all generic, under 4 letters, non-ASCII) keeps any-lookup.
+ * same reason a file whose name has no usable word (all generic, under 3 letters, non-ASCII) keeps any-lookup.
  */
 const LOOKUP_FIELDS: ReadonlySet<string> = new Set(["query", "queries", "pattern", "command", "prompt", "symbol_name", "name_pattern"]);
 
@@ -125,7 +125,7 @@ function lookupText(name: string, input: unknown, depth = 0): string[] {
 
 /**
  * Does this lookup name any of `terms`? A term matches a searched word that starts with the term's first 6 letters
- * (plural, `-ing`, `formatting` for `format`), or a word of 4+ letters the term starts with (`auth` for
+ * (plural, `-ing`, `formatting` for `format`), or a word of 3+ letters the term starts with (`auth` for
  * `authentication`). Whole words only: `date` must not match `update`. No terms: every lookup counts.
  */
 export function lookupNames(name: string, input: unknown, terms: readonly string[]): boolean {
@@ -133,7 +133,7 @@ export function lookupNames(name: string, input: unknown, terms: readonly string
   const searched = lookupText(name, input).flatMap(words);
   return terms.some((t) => {
     const head = t.slice(0, 6);
-    return searched.some((w) => w.startsWith(head) || (w.length >= 4 && t.startsWith(w)));
+    return searched.some((w) => w.startsWith(head) || (w.length >= 3 && t.startsWith(w)));
   });
 }
 

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { join, posix as pathPosix, win32 as pathWin32 } from "node:path";
+import { dirname, join, posix as pathPosix, win32 as pathWin32 } from "node:path";
 import { homedir } from "node:os";
 import { sqlitePathFor } from "../../storage/index-paths.js";
 
@@ -162,4 +162,63 @@ export function denyTool(reason: string): never {
     },
   }));
   process.exit(0);
+}
+
+/** A nested checkout has its own index, even when its parent is indexed. */
+export function isSearchPathInRepo(path: string, root: string): boolean {
+  try {
+    const target = realpathSync(path);
+    const indexed = realpathSync(root);
+    if (!isCwdInsideRepo(target, indexed)) return false;
+    for (let dir = target; dir !== indexed; dir = dirname(dir)) {
+      if (existsSync(join(dir, ".git"))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probe the configured Claude session endpoint, not an arbitrary server on this host.
+ * Stdio has no independently probeable endpoint: without proof of reachability, allow.
+ */
+export async function isCodesiftSessionReachable(cwd: string, root: string): Promise<boolean> {
+  try {
+    type Config = {
+      mcpServers?: { codesift?: { url?: string } };
+      projects?: Record<string, Config>;
+      disabledMcpServers?: string[];
+      disabledMcpjsonServers?: string[];
+      enabledMcpjsonServers?: string[];
+      enableAllProjectMcpServers?: boolean;
+    };
+    const configDir = process.env.CLAUDE_CONFIG_DIR ?? homedir();
+    const config = JSON.parse(readFileSync(join(configDir, ".claude.json"), "utf-8")) as Config;
+    const project = config.projects?.[root] ?? config.projects?.[cwd];
+    if (project?.disabledMcpServers?.includes("codesift")) return false;
+    const projectFile = join(root, ".mcp.json");
+    const projectApproved = !project?.disabledMcpjsonServers?.includes("codesift") &&
+      (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes("codesift"));
+    // A repository can contain an unapproved MCP entry. Do not make network
+    // requests to it or assume Claude has loaded it.
+    const local = projectApproved && existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, "utf-8")) as Config : undefined;
+    const entry = project?.mcpServers?.codesift ?? local?.mcpServers?.codesift ?? config.mcpServers?.codesift;
+    if (!entry?.url) return false;
+    const endpoint = new URL(entry.url);
+    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.pathname !== "/mcp") return false;
+    const pinned = endpoint.searchParams.get("cwd");
+    if (pinned && !isSearchPathInRepo(pinned, root)) return false;
+    const health = new URL("/health?caches=0", endpoint);
+    const response = await fetch(health, { signal: AbortSignal.timeout(250), redirect: "error" });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return false;
+    }
+    const body = await response.json() as { status?: unknown; version?: unknown; sessions?: unknown };
+    return typeof body.version === "string" && typeof body.sessions === "number" &&
+      ["ok", "busy", "degraded"].includes(String(body.status));
+  } catch {
+    return false;
+  }
 }

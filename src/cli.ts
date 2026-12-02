@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
 import { parseArgs, getBoolFlag, die, isWatchRequested } from "./cli/args.js";
 import { MAIN_HELP, COMMAND_HELP } from "./cli/help.js";
-import { COMMAND_MAP } from "./cli/commands.js";
+
 
 // ---------------------------------------------------------------------------
 // Version
@@ -79,9 +81,29 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The Write hook must return even when a synchronous transcript/index read stalls.
+  // Start its worker before importing the command facade; reserve 150ms for the
+  // launcher itself and process scheduling. Only publish a complete successful verdict.
+  if (command === "precheck-write") {
+    const timeout = Math.floor(850 - process.uptime() * 1000);
+    if (timeout > 0) {
+      const worker = spawnSync(process.execPath, [
+        ...process.execArgv, "-e",
+        "import(process.argv[1]).then(m => m.handlePrecheckWrite())",
+        new URL("./cli/hooks/search-first.js", import.meta.url).href,
+        ...rawArgs,
+      ], { stdio: ["inherit", "pipe", "ignore"], timeout, killSignal: "SIGKILL" });
+      if (worker.status === 0 && !worker.error && worker.stdout.length > 0) {
+        writeFileSync(1, worker.stdout);
+      }
+    }
+    process.exit(0);
+  }
+
   // Initialize config before running any command
   loadConfig();
 
+  const { COMMAND_MAP } = await import("./cli/commands.js");
   const handler = COMMAND_MAP[command];
   if (!handler) {
     die(`Unknown command: ${command}. Run 'codesift --help' for available commands.`);
