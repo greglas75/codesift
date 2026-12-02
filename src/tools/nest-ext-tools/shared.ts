@@ -126,11 +126,22 @@ export function findNestMethodAfter(
     skipWhitespace();
   }
 
-  const method = /^(?:(?:public|private|protected|static|abstract|readonly)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*\(/.exec(
+  const method = /^(?:(?:public|private|protected|static|abstract|readonly|override)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*/.exec(
     masked.slice(cursor),
   );
   if (!method) return undefined;
-  return { name: method[1]!, start: cursor };
+  const start = cursor;
+  cursor += method[0].length;
+  if (masked[cursor] === "<") {
+    let depth = 1;
+    for (cursor++; cursor < masked.length && depth > 0; cursor++) {
+      if (masked[cursor] === "<") depth++;
+      else if (masked[cursor] === ">" && masked[cursor - 1] !== "=") depth--;
+    }
+    skipWhitespace();
+  }
+  if (masked[cursor] !== "(") return undefined;
+  return { name: method[1]!, start };
 }
 
 export function findNestDecoratorBlockStart(
