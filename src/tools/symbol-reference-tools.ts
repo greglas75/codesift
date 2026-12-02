@@ -54,6 +54,7 @@ export async function findReferencesBatch(
   symbolNames: string[],
   filePattern?: string,
   sink?: ReferenceScanSink,
+  // Keep the raw scanner default for existing internal callers; the tool passes its false default.
   includeComments = true,
 ): Promise<Record<string, Reference[]>> {
   const index = await requireIndexSummary(repo);
@@ -103,12 +104,13 @@ export async function findReferencesBatch(
       const line = lines[i];
       if (line === undefined) continue;
 
+      const commentOnly = !includeComments && isCommentOnlyReference(line);
       for (const { name, regex } of patterns) {
         const refs = result[name]!;
-        if (refs.length >= MAX_REFERENCES) continue;
+        if (!commentOnly && refs.length >= MAX_REFERENCES) continue;
         const match = regex.exec(line);
         if (match) {
-          if (!includeComments && isCommentOnlyReference(line)) {
+          if (commentOnly) {
             hiddenComments[name] = (hiddenComments[name] ?? 0) + 1;
             continue;
           }

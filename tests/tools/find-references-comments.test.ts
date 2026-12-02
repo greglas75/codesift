@@ -50,7 +50,7 @@ describe("find_references lexical scan contract", () => {
     try {
       await writeFile(join(dir, "a.ts"), "// widget mention\nexport function widget() {}\nwidget();\n");
       await writeFile(join(dir, "b.ts"), "export function widget() {}\n");
-      await writeFile(join(dir, "cap.ts"), `${"// capped mention\n".repeat(101)}export function capped() {}\n${"capped();\n".repeat(101)}`);
+      await writeFile(join(dir, "cap.ts"), `${"// capped mention\n".repeat(101)}export function capped() {}\n${"capped();\n".repeat(101)}// capped after collection\n`);
       const { repo } = await indexFolder(dir, { watch: false });
       const handler = TOOL_DEFINITION_MAP.get("find_references")!.handler;
       const single = String(await handler({ repo, symbol_name: "widget", max_refs: 2 }));
@@ -80,7 +80,7 @@ describe("find_references lexical scan contract", () => {
       expect(capped).toMatchObject({
         scan_coverage: { status: "partial", files_scanned: 1, files_in_scope: 1, capped_symbols: ["capped"] },
         shown_of_collected: { capped: 100 },
-        comments_hidden: { capped: 101 },
+        comments_hidden: { capped: 102 },
       });
       expect(capped).not.toHaveProperty("shown_of_total");
       const cappedSingle = String(await handler({ repo, symbol_name: "capped", file_pattern: "cap.ts", max_refs: 1 }));

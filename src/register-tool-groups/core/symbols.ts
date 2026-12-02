@@ -290,7 +290,7 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         .describe("Array of symbol names for batch search (reads each file once). Can be JSON string."),
       file_pattern: z.string().optional().describe("Glob pattern to filter indexed files"),
       max_refs: zNum().describe("Maximum number of references to return, per symbol (default 50). Negative/fractional values are clamped to a whole number ≥ 0."),
-      include_comments: zBool().describe("Include matches that are only mentions inside comments. Default false — they consume the max_refs budget that real callers would fill."),
+      include_comments: zBool().describe("Include matches that are only mentions inside comments. Default false — they consume the max_refs budget that non-comment lexical matches would fill."),
     })),
     handler: async (args) => {
       const maxRefs = normalizeMaxRefs(args.max_refs);
