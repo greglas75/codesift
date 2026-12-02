@@ -4,6 +4,7 @@ import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
+import { maskKotlinSource } from "./kotlin-source.js";
 
 const KTOR_METHODS = ["get", "post", "put", "delete", "patch", "head", "options"];
 
@@ -17,34 +18,28 @@ interface ScopeState {
   braceDepth: number;
 }
 
-function updateScopes(line: string, state: ScopeState): void {
-  const route = /\broute\s*\(\s*["']([^"']+)["']\s*\)\s*\{/.exec(line);
-  if (route) state.prefixes.push({ prefix: route[1]!, braceDepth: state.braceDepth });
-
-  for (const character of line) {
-    if (character === "{") {
-      state.braceDepth++;
-      continue;
-    }
-    if (character !== "}") continue;
-
-    state.braceDepth--;
-    let currentScope = state.prefixes.at(-1);
-    while (currentScope && currentScope.braceDepth >= state.braceDepth) {
-      state.prefixes.pop();
-      currentScope = state.prefixes.at(-1);
-    }
-  }
+interface ScopeOpening {
+  method: string;
+  path: string;
 }
 
-function methodMatches(line: string): Array<{ method: string; path: string }> {
-  const matches: Array<{ method: string; path: string }> = [];
-  for (const method of KTOR_METHODS) {
-    const pattern = new RegExp(`\\b${method}\\s*\\(\\s*["']([^"']+)["']\\s*\\)\\s*\\{`);
-    const match = pattern.exec(line);
-    if (match) matches.push({ method, path: match[1]! });
+function routeOpenings(source: string, code: string): Map<number, ScopeOpening> {
+  const openings = new Map<number, ScopeOpening>();
+  const pattern = new RegExp(`\\b(route|${KTOR_METHODS.join("|")})\\s*\\(\\s*["']([^"']+)["']\\s*\\)\\s*\\{`, "g");
+  for (const match of source.matchAll(pattern)) {
+    const opening = match.index + match[0].length - 1;
+    if (code[match.index] === match[1]?.[0] && code[opening] === "{") {
+      openings.set(opening, { method: match[1]!, path: match[2]! });
+    }
   }
-  return matches;
+  return openings;
+}
+
+function closeScope(state: ScopeState): void {
+  state.braceDepth--;
+  while (state.prefixes.length && state.prefixes.at(-1)!.braceDepth >= state.braceDepth) {
+    state.prefixes.pop();
+  }
 }
 
 function ktorHandler(
@@ -85,15 +80,23 @@ function scanKtorFile(source: string, searchPath: string): KtorMatch[] {
 
   const matches: KtorMatch[] = [];
   const state: ScopeState = { prefixes: [], braceDepth: 0 };
-  for (const [lineIndex, line] of source.split("\n").entries()) {
-    updateScopes(line, state);
-    const prefix = state.prefixes.map((scope) => scope.prefix).join("/");
-    for (const match of methodMatches(line)) {
-      const fullPath = `${prefix}/${match.path}`.replace(/\/+/g, "/");
-      if (matchPath(fullPath, searchPath)) {
-        matches.push({ line: lineIndex + 1, method: match.method, path: match.path });
-      }
+  const code = maskKotlinSource(source);
+  const openings = routeOpenings(source, code);
+  let line = 1;
+  for (let offset = 0; offset < code.length; offset++) {
+    const character = code[offset];
+    if (character === "\n") line++;
+    if (character === "}") closeScope(state);
+    if (character !== "{") continue;
+    const opening = openings.get(offset);
+    if (opening?.method === "route") {
+      state.prefixes.push({ prefix: opening.path, braceDepth: state.braceDepth });
+    } else if (opening) {
+      const prefix = state.prefixes.map((scope) => scope.prefix).join("/");
+      const fullPath = `${prefix}/${opening.path}`.replace(/\/+/g, "/");
+      if (matchPath(fullPath, searchPath)) matches.push({ line, ...opening });
     }
+    state.braceDepth++;
   }
   return matches;
 }
