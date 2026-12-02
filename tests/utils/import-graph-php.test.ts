@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { join, resolve } from "node:path";
 import { indexFolder, getCodeIndex } from "../../src/tools/index-tools.js";
 import { collectImportEdges, extractPhpUseStatements } from "../../src/utils/import-graph.js";
+import { collectPhpEdges } from "../../src/utils/import-graph/python-php-edge-collectors.js";
 import { resolvePhpNamespace } from "../../src/tools/php-tools.js";
 
 const FIXTURE_ROOT = resolve(join(__dirname, "..", "fixtures", "php-psr4"));
@@ -10,6 +11,26 @@ describe("collectImportEdges — PHP PSR-4 resolution", () => {
   beforeAll(async () => {
     // Index the fixture so resolvePhpNamespace can find it via getCodeIndex.
     await indexFolder(FIXTURE_ROOT, { force: true, watch: false });
+  });
+
+  it("resolves rooted aliased and grouped imports without importing from comments or strings", async () => {
+    const index = (await getCodeIndex("local/php-psr4"))!;
+    const source = String.raw`<?php
+use \App\Models\User as U;
+use \App\Controllers\{PostController as PC};
+/*
+use Legacy\Utility;
+*/
+$text = '
+use Legacy\Utility;
+';
+$heredoc = <<<TEXT
+use Legacy\Utility;
+TEXT;
+`;
+    const targets = new Set<string>();
+    await collectPhpEdges(index, "src/Consumer.php", source, new Map(), (_from, to) => targets.add(to));
+    expect([...targets].sort()).toEqual(["src/Controllers/PostController.php", "src/Models/User.php"]);
   });
 
   it("resolvePhpNamespace finds User.php via composer PSR-4 map", async () => {

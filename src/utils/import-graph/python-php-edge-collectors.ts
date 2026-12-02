@@ -15,7 +15,21 @@ export async function collectPhpEdges(
   addEdge: AddImportEdge,
 ): Promise<void> {
   if (!filePath.endsWith(".php")) return;
-  for (const fqcn of extractPhpUseStatements(source)) {
+  const parser = await getParser("php");
+  if (!parser) return;
+  // The bundled PHP grammar misparses rooted group imports. The leading separator
+  // is semantically redundant in a use declaration; normalize it before parsing.
+  const tree = parser.parse(source.replace(/(\buse\s+)\\(?=\w+(?:\\\w+)*\\\{)/gi, "$1 "));
+  if (!tree) return;
+  // Only namespace imports are declarations; comments, strings and trait uses are not.
+  let imports: string[];
+  try {
+    imports = tree.rootNode.descendantsOfType("namespace_use_declaration")
+      .flatMap((node) => extractPhpUseStatements(node.text));
+  } finally {
+    tree.delete();
+  }
+  for (const fqcn of new Set(imports)) {
     try {
       const resolved = await resolvePhpNamespace(index.repo, fqcn);
       if (!resolved.exists || !resolved.file_path) continue;

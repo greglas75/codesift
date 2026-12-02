@@ -1,8 +1,8 @@
 import type { ImportGraphIndex } from "./types.js";
 
 
-const PHP_USE_SINGLE_PATTERN = /^\s*use\s+(\w+(?:\\\w+)+)(?:\s+as\s+\w+)?\s*;/gm;
-const PHP_USE_GROUP_PATTERN = /^\s*use\s+(\w+(?:\\\w+)*)\\\{([^}]+)\}\s*;/gm;
+const PHP_USE_SINGLE_PATTERN = /^\s*use\s+(\\?\w+(?:\\\w+)+)(?:\s+as\s+\w+)?\s*;/gm;
+const PHP_USE_GROUP_PATTERN = /^\s*use\s+(\\?\w+(?:\\\w+)*)\\\{([^}]+)\}\s*;/gm;
 const KOTLIN_IMPORT_PATTERN = /^\s*import\s+([\w.]+(?:\.\*)?)(?:\s+as\s+\w+)?\s*$/gm;
 const EXTERNAL_KOTLIN_PREFIXES = [
   "kotlin.", "java.", "javax.", "android.", "androidx.",

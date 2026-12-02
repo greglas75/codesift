@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { isExistingIndexStale } from "./snapshots.js";
 import { IGNORE_DIRS } from "../../utils/walk.js";
+import { createIncludePathMatcher } from "../../utils/walk/filters.js";
 import { loadGitIgnored, type GitIgnored } from "../../utils/walk/gitignore.js";
 import type { CodeIndex, CodeSymbol, FileEntry } from "../../types.js";
 import type { FileHashSnapshot } from "../../storage/hash-snapshot.js";
@@ -104,6 +105,7 @@ export async function validateAndMergeFolderWalk(
   const walkExplicitlyCapped = hitFileLimit;
   const walkExplicitlyScoped =
     scopePaths !== undefined && scopePaths.length > 0;
+  const matchesScope = createIncludePathMatcher(scopePaths);
   // MIN_GUARD_FILES: the unrestricted guard only arms above this existing
   // file_count (`existing.file_count > 50` below). The scoped-granularity guard
   // mirrors that shape against the in-scope subset so a tiny scope can't be
@@ -127,10 +129,7 @@ export async function validateAndMergeFolderWalk(
     // takes capped semantics (preserve everything unwalked), so the same
     // exemption applies — no in-scope file can be lost.
     if (walkExplicitlyScoped && !walkExplicitlyCapped && existing) {
-      const includePaths = scopePaths!;
-      const inScopeRel = (relPath: string): boolean =>
-        includePaths.some((p) => relPath.startsWith(p)); // mirror walkDirectory
-      const existingInScope = existing.files.filter((fe) => inScopeRel(fe.path));
+      const existingInScope = existing.files.filter((fe) => matchesScope(fe.path));
       // All walked files are in scope by construction (walkDirectory honored
       // includePaths), so walkedInScope is simply the walk's file count.
       const walkedInScope = fileEntries.length;
@@ -249,8 +248,8 @@ export async function validateAndMergeFolderWalk(
   // shas and overlay the walk's results.
   //
   //  - include_paths scoped (and NOT capped): "scope" = files whose relPath is
-  //    under any include root (mirror walkDirectory's relPath.startsWith(p)
-  //    test EXACTLY). Out-of-scope existing files are preserved verbatim;
+  //    matched by the same include-path matcher as the walk. Out-of-scope
+  //    existing files are preserved verbatim;
   //    in-scope existing files NOT in the walk set W are dropped (genuine
   //    in-scope deletions — the walk fully enumerated the scope).
   //  - capped (max_files hit): scope is UNDEFINED — the cap means an unseen
@@ -269,13 +268,8 @@ export async function validateAndMergeFolderWalk(
     // A capped walk has undefined scope (unseen ≠ deleted), so it preserves
     // everything not walked. A purely scoped (uncapped) walk additionally drops
     // in-scope-but-unwalked files, since the walk fully enumerated the scope.
-    const includePaths = scopePaths;
-    const inScope = (relPath: string): boolean => {
-      if (walkExplicitlyCapped) return false; // cap → never treat as deletable
-      if (!includePaths || includePaths.length === 0) return false;
-      // Mirror walkDirectory's include-path filter exactly.
-      return includePaths.some((p) => relPath.startsWith(p));
-    };
+    const inScope = (relPath: string): boolean =>
+      !walkExplicitlyCapped && walkExplicitlyScoped && matchesScope(relPath);
 
     const preservedEntries: FileEntry[] = [];
     const preservedFilePaths = new Set<string>();

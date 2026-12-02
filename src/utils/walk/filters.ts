@@ -48,12 +48,25 @@ export const BACKUP_FILE_PATTERNS: RegExp[] = [
   /\.DS_Store$/,
 ];
 
+/** Match repo-relative paths; literal scopes include descendants at a directory boundary. */
+export function createIncludePathMatcher(scopes: readonly string[] = []): (path: string) => boolean {
+  if (scopes.length === 0) return () => true;
+  const matchers = scopes.map((scope) => {
+    const pattern = scope.replace(/^\.\//, "").replace(/\/+$/, "");
+    if (pattern === "" || pattern === ".") return () => true;
+    if (picomatch.scan(pattern).isGlob) return picomatch(pattern, { dot: true });
+    return (path: string) => path === pattern || path.startsWith(`${pattern}/`);
+  });
+  return (path) => matchers.some((matches) => matches(path.replaceAll("\\", "/")));
+}
+
 interface FileFilter {
   shouldSkipDirectory(name: string, fullPath: string): boolean;
   shouldIncludeFile(fullPath: string, name: string): boolean;
 }
 
 export function createFileFilter(rootPath: string, options: WalkOptions, ignored: GitIgnored | null = null): FileFilter {
+  const isIncluded = createIncludePathMatcher(options.includePaths);
   let isExcluded: ((path: string) => boolean) | null = null;
   if (options.excludePatterns && options.excludePatterns.length > 0) {
     try {
@@ -79,8 +92,7 @@ export function createFileFilter(rootPath: string, options: WalkOptions, ignored
 
       const relPath = relative(rootPath, fullPath);
       if (ignored?.isIgnored(relPath)) return false;
-      if (options.includePaths && options.includePaths.length > 0 &&
-          !options.includePaths.some((prefix) => relPath.startsWith(prefix))) {
+      if (!isIncluded(relPath)) {
         return false;
       }
       return !isExcluded || !isExcluded(relPath);
