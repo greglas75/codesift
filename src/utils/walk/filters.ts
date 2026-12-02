@@ -1,4 +1,4 @@
-import { extname, relative } from "node:path";
+import { extname, isAbsolute, relative, sep } from "node:path";
 import picomatch from "picomatch";
 import type { WalkOptions } from "./types.js";
 import type { GitIgnored } from "./gitignore.js";
@@ -51,13 +51,15 @@ export const BACKUP_FILE_PATTERNS: RegExp[] = [
 /** Match repo-relative paths; literal scopes include descendants at a directory boundary. */
 export function createIncludePathMatcher(scopes: readonly string[] = []): (path: string) => boolean {
   if (scopes.length === 0) return () => true;
+  const toSlashPath = (path: string): string => sep === "/" ? path : path.replaceAll(sep, "/");
   const matchers = scopes.map((scope) => {
-    const pattern = scope.replace(/^\.\//, "").replace(/\/+$/, "");
+    if (isAbsolute(scope)) return () => false;
+    const pattern = toSlashPath(scope).replace(/^\.\//, "").replace(/\/+$/, "");
     if (pattern === "" || pattern === ".") return () => true;
     if (picomatch.scan(pattern).isGlob) return picomatch(pattern, { dot: true });
     return (path: string) => path === pattern || path.startsWith(`${pattern}/`);
   });
-  return (path) => matchers.some((matches) => matches(path.replaceAll("\\", "/")));
+  return (path) => matchers.some((matches) => matches(toSlashPath(path)));
 }
 
 interface FileFilter {

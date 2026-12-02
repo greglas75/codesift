@@ -961,6 +961,10 @@ describe("indexFolder persistent snapshot diff", () => {
       "apps/runner-v2/main.ts", "apps/runner/main.ts", "src/api-v2/main.ts",
     ]);
     expect(merged.symbols.find(s => s.file === "src/api-v2/main.ts")?.name).toBe("gamma");
+
+    const invalidScope = await indexFolder(fixtureDir, { include_paths: ["/"], watch: false });
+    expect(invalidScope.hint).toContain("No indexable files matched include_paths");
+    expect((await loadIndex(locate))!.symbols.find(s => s.file === "src/api-v2/main.ts")?.name).toBe("gamma");
   });
 
   it("(k4) include_paths matching zero files is a no-op-ish merge (file_count unchanged, no throw)", async () => {

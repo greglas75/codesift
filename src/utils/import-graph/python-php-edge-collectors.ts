@@ -15,19 +15,25 @@ export async function collectPhpEdges(
   addEdge: AddImportEdge,
 ): Promise<void> {
   if (!filePath.endsWith(".php")) return;
-  const parser = await getParser("php");
-  if (!parser) return;
-  // The bundled PHP grammar misparses rooted group imports. The leading separator
-  // is semantically redundant in a use declaration; normalize it before parsing.
-  const tree = parser.parse(source.replace(/(\buse\s+)\\(?=\w+(?:\\\w+)*\\\{)/gi, "$1 "));
-  if (!tree) return;
-  // Only namespace imports are declarations; comments, strings and trait uses are not.
   let imports: string[];
   try {
-    imports = tree.rootNode.descendantsOfType("namespace_use_declaration")
-      .flatMap((node) => extractPhpUseStatements(node.text));
-  } finally {
-    tree.delete();
+    const parser = await getParser("php");
+    // The bundled PHP grammar misparses rooted group imports. The leading separator
+    // is semantically redundant in a use declaration; normalize it before parsing.
+    const tree = parser?.parse(source.replace(/(\buse\s+)\\(?=\w+(?:\\\w+)*\\\{)/gi, "$1 "));
+    if (!tree) throw new Error("PHP parse tree unavailable");
+    try {
+      // Only namespace imports are declarations; comments, strings and trait uses are not.
+      imports = tree.rootNode.descendantsOfType("namespace_use_declaration")
+        .flatMap((node) => extractPhpUseStatements(node.text));
+    } finally {
+      tree.delete();
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Do not fall back to the raw-source regex: it mistakes commented/quoted uses for edges.
+    console.warn(`[import-graph] PHP extraction failed for ${filePath}: ${message}`);
+    return;
   }
   for (const fqcn of new Set(imports)) {
     try {

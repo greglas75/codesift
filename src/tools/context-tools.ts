@@ -2,7 +2,7 @@ import { findRepoSymbols, getBM25Index, getIndexSummary } from "./index-tools.js
 import { searchBM25Async } from "../search/bm25.js";
 import { loadConfig } from "../config.js";
 import { collectImportEdges } from "../utils/import-graph.js";
-import { collectHeritageFileEdgesFrom, HERITAGE_DECL_KINDS, type HeritageResolutionStats } from "../utils/heritage-edges.js";
+import { collectHeritageFileEdgesFrom, HERITAGE_DECL_KINDS, type HeritageFileEdge, type HeritageResolutionStats } from "../utils/heritage-edges.js";
 import { getGraphPath, loadGraph, saveGraph, computeIndexHash } from "../storage/graph-store.js";
 import { getRepo } from "../storage/registry.js";
 import type { IndexSummary } from "../storage/sqlite-index-store.js";
@@ -272,7 +272,7 @@ function dedupeKnowledgeEdges(...groups: KnowledgeMapEdge[][]): KnowledgeMapEdge
 async function collectEdges(
   index: IndexSummary,
   moduleMap: Map<string, KnowledgeMapModule>,
-  heritage: ReturnType<typeof collectHeritageFileEdgesFrom>["edges"],
+  heritage: HeritageFileEdge[],
 ): Promise<CollectedEdges> {
   // Try loading cached graph
   const config = loadConfig();
