@@ -128,16 +128,44 @@ async function extractSource(repoRoot: string, sym: CodeSymbol): Promise<string 
 }
 
 /** Use the same fresh declaration boundaries for single and bulk lookups. */
-function sliceDeclaration(content: string, sym: CodeSymbol): string {
-  if (offsetsStillMatch(content, sym)) {
-    // TypeScript indexes the child of an export_statement, not the export wrapper.
-    // Restore the immediately preceding modifier without including unrelated same-line code.
-    const modifier = sym.is_exported
-      ? /\bexport\s+(?:default\s+)?$/.exec(content.slice(0, sym.start_byte))
-      : null;
-    return content.slice(modifier?.index ?? sym.start_byte, sym.end_byte);
+function sliceDeclaration(content: string, sym: CodeSymbol, lines?: string[], lineStarts?: number[]): string {
+  if (offsetsStillMatch(content, sym, lineStarts)) {
+    const start = sym.is_exported ? exportedDeclarationStart(content, sym.start_byte) : sym.start_byte;
+    return content.slice(start, sym.end_byte);
   }
-  return content.split("\n").slice(sym.start_line - 1, sym.end_line).join("\n");
+  return (lines ?? content.split("\n")).slice(sym.start_line - 1, sym.end_line).join("\n");
+}
+
+/** TypeScript indexes the declaration child, not the surrounding export/ambient wrappers. */
+function exportedDeclarationStart(content: string, start: number): number {
+  let end = skipTriviaBefore(content, start);
+  for (const modifier of ["default", "declare"]) {
+    if (content.slice(end - modifier.length, end) === modifier) {
+      end = skipTriviaBefore(content, end - modifier.length);
+      break;
+    }
+  }
+  const exportStart = end - "export".length;
+  if (exportStart < 0 || content.slice(exportStart, end) !== "export") return start;
+  const lineStart = content.lastIndexOf("\n", exportStart - 1) + 1;
+  const prefix = content.slice(lineStart, exportStart);
+  // A later re-export can mark a declaration exported even when the word before it is prose.
+  // Do not mistake a preceding line comment or an identifier ending in "export" for a modifier.
+  if (!/(?:^|[;{}]|\*\/)\s*$/.test(prefix)) return start;
+  if (content.slice(exportStart, start).includes("\n") && prefix.includes("//")) return start;
+  return exportStart;
+}
+
+function skipTriviaBefore(content: string, offset: number): number {
+  let cursor = offset;
+  while (cursor > 0) {
+    while (cursor > 0 && /\s/.test(content[cursor - 1]!)) cursor--;
+    if (content.slice(cursor - 2, cursor) !== "*/") break;
+    const opener = content.lastIndexOf("/*", cursor - 2);
+    if (opener < 0) break;
+    cursor = opener;
+  }
+  return cursor;
 }
 
 /**
@@ -146,13 +174,19 @@ function sliceDeclaration(content: string, sym: CodeSymbol): string {
  * enough — one inserted line moved the old offset onto the comment above, which had become the
  * symbol's line number.
  */
-function offsetsStillMatch(content: string, sym: CodeSymbol): sym is CodeSymbol & { start_byte: number; end_byte: number } {
+function offsetsStillMatch(content: string, sym: CodeSymbol, lineStarts?: number[]): sym is CodeSymbol & { start_byte: number; end_byte: number } {
   const { start_byte: start, end_byte: end } = sym;
   if (start == null || end == null || end <= start || end > content.length) return false;
-  if (lineAt(content, start) !== sym.start_line || lineAt(content, end) !== sym.end_line) return false;
+  if (!offsetOnLine(content, start, sym.start_line, lineStarts) || !offsetOnLine(content, end, sym.end_line, lineStarts)) return false;
   // No stored opening to compare against: the line checks alone are what let a stale offset through.
   const opening = sym.source?.split("\n", 1)[0];
   return !!opening && content.startsWith(opening, start);
+}
+
+function offsetOnLine(content: string, offset: number, line: number, starts?: number[]): boolean {
+  if (!starts) return lineAt(content, offset) === line;
+  const first = starts[line - 1];
+  return first !== undefined && offset >= first && offset < (starts[line] ?? content.length + 1);
 }
 
 /** The 1-based line holding code unit `offset`. */
@@ -399,10 +433,17 @@ export async function getSymbols(
   for (let i = 0; i < fileEntries.length; i++) {
     const [, symbols] = fileEntries[i]!;
     const content = fileContents[i];
+    const lines = content?.split("\n");
+    let offset = 0;
+    const lineStarts = lines?.map((line) => {
+      const start = offset;
+      offset += line.length + 1;
+      return start;
+    });
 
     for (const { requestedId, symbol: sym } of symbols) {
       const result = { ...sym };
-      if (content !== undefined) result.source = sliceDeclaration(content, sym);
+      if (content !== undefined) result.source = sliceDeclaration(content, sym, lines, lineStarts);
       results.set(requestedId, result);
     }
   }

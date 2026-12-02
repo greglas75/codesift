@@ -29,6 +29,8 @@ beforeEach(async () => {
   delete process.env["CODESIFT_MAX_RESPONSE_TOKENS"];
   resetConfigCache();
   await writeFile(join(root, "src", "small.ts"), "export function smallOne(): number {\n  return 42;\n}\n");
+  await writeFile(join(root, "src", "ambient.d.ts"), "export declare function ambientOne(): void;\n");
+  await writeFile(join(root, "src", "commented.ts"), "export /* public API */ function commentedOne() {}\n// do not export\nfunction reexportedOne() {}\nexport { reexportedOne };\n");
   const body = Array.from({ length: 200 }, (_, i) => `  const value${i} = "${"x".repeat(20)}";`).join("\n");
   await writeFile(join(root, "src", "big.ts"), `export function hugeOne(): number {\n${body}\n  return 0;\n}\n`);
   // No watcher: every test indexes a fresh temp tree under the SAME repo name, and the previous test's
@@ -81,6 +83,10 @@ describe("shown-source dedup through the tool handlers", () => {
     expect(await call("get_symbols", { symbol_ids: ["smallOne"], full_source: true })).toContain(declaration);
     expect(await call("find_and_show", { query: "smallOne", full_source: true })).toContain(declaration);
     expect(await call("explore", { query: "smallOne", top: 1, full_source: true })).toContain(declaration);
+    expect(await call("get_symbol", { symbol_id: "ambientOne" })).toContain("export declare function ambientOne(): void;");
+    expect(await call("get_symbols", { symbol_ids: ["ambientOne"] })).toContain("source unchanged");
+    expect(await call("get_symbol", { symbol_id: "commentedOne" })).toContain("export /* public API */ function commentedOne() {}");
+    expect(await call("get_symbol", { symbol_id: "reexportedOne" })).not.toContain("export\nfunction reexportedOne");
   });
 
   // get_context_bundle is the one handler that splices the pointer into a multi-section reply.
