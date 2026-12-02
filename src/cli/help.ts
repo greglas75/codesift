@@ -526,12 +526,11 @@ Env vars:
   "precheck-bash": `codesift precheck-bash
 
 PreToolUse hook handler for the Bash tool.
-Exits 2 (deny) when the agent attempts to run file-finding (find ... -name) or
-content-searching (grep -r, rg) commands, redirecting to CodeSift tools instead.
-Exits 0 (allow) for all other Bash commands.
-
-This ensures sub-agents (Explore, Plan, etc.) use the CodeSift index rather than
-raw shell commands. Installed as a Claude Code PreToolUse hook via:
+Redirects file-finding (find ... -name) or content-searching (grep -r, rg)
+commands only when their literal search paths are inside the indexed checkout
+and the configured Claude HTTP MCP endpoint responds. Allows mixed, unknown
+or unindexed scopes, and stdio sessions whose reachability cannot be verified.
+Installed as a Claude Code PreToolUse hook via:
   codesift setup claude --hooks
 
 Env vars:

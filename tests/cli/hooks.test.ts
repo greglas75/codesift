@@ -796,6 +796,9 @@ describe("handlePrecheckBash", () => {
   it.each([
     'rg TODO /tmp',
     'rg TODO src /tmp',
+    'rg /tmp --files',
+    'grep -r /tmp -e TODO',
+    'find -L . -name "*.ts"',
     'grep -rn TODO /tmp',
     'find . /tmp -name "*.ts"',
     'cd /tmp && rg TODO',
@@ -818,9 +821,13 @@ describe("handlePrecheckBash", () => {
   });
 
   it("retains guidance only while the configured session endpoint is reachable", async () => {
-    const server = createServer((_req, res) => {
+    const server = createServer((req, res) => {
+      if (req.method !== "POST" || req.url !== "/mcp" || req.headers.authorization !== "Bearer hook-test-token") {
+        res.writeHead(401).end();
+        return;
+      }
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ status: "ok", version: "test", sessions: 0 }));
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "codesift-mcp" } } }));
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const address = server.address();
@@ -828,7 +835,7 @@ describe("handlePrecheckBash", () => {
     const configDir = join(dataDir, "claude");
     mkdirSync(configDir);
     writeFileSync(join(configDir, ".claude.json"), JSON.stringify({
-      mcpServers: { codesift: { type: "http", url: `http://127.0.0.1:${address.port}/mcp` } },
+      mcpServers: { codesift: { type: "http", url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: "Bearer hook-test-token" } } },
     }));
     vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
     hookEnv.useRealSession = true;
@@ -1209,7 +1216,7 @@ describe("handlePrecheckBash", () => {
     expect(stdoutOutput).toContain('"permissionDecision":"deny"');
   });
 
-  it("still exits 2 for rg behind a wrapper command", async () => {
+  it("allows rg when xargs supplies paths not known to the hook", async () => {
     process.env["HOOK_TOOL_INPUT"] = JSON.stringify({
       tool_name: "Bash",
       tool_input: { command: 'find . -type f | xargs -0 rg "TODO"' },
@@ -1218,7 +1225,7 @@ describe("handlePrecheckBash", () => {
     await handlePrecheckBash();
 
     expect(exitCode).toBe(0);
-    expect(stdoutOutput).toContain('"permissionDecision":"deny"');
+    expect(stdoutOutput).toBe("");
   });
 
   it("exits 0 for non-recursive grep (single file)", async () => {

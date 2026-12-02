@@ -9,7 +9,6 @@ import { loadConfig } from "./config.js";
 import { parseArgs, getBoolFlag, die, isWatchRequested } from "./cli/args.js";
 import { MAIN_HELP, COMMAND_HELP } from "./cli/help.js";
 
-
 // ---------------------------------------------------------------------------
 // Version
 // ---------------------------------------------------------------------------
@@ -92,9 +91,15 @@ async function main(): Promise<void> {
         "import(process.argv[1]).then(m => m.handlePrecheckWrite())",
         new URL("./cli/hooks/search-first.js", import.meta.url).href,
         ...rawArgs,
-      ], { stdio: ["inherit", "pipe", "ignore"], timeout, killSignal: "SIGKILL" });
+      ], {
+        stdio: ["inherit", "pipe", "ignore"], timeout, killSignal: "SIGKILL",
+        // Let the worker stop its own optional hint process before the outer kill.
+        env: { ...process.env, CODESIFT_WRITE_HOOK_DEADLINE_MS: String(Date.now() + timeout - 50) },
+      });
       if (worker.status === 0 && !worker.error && worker.stdout.length > 0) {
         writeFileSync(1, worker.stdout);
+      } else if (worker.error || worker.status !== 0) {
+        process.stderr.write("[codesift] Write precheck skipped (worker failed or reached deadline)\n");
       }
     }
     process.exit(0);

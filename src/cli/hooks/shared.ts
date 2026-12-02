@@ -167,11 +167,14 @@ export function denyTool(reason: string): never {
 /** A nested checkout has its own index, even when its parent is indexed. */
 export function isSearchPathInRepo(path: string, root: string): boolean {
   try {
-    const target = realpathSync(path);
-    const indexed = realpathSync(root);
+    const target = realpathSync.native(path);
+    const indexed = realpathSync.native(root);
     if (!isCwdInsideRepo(target, indexed)) return false;
-    for (let dir = target; dir !== indexed; dir = dirname(dir)) {
+    for (let dir = target; dir !== indexed;) {
       if (existsSync(join(dir, ".git"))) return false;
+      const parent = dirname(dir);
+      if (parent === dir) return false;
+      dir = parent;
     }
     return true;
   } catch {
@@ -186,17 +189,18 @@ export function isSearchPathInRepo(path: string, root: string): boolean {
 export async function isCodesiftSessionReachable(cwd: string, root: string): Promise<boolean> {
   try {
     type Config = {
-      mcpServers?: { codesift?: { url?: string } };
+      mcpServers?: { codesift?: { url?: string; headers?: Record<string, string> } };
       projects?: Record<string, Config>;
       disabledMcpServers?: string[];
       disabledMcpjsonServers?: string[];
       enabledMcpjsonServers?: string[];
       enableAllProjectMcpServers?: boolean;
     };
-    const configDir = process.env.CLAUDE_CONFIG_DIR ?? homedir();
+    const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
     const config = JSON.parse(readFileSync(join(configDir, ".claude.json"), "utf-8")) as Config;
-    const project = config.projects?.[root] ?? config.projects?.[cwd];
-    if (project?.disabledMcpServers?.includes("codesift")) return false;
+    const project = config.projects?.[cwd] ?? config.projects?.[root];
+    if ([config, config.projects?.[cwd], config.projects?.[root]].some((settings) =>
+      settings?.disabledMcpServers?.includes("codesift"))) return false;
     const projectFile = join(root, ".mcp.json");
     const projectApproved = !project?.disabledMcpjsonServers?.includes("codesift") &&
       (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes("codesift"));
@@ -209,15 +213,28 @@ export async function isCodesiftSessionReachable(cwd: string, root: string): Pro
     if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.pathname !== "/mcp") return false;
     const pinned = endpoint.searchParams.get("cwd");
     if (pinned && !isSearchPathInRepo(pinned, root)) return false;
-    const health = new URL("/health?caches=0", endpoint);
-    const response = await fetch(health, { signal: AbortSignal.timeout(250), redirect: "error" });
+    // A public /health does not prove that /mcp accepts this client's
+    // credentials. The daemon is stateless; initialize only checks identity
+    // and capability, and does not run tools or modify project data.
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...entry.headers, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codesift-hook", version: "1" } },
+      }),
+      signal: AbortSignal.timeout(250),
+      redirect: "error",
+    });
     if (!response.ok) {
       await response.body?.cancel();
       return false;
     }
-    const body = await response.json() as { status?: unknown; version?: unknown; sessions?: unknown };
-    return typeof body.version === "string" && typeof body.sessions === "number" &&
-      ["ok", "busy", "degraded"].includes(String(body.status));
+    const body = (await response.text()).trim();
+    const json = body.startsWith("{") ? body : body.split("\n").find((line) => line.startsWith("data:"))?.slice(5);
+    if (!json) return false;
+    const result = JSON.parse(json) as { result?: { serverInfo?: { name?: unknown } } };
+    return result.result?.serverInfo?.name === "codesift-mcp";
   } catch {
     return false;
   }

@@ -323,7 +323,8 @@ describe("lookupNames", () => {
     ["a symbol query", "mcp__codesift__search_symbols", { query: "formatPercent" }, ["format", "percent"], true],
     ["a plural in a phrase", "mcp__codesift__semantic_search", { query: "percentages in reports" }, ["percent"], true],
     ["a kebab grep pattern", "Grep", { pattern: "format-percent" }, ["format", "percent"], true],
-    ["three-letter prefix", "Grep", { pattern: "tax" }, ["taxation"], true],
+    ["three-letter term", "Grep", { pattern: "tax" }, ["tax"], true],
+    ["ordinary three-letter word is not a stem abbreviation", "Agent", { prompt: "look for callers" }, ["format"], false],
     ["a short form of a long word", "Grep", { pattern: "auth" }, ["authentication"], true],
     ["an unrelated query", "mcp__codesift__search_symbols", { query: "useQuery" }, ["format", "percent"], false],
     // Bugs caught by review: the whole serialized input was matched, so keys and paths unlocked the gate
@@ -606,6 +607,18 @@ describe("handlePrecheckWrite", () => {
     const elapsed = performance.now() - started;
     process.stderr.write(`blocked Write hook (including startup): ${Math.round(elapsed)} ms\n`);
     expect(output).toBe("");
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("returns a real denial through the supervised CLI on a fast transcript", () => {
+    const input = JSON.stringify({ tool_name: "Write", transcript_path: transcript(prompt("add tax")), tool_input: { file_path: join(repo, "tax.ts") } });
+    const started = performance.now();
+    const output = execFileSync(process.execPath, [join(process.cwd(), "dist/cli.js"), "precheck-write", "--stdin"], {
+      input, env: { ...process.env, HOOK_TOOL_INPUT: input }, encoding: "utf-8", timeout: 2500,
+    });
+    const elapsed = performance.now() - started;
+    process.stderr.write(`normal Write hook (including startup): ${Math.round(elapsed)} ms\n`);
+    expect(output).toContain('"permissionDecision":"deny"');
     expect(elapsed).toBeLessThan(1000);
   });
 

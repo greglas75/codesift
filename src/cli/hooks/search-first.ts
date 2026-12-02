@@ -68,6 +68,7 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   "index", "main", "utils", "util", "helper", "helpers", "types", "type", "constants", "config", "common", "shared",
   "service", "services", "component", "components", "hooks", "model", "models", "module", "lib", "core", "base",
   "src", "app", "apps", "packages", "page", "pages", "view", "views", "store", "api", "new", "data",
+  "get", "set", "use", "add", "for", "the", "and", "not",
 ]);
 
 /** Split an identifier or phrase into lower-case words: kebab, snake, camel and acronym (`HTTPClient`) boundaries. */
@@ -125,7 +126,7 @@ function lookupText(name: string, input: unknown, depth = 0): string[] {
 
 /**
  * Does this lookup name any of `terms`? A term matches a searched word that starts with the term's first 6 letters
- * (plural, `-ing`, `formatting` for `format`), or a word of 3+ letters the term starts with (`auth` for
+ * (plural, `-ing`, `formatting` for `format`), or a word of 4+ letters the term starts with (`auth` for
  * `authentication`). Whole words only: `date` must not match `update`. No terms: every lookup counts.
  */
 export function lookupNames(name: string, input: unknown, terms: readonly string[]): boolean {
@@ -133,7 +134,7 @@ export function lookupNames(name: string, input: unknown, terms: readonly string
   const searched = lookupText(name, input).flatMap(words);
   return terms.some((t) => {
     const head = t.slice(0, 6);
-    return searched.some((w) => w.startsWith(head) || (w.length >= 3 && t.startsWith(w)));
+    return searched.some((w) => w.startsWith(head) || (w.length >= 4 && t.startsWith(w)));
   });
 }
 
@@ -612,6 +613,9 @@ export async function lookupExistingCode(filePath: string, budgetMs = hintBudget
   const terms = nameTerms(filePath);
   const stemWords = words(basename(filePath).replace(/\.[^.]+$/, "")).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
   if (terms.stem.length + terms.folder.length === 0 && stemWords.length === 0) return null;
+  const deadline = Number(process.env.CODESIFT_WRITE_HOOK_DEADLINE_MS);
+  if (Number.isFinite(deadline) && deadline > 0) budgetMs = Math.min(budgetMs, deadline - Date.now());
+  if (budgetMs <= 0) return null;
   const request: LookupRequest = {
     dbPath,
     root: repo.root,
