@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
@@ -53,6 +53,11 @@ interface ChunkLine {
   tokenCount: number;
 }
 
+export interface ChunkFileInput {
+  key: string;
+  digest: string;
+}
+
 export interface ChunkIndexManifest {
   version: 1;
   chunks: string;
@@ -76,6 +81,9 @@ export interface ChunkIndexManifest {
    * counts those.
    */
   files?: number;
+  /** File identity and chunk digest, published atomically alongside the chunk generation.
+   * Bump this cache format when the chunking algorithm or its inputs change. */
+  chunk_inputs_v1?: Record<string, ChunkFileInput>;
 }
 
 /**
@@ -361,6 +369,50 @@ export async function loadChunks(
   );
 }
 
+/** Digest each record in order: duplicate chunk ids (e.g. nested symbols) are significant. */
+export function chunkDigest(chunks: readonly CodeChunk[]): string {
+  const hash = createHash("sha256");
+  for (const chunk of chunks) {
+    hash.update(JSON.stringify([chunk.id, chunk.file, chunk.startLine, chunk.endLine, chunk.text, chunk.tokenCount]));
+  }
+  return hash.digest("hex");
+}
+
+/** Read a single published generation, preserving duplicate ids and detecting damaged file groups. */
+export async function loadReusableChunks(chunkPath: string): Promise<Map<string, { input: ChunkFileInput; chunks: CodeChunk[] }>> {
+  const result = new Map<string, { input: ChunkFileInput; chunks: CodeChunk[] }>();
+  try {
+    const manifest = await loadChunkManifest(chunkPath);
+    if (!manifest?.chunk_inputs_v1 || manifest.id_rebase) return result;
+    const groups = new Map<string, CodeChunk[]>();
+    const stream = createReadStream(join(dirname(chunkPath), manifest.chunks), { encoding: "utf8" });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        const parsed: unknown = JSON.parse(line);
+        if (!isChunkLine(parsed)) return result;
+        const group = groups.get(parsed.file);
+        if (group) group.push(parsed);
+        else groups.set(parsed.file, [parsed]);
+      }
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+    for (const [file, input] of Object.entries(manifest.chunk_inputs_v1)) {
+      const chunks = groups.get(file) ?? [];
+      if (typeof input?.key === "string" && input.digest === chunkDigest(chunks)) {
+        result.set(file, { input, chunks });
+      }
+    }
+  } catch {
+    // Legacy, missing or damaged cache: chunk from source instead.
+    result.clear();
+  }
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // Chunk embedding persistence — same ndjson format as embedding-store
 // ---------------------------------------------------------------------------
@@ -438,6 +490,7 @@ export async function saveChunkIndex(
   embeddingPath: string,
   embeddings: Map<string, Float32Array>,
   vectors?: { hashes: ReadonlyMap<string, number>; model: string },
+  inputs?: ReadonlyMap<string, ChunkFileInput>,
 ): Promise<void> {
   const generation = `${process.pid}.${randomUUID()}`;
   const generationChunkPath = `${chunkPath}.generation.${generation}`;
@@ -454,6 +507,7 @@ export async function saveChunkIndex(
       embeddings: basename(generationEmbeddingPath),
       ...(vectors ? { model: vectors.model } : {}),
       files: new Set(chunks.map((c) => c.file).filter(Boolean)).size,
+      ...(inputs ? { chunk_inputs_v1: Object.fromEntries(inputs) } : {}),
     };
     await writeFile(manifestTmpPath, `${JSON.stringify(manifest)}\n`, "utf8");
     await rename(manifestTmpPath, manifestPath);
