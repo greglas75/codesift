@@ -68,6 +68,7 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   "index", "main", "utils", "util", "helper", "helpers", "types", "type", "constants", "config", "common", "shared",
   "service", "services", "component", "components", "hooks", "model", "models", "module", "lib", "core", "base",
   "src", "app", "apps", "packages", "page", "pages", "view", "views", "store", "api", "new", "data",
+  "get", "set", "use", "add", "for", "the", "and", "not",
 ]);
 
 /** Split an identifier or phrase into lower-case words: kebab, snake, camel and acronym (`HTTPClient`) boundaries. */
@@ -82,7 +83,7 @@ function words(text: string): string[] {
 }
 
 /**
- * Words a lookup must name to count for `filePath`: the words of the file stem and its folder, at least 4 letters,
+ * Words a lookup must name to count for `filePath`: the words of the file stem and its folder, at least 3 letters,
  * generic ones dropped. Empty → nothing specific to ask for, and any lookup counts.
  */
 export function relevantTerms(filePath: string): string[] {
@@ -95,7 +96,7 @@ function nameTerms(filePath: string): { stem: string[]; folder: string[] } {
   const parts = filePath.split(/[\\/]/).filter(Boolean);
   const stem = (parts.pop() ?? "").replace(/\.[^.]+$/, "");
   const folder = parts.pop() ?? "";
-  const keep = (text: string) => [...new Set(words(text).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)))];
+  const keep = (text: string) => [...new Set(words(text).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w)))];
   return { stem: keep(stem), folder: keep(folder) };
 }
 
@@ -105,7 +106,7 @@ function nameTerms(filePath: string): { stem: string[]; folder: string[] } {
  * would let `query.ts` unlock on every `{ query: … }`. find_clones has no query; its file_pattern is the lookup.
  * A shell command and an agent prompt count whole (their paths too): telling the searched word from the scope in
  * free text is guesswork, and a false unlock only costs a missed nudge, while a false deny stops real work. For the
- * same reason a file whose name has no usable word (all generic, under 4 letters, non-ASCII) keeps any-lookup.
+ * same reason a file whose name has no usable word (all generic, under 3 letters, non-ASCII) keeps any-lookup.
  */
 const LOOKUP_FIELDS: ReadonlySet<string> = new Set(["query", "queries", "pattern", "command", "prompt", "symbol_name", "name_pattern"]);
 
@@ -612,6 +613,9 @@ export async function lookupExistingCode(filePath: string, budgetMs = hintBudget
   const terms = nameTerms(filePath);
   const stemWords = words(basename(filePath).replace(/\.[^.]+$/, "")).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
   if (terms.stem.length + terms.folder.length === 0 && stemWords.length === 0) return null;
+  const deadline = Number(process.env.CODESIFT_WRITE_HOOK_DEADLINE_MS);
+  if (Number.isFinite(deadline) && deadline > 0) budgetMs = Math.min(budgetMs, deadline - Date.now());
+  if (budgetMs <= 0) return null;
   const request: LookupRequest = {
     dbPath,
     root: repo.root,
