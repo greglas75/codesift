@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import type { CodeIndex, CodeSymbol, FileEntry } from "../../src/types.js";
 
 // Mock the index-tools module
@@ -129,5 +132,80 @@ describe("FastAPI route tracing", () => {
 
     const result = await traceRoute("test", "/items/") as { handlers: Array<{ method?: string }> };
     expect(result.handlers).toContainEqual(expect.objectContaining({ method: "POST" }));
+  });
+});
+
+describe("Django route tracing", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    root = await mkdtemp(join(tmpdir(), "django-routes-"));
+  });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  async function fixture(files: Record<string, string>, symbols: CodeSymbol[]): Promise<void> {
+    for (const [file, source] of Object.entries(files)) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), source);
+    }
+    mockedGetCodeIndex.mockResolvedValue({
+      ...makeIndex(symbols, Object.keys(files).map((path) => ({
+        path, language: "python", symbol_count: 0, last_modified: Date.now(),
+      }))),
+      root,
+    });
+  }
+
+  async function handlers(path: string) {
+    const result = await traceRoute("test", path);
+    if ("mermaid" in result) throw new Error("Expected route trace");
+    return result.handlers;
+  }
+
+  it("retains nested include prefixes without exposing the child URLs at root (#94)", async () => {
+    await fixture({
+      "project/urls.py": "urlpatterns = [path('api/', include('api.urls'))]",
+      "api/urls.py": "from users import views\nurlpatterns = [path('users/', views.list_users), path('v1/', include(('users.urls', 'users')))]",
+      "users/urls.py": "from . import views\nurlpatterns = [path('users/', views.list_users)]",
+      "users/views.py": "def list_users(request): pass",
+    }, [makeSym({ name: "list_users", file: "users/views.py" })]);
+
+    expect(await handlers("/api/users/")).toMatchObject([{ file: "users/views.py" }]);
+    expect(await handlers("/api/v1/users/")).toMatchObject([{ file: "users/views.py" }]);
+    expect(await handlers("/users/")).toEqual([]);
+    expect(await handlers("/v1/users/")).toEqual([]);
+    expect(await handlers("/")).toEqual([]);
+    expect(await handlers("/api/other/")).toEqual([]);
+  });
+
+  it("resolves the imported view instead of a same-named unrelated symbol (#95)", async () => {
+    await fixture({
+      "project/urls.py": "from actual import (\n    views as chosen,\n)\nurlpatterns = [path('users/', chosen.detail), path('missing/', missing.detail)]",
+      "other/views.py": "def detail(request): pass",
+      "actual/views.py": "def detail(request): pass",
+    }, [
+      makeSym({ name: "detail", file: "other/views.py" }),
+      makeSym({ name: "detail", file: "actual/views.py" }),
+    ]);
+
+    expect(await handlers("/users/")).toMatchObject([{ file: "actual/views.py" }]);
+    expect(await handlers("/missing/")).not.toContainEqual(expect.objectContaining({ file: "other/views.py" }));
+    expect(await handlers("/missing/")).not.toContainEqual(expect.objectContaining({ file: "actual/views.py" }));
+  });
+
+  it("matches re_path regexes while treating path patterns literally (#99)", async () => {
+    await fixture({
+      "app/urls.py": "from . import views\nurlpatterns = [re_path(r'^items/(?P<pk>[0-9]+)/$', views.detail), path('literal.+/', views.detail), re_path(r'^first/|second/$', views.detail)]",
+      "app/views.py": "def detail(request): pass",
+    }, [makeSym({ name: "detail", file: "app/views.py" })]);
+
+    expect(await handlers("/items/42/")).toMatchObject([{ file: "app/views.py" }]);
+    expect(await handlers("/items/no/")).toEqual([]);
+    expect(await handlers("/other/items/42/")).toEqual([]);
+    expect(await handlers("/literal.+/")).toMatchObject([{ file: "app/views.py" }]);
+    expect(await handlers("/literalxx/")).toEqual([]);
+    expect(await handlers("/first/extra")).toEqual([]);
+    expect(await handlers("/second/")).toMatchObject([{ file: "app/views.py" }]);
   });
 });
