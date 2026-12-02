@@ -145,7 +145,7 @@ function unquoteGitPath(raw: string): string {
 }
 
 /** `a/src/x.ts` → `src/x.ts`; `/dev/null` → null. Git appends a TAB to names containing a space. */
-function diffHeaderPath(rest: string, prefix: "a/" | "b/"): string | null {
+export function diffHeaderPath(rest: string, prefix: "a/" | "b/"): string | null {
   const path = unquoteGitPath(rest.replace(/\t$/, ""));
   if (path === "/dev/null") return null;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;

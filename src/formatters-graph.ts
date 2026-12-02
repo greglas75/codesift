@@ -1,3 +1,5 @@
+import type { ChangedFileSymbols } from "./tools/diff-tools.js";
+import { summarizeDiffCoverage, type ChangedPath, type DiffCoverage } from "./tools/diff-coverage.js";
 /** Graph, route, diff, and dependency-map text formatters. */
 // ── Detect communities ────────────────────────────
 
@@ -81,10 +83,11 @@ interface DiffOutlineResult {
   added: Array<{ name: string; kind: string; file: string; start_line: number }>;
   modified: Array<{ name: string; kind: string; file: string; start_line: number }>;
   deleted: string[];
+  coverage?: DiffCoverage;
 }
 
 export function formatDiffOutline(data: DiffOutlineResult): string {
-  const parts: string[] = [];
+  const parts: string[] = data.coverage ? [formatDiffCoverage(data.coverage)] : [];
   if (data.added.length > 0) {
     parts.push(`added (${data.added.length}):`);
     for (const s of data.added.slice(0, 50)) parts.push(`  + ${s.file}:${s.start_line} ${s.kind} ${s.name}`);
@@ -105,15 +108,37 @@ export function formatDiffOutline(data: DiffOutlineResult): string {
 
 // ── Changed symbols ───────────────────────────────
 
-interface ChangedFileSymbols { file: string; symbols: string[]; diff?: string }
+function formatChangedPath(path: ChangedPath): string {
+  return `${path.change} ${path.previous_file ? `${JSON.stringify(path.previous_file)} -> ` : ""}${JSON.stringify(path.file)}`;
+}
 
-export function formatChangedSymbols(data: ChangedFileSymbols[]): string {
-  if (data.length === 0) return "(no changed symbols)";
-  return data.map((f) => {
-    if (f.symbols.length <= 5) return `${f.file}: ${f.symbols.join(", ")}`;
-    const shown = f.symbols.slice(0, 5).join(", ");
-    return `${f.file} (${f.symbols.length}): ${shown} +${f.symbols.length - 5}`;
-  }).join("\n");
+const COVERAGE_PREVIEW_LIMIT = 100;
+
+export function formatDiffCoverage(coverage: DiffCoverage): string {
+  const covered = coverage.covered.slice(0, COVERAGE_PREVIEW_LIMIT);
+  const uncovered = coverage.uncovered.slice(0, COVERAGE_PREVIEW_LIMIT);
+  const parts = [
+    `coverage: ${coverage.status} (${coverage.covered.length} covered, ${coverage.uncovered.length} uncovered)`,
+    ...covered.map((path) => `  covered: ${formatChangedPath(path)}`),
+    ...uncovered.map((path) => `  uncovered: ${formatChangedPath(path)} — ${path.uncovered_reason}`),
+  ];
+  if (covered.length < coverage.covered.length) parts.push(`  … +${coverage.covered.length - covered.length} covered paths`);
+  if (uncovered.length < coverage.uncovered.length) parts.push(`  … +${coverage.uncovered.length - uncovered.length} uncovered paths`);
+  return parts.join("\n");
+}
+
+export function formatChangedSymbols(data: ChangedFileSymbols[], maxFiles = data.length): string {
+  if (data.length === 0) return "coverage: empty (no changed files)";
+  const { status, covered, uncovered } = summarizeDiffCoverage(data);
+  return [
+    `coverage: ${status} (${covered.length} covered, ${uncovered.length} uncovered)`,
+    ...data.slice(0, maxFiles).map((f) => {
+      const path = formatChangedPath(f);
+      if (f.uncovered_reason) return `${path}: uncovered — ${f.uncovered_reason}`;
+      const shown = f.symbols.slice(0, 5).join(", ");
+      return `${path}: ${shown}${f.symbols.length > 5 ? ` +${f.symbols.length - 5}` : ""}`;
+    }),
+  ].join("\n");
 }
 
 // ── Impact analysis ───────────────────────────────
