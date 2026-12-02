@@ -30,6 +30,8 @@ export interface ReferenceScanCoverage {
   status: "complete" | "partial" | "unknown";
   files_indexed: number;
   files_scanned: number;
+  /** Indexed files matching the requested filter, before default noise exclusions. */
+  files_in_scope?: number;
   /** Generated/vendored paths skipped because no file_pattern was given. */
   files_skipped_noise?: number;
   files_unreadable?: number;
@@ -40,6 +42,7 @@ export interface ReferenceScanCoverage {
 
 export interface ReferenceScanSink {
   coverage?: ReferenceScanCoverage;
+  comments_hidden?: Record<string, number>;
 }
 
 /**
@@ -51,6 +54,8 @@ export async function findReferencesBatch(
   symbolNames: string[],
   filePattern?: string,
   sink?: ReferenceScanSink,
+  // Keep the raw scanner default for existing internal callers; the tool passes its false default.
+  includeComments = true,
 ): Promise<Record<string, Reference[]>> {
   const index = await requireIndexSummary(repo);
   const uniqueNames = [...new Set(symbolNames)];
@@ -59,9 +64,10 @@ export async function findReferencesBatch(
     regex: wordBoundaryPattern(name),
   }));
 
-  const result: Record<string, Reference[]> = {};
-  for (const name of uniqueNames) result[name] = [];
+  const result: Record<string, Reference[]> = Object.fromEntries(uniqueNames.map((name) => [name, []]));
 
+  const hiddenComments: Record<string, number> = Object.create(null);
+  let filesInScope = 0;
   let filesScanned = 0;
   let filesSkippedNoise = 0;
   let filesUnreadable = 0;
@@ -74,6 +80,7 @@ export async function findReferencesBatch(
       break;
     }
     if (filePattern && !matchFilePattern(fileEntry.path, filePattern)) continue;
+    filesInScope++;
     if (!filePattern && isNoisePath(fileEntry.path)) {
       // Sensible default — but it means "no references" really means "none outside generated
       // and vendored code", and the caller could not tell that scoping had happened.
@@ -97,11 +104,16 @@ export async function findReferencesBatch(
       const line = lines[i];
       if (line === undefined) continue;
 
+      const commentOnly = !includeComments && isCommentOnlyReference(line);
       for (const { name, regex } of patterns) {
         const refs = result[name]!;
-        if (refs.length >= MAX_REFERENCES) continue;
+        if (!commentOnly && refs.length >= MAX_REFERENCES) continue;
         const match = regex.exec(line);
         if (match) {
+          if (commentOnly) {
+            hiddenComments[name] = (hiddenComments[name] ?? 0) + 1;
+            continue;
+          }
           const rawContext = line.trimEnd();
           refs.push({
             file: fileEntry.path,
@@ -117,6 +129,7 @@ export async function findReferencesBatch(
   }
 
   if (sink) {
+    sink.comments_hidden = hiddenComments;
     const capped = uniqueNames.filter((n) => (result[n]?.length ?? 0) >= MAX_REFERENCES);
     const complete = !timedOut && filesSkippedNoise === 0 && filesUnreadable === 0 && capped.length === 0;
     const reasons: string[] = [];
@@ -125,11 +138,12 @@ export async function findReferencesBatch(
     }
     if (filesUnreadable > 0) reasons.push(`${filesUnreadable} files could not be read`);
     if (timedOut) reasons.push(`scan exceeded ${SEARCH_TIMEOUT_MS}ms`);
-    if (capped.length > 0) reasons.push(`${capped.length} symbol(s) hit the ${MAX_REFERENCES}-reference cap`);
+    if (capped.length > 0) reasons.push(`${capped.length} symbol(s) hit the ${MAX_REFERENCES}-reference collection cap; collected counts are lower bounds`);
     sink.coverage = {
       status: complete ? "complete" : "partial",
       files_indexed: index.files.length,
       files_scanned: filesScanned,
+      ...(!timedOut ? { files_in_scope: filesInScope } : {}),
       ...(filesSkippedNoise > 0 ? { files_skipped_noise: filesSkippedNoise } : {}),
       ...(filesUnreadable > 0 ? { files_unreadable: filesUnreadable } : {}),
       ...(capped.length > 0 ? { capped_symbols: capped } : {}),

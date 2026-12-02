@@ -1404,9 +1404,8 @@ Three rules the review of 29b8025 added, each from a way the first version lied:
   truncation dropped.
 - **SessionStart touches the marker too.** `/clear` keeps the stdio server — and its ledger — alive.
 - **The key is `file:name:line`, not the id.** get_symbol returns ids without the repo prefix,
-  search/explore with it. Note also that get_symbol/find_and_show render a declaration WITHOUT its
-  `export` keyword while get_symbols/explore include it, so those pairs hash differently and are
-  (correctly) resent — a pre-existing inconsistency, not a ledger bug.
+  search/explore with it. Single and bulk lookup use the same fresh declaration slice, including
+  the export modifier, so the ledger recognises a repeat across tools.
 
 **The hard response cap cuts at a record boundary and always saves the rest.** Before, a response
 between the cap (105K chars) and the 200K persist threshold was cut mid-line and the tail was gone.
