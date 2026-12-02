@@ -290,6 +290,34 @@ describe("search tools characterization", () => {
     }
   });
 
+  // Catches #91: a polynomial-backtracking pattern that the REDOS_PATTERNS filter lets through
+  // (no group, no alternation) used to block the event loop far past the search deadline.
+  it("times out a real catastrophic-backtracking regex that passes the ReDoS filter", async () => {
+    vi.stubEnv("CODESIFT_SEARCH_TEXT_CAP_MS", "1000");
+    const fixture = await loadNodeFallbackFixture({
+      additionalFiles: { "src/hostile.ts": "a".repeat(400) },
+    });
+    try {
+      const started = Date.now();
+      const result = await fixture.searchText(fixture.repo, "a*a*a*a*b", {
+        regex: true,
+        file_pattern: "src/*.ts",
+      });
+      expect(result[0]?.content).toContain("search exceeded 1000ms");
+      // Unbounded, this match runs for minutes on 400 characters.
+      expect(Date.now() - started).toBeLessThan(10_000);
+      const next = await fixture.searchText(fixture.repo, "targetValue", {
+        regex: false,
+        file_pattern: "src/*.ts",
+        ranked: false,
+      });
+      expect(next[0]?.content).toBe("const targetValue = 'needle';");
+    } finally {
+      await fixture.cleanup();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects unsafe regular expressions before the fallback scan", async () => {
     const fixture = await loadNodeFallbackFixture();
     try {
