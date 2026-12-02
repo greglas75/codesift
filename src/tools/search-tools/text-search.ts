@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { findRepoSymbolsInFiles, getBM25Index, getIndexSummary } from "../index-tools.js";
 import { walkDirectory } from "../../utils/walk.js";
 import { matchFilePattern } from "../../utils/glob.js";
@@ -55,7 +56,6 @@ interface FileSearchOptions {
   content: string;
   filePath: string;
   query: string;
-  regex: RegExp | null;
   contextLines: number;
   maxMatches: number;
   deadline: number;
@@ -70,8 +70,7 @@ function searchFileForMatches(options: FileSearchOptions): TextMatch[] {
     if (options.signal.aborted || Date.now() >= options.deadline) break;
     const line = lines[index];
     if (line === undefined) continue;
-    const isMatch = options.regex ? options.regex.test(line) : line.includes(options.query);
-    if (!isMatch) continue;
+    if (!line.includes(options.query)) continue;
     const contextBefore = lines.slice(Math.max(0, index - options.contextLines), index);
     const contextAfter = lines.slice(index + 1, index + options.contextLines + 1);
     const content = line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}...` : line;
@@ -127,9 +126,85 @@ interface MatchCollectionOptions {
   signal: AbortSignal;
 }
 
+// Keep the script independent of the TS loader so isolation also works in source/dev
+// runs and on Node 20. Only fixed code is evaluated; search inputs are worker data.
+const REGEX_SCAN_SCRIPT = `
+  const { parentPort, workerData } = require("node:worker_threads");
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { root, files, query, contextLines, maxResults, maxLineChars, deadline } = workerData;
+  const regex = new RegExp(query);
+  const matches = [];
+  for (const file of files) {
+    if (matches.length >= maxResults || Date.now() >= deadline) break;
+    let content;
+    try { content = readFileSync(join(root, file), "utf8"); } catch { continue; }
+    const lines = content.split("\\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (matches.length >= maxResults || Date.now() >= deadline) break;
+      const line = lines[i];
+      if (!regex.test(line)) continue;
+      const match = {
+        file, line: i + 1,
+        content: line.length > maxLineChars ? line.slice(0, maxLineChars) + "..." : line,
+      };
+      const before = lines.slice(Math.max(0, i - contextLines), i);
+      const after = lines.slice(i + 1, i + contextLines + 1);
+      if (before.length) match.context_before = before;
+      if (after.length) match.context_after = after;
+      matches.push(match);
+    }
+  }
+  parentPort.postMessage(matches);
+`;
+
+async function searchRegexInWorker(
+  options: MatchCollectionOptions,
+  files: string[],
+): Promise<TextMatch[]> {
+  if (options.signal.aborted || Date.now() >= options.deadline || options.maxResults === 0) return [];
+  const worker = new Worker(REGEX_SCAN_SCRIPT, {
+    eval: true,
+    workerData: {
+      root: options.index.root,
+      files,
+      query: options.query,
+      contextLines: options.contextLines,
+      maxResults: options.maxResults,
+      maxLineChars: MAX_LINE_CHARS,
+      deadline: options.deadline,
+    },
+  });
+  // A timer in the worker cannot interrupt synchronous regex evaluation.
+  // Abort/terminate from the parent even when the worker never replies.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    return await new Promise<TextMatch[]>((resolve, reject) => {
+      abort = () => resolve([]);
+      worker.once("message", (matches: TextMatch[]) => resolve(matches));
+      worker.once("error", reject);
+      worker.once("exit", (code) => reject(new Error(`Regex search worker exited before replying (${code})`)));
+      options.signal.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(abort, Math.max(0, options.deadline - Date.now()));
+      if (options.signal.aborted) abort();
+    });
+  } finally {
+    clearTimeout(timer);
+    if (abort) options.signal.removeEventListener("abort", abort);
+    await worker.terminate();
+  }
+}
+
 async function searchWithNodeFallback(options: MatchCollectionOptions): Promise<TextMatch[]> {
-  const regex = options.useRegex ? compileSearchRegex(options.query) : null;
   const files = await resolveFallbackFiles(options.index, options.filePattern);
+  if (options.useRegex) {
+    const pattern = options.filePattern;
+    const scopedFiles = pattern
+      ? files.filter((file) => matchFilePattern(file, pattern))
+      : files;
+    return searchRegexInWorker(options, scopedFiles);
+  }
   const matches: TextMatch[] = [];
   for (const filePath of files) {
     if (matches.length >= options.maxResults) break;
@@ -148,7 +223,6 @@ async function searchWithNodeFallback(options: MatchCollectionOptions): Promise<
       content,
       filePath,
       query: options.query,
-      regex,
       contextLines: options.contextLines,
       maxMatches: options.maxResults - matches.length,
       deadline: options.deadline,
