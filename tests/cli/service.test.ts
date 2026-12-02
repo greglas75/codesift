@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, readFile, mkdir, writeFile, open, stat } from "node:fs/promises";
+import { mkdtemp, rm, readFile, mkdir, writeFile, open, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -377,12 +377,22 @@ it("rotates a live daemon error log without detaching the supervisor's append de
       expect(await readFile(`${stderrLog}.1`, "utf8")).toMatch(/recent diagnostic\n$/);
       await output.write("still running\n");
       expect(await readFile(stderrLog, "utf8")).toContain("still running");
+
+      // An inaccessible archive must not leave an unbounded active log as the disk fills.
+      await rm(`${stderrLog}.1`);
+      await mkdir(`${stderrLog}.1`);
+      await output.write("z".repeat(11 * mib) + "archive unavailable\n");
+      await vi.waitFor(async () => expect((await stat(stderrLog)).size).toBeLessThanOrEqual(10 * mib), { timeout: 5000 });
+      expect(await readFile(stderrLog, "utf8")).toMatch(/archive unavailable\n$/);
+      await rm(`${stderrLog}.1`, { recursive: true });
     } finally {
       await daemon.close();
     }
   } finally {
     await output.close();
   }
+  // Simulate a daemon crash leaving an oversized active log before the supervisor restarts it.
+  await writeFile(stderrLog, "y".repeat(11 * mib) + "before restart\n");
   const restarted = await startDaemon({ dataDir, port: 0 });
   try {
     const reopened = await open(stderrLog, "a");
@@ -392,7 +402,9 @@ it("rotates a live daemon error log without detaching the supervisor's append de
       await reopened.close();
     }
     expect(await readFile(stderrLog, "utf8")).toContain("after restart");
-    expect(await readFile(`${stderrLog}.1`, "utf8")).toMatch(/recent diagnostic\n$/);
+    expect(await readFile(`${stderrLog}.1`, "utf8")).toMatch(/before restart\n$/);
+    expect((await stat(`${stderrLog}.1`)).size).toBe(10 * mib);
+    expect((await readdir(join(dataDir, "logs"))).filter((name) => name.startsWith("daemon.err.log")).sort()).toEqual(["daemon.err.log", "daemon.err.log.1"]);
   } finally {
     await restarted.close();
   }

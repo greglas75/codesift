@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, existsSync, unlinkSync, statSync, openSync, closeSync, fstatSync, ftruncateSync, readSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, existsSync, unlinkSync, statSync, openSync, closeSync, fstatSync, ftruncateSync, readSync, writeFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir, platform, totalmem } from "node:os";
 import { join, dirname } from "node:path";
 import { isLoopbackHost } from "../utils/loopback.js";
@@ -100,6 +100,14 @@ const DAEMON_ERROR_LOG_CHECK_MS = 1000;
  */
 export function startDaemonErrorLogRotation(dataDir: string): () => void {
   const path = join(dataDir, "logs", "daemon.err.log");
+  const archive = `${path}.1`;
+  const pending = `${archive}.tmp`;
+  let warned = false;
+  let deferred = false;
+  const warn = (err: unknown): void => {
+    if (!warned) console.error(`[codesift] daemon error log rotation failed (${(err as NodeJS.ErrnoException).code ?? "unknown"}); will retry`);
+    warned = true;
+  };
   const rotate = (): void => {
     try {
       const info = statSync(path, { throwIfNoEntry: false });
@@ -115,14 +123,45 @@ export function startDaemonErrorLogRotation(dataDir: string): () => void {
           if (n === 0) return;
           offset += n;
         }
-        writeFileSync(`${path}.1`, tail, { mode: 0o600 });
-        // A child may also write to stderr. Retry on the next tick if the file grew during copying.
-        if (fstatSync(fd).size === size) ftruncateSync(fd, 0);
+        // Publish a complete archive before reclaiming space, or retain a smaller active tail.
+        try {
+          rmSync(pending, { force: true });
+          try {
+            writeFileSync(pending, tail, { mode: 0o600, flag: "wx" });
+            renameSync(pending, archive);
+          } finally {
+            rmSync(pending, { force: true });
+          }
+        } catch (err) {
+          // If the disk is full or the archive cannot be published, keep a recent tail in the
+          // active file itself rather than allowing the very log filling the disk to keep growing.
+          const recent = tail.subarray(DAEMON_ERROR_LOG_BYTES / 2);
+          // Free blocks before rewriting: even overwrites allocate on copy-on-write filesystems.
+          ftruncateSync(fd, 0);
+          let written = 0;
+          while (written < recent.length) {
+            const n = writeSync(fd, recent, written, recent.length - written, written);
+            if (n === 0) throw new Error("short write retaining daemon diagnostics");
+            written += n;
+          }
+          deferred = false;
+          warn(err);
+          return;
+        }
+        // JS and relayed child writes are serialized on the daemon thread. Give unexpected native
+        // or external appends one extra tick to be archived, but never let them starve rotation.
+        if (!deferred && fstatSync(fd).size !== size) {
+          deferred = true;
+          return;
+        }
+        ftruncateSync(fd, 0);
+        deferred = false;
+        warned = false;
       } finally {
         closeSync(fd);
       }
-    } catch {
-      // Rotation is maintenance, not a reason to stop serving requests; retry on the next tick.
+    } catch (err) {
+      warn(err);
     }
   };
   rotate();

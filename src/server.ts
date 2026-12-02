@@ -701,6 +701,8 @@ async function main(): Promise<void> {
     return;
   }
 
+  installStdioDiagnostics(loadConfig().dataDir);
+
   // stdio only: stdin EOF/close is the canonical "parent died" signal. Attached
   // here (not globally) so the HTTP daemon path is unaffected.
   process.stdin.on("end", () => shutdownOnParentGone("stdin end"));
@@ -752,7 +754,6 @@ const isEntrypoint = (() => {
 })();
 
 if (isEntrypoint) {
-  if (process.env["CODESIFT_TRANSPORT"] !== "http") installStdioDiagnostics(loadConfig().dataDir);
   main().catch((err: unknown) => {
     console.error("Fatal error starting CodeSift MCP server:", err);
     process.exit(1);

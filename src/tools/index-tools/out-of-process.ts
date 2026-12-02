@@ -312,7 +312,7 @@ export function runEmbeddingChildProcess(
         process.execPath,
         [...heapFlags(), ...childEntryArgs("embed-child"), indexPath, repoName, rootPath],
         {
-          stdio: ["ignore", "pipe", "inherit"],
+          stdio: ["ignore", "pipe", "pipe"],
           env: childEnv({ CODESIFT_EMBED_OUT_OF_PROCESS: "0", CODESIFT_INDEX_OUT_OF_PROCESS: "0" }),
         },
       );
@@ -327,6 +327,8 @@ export function runEmbeddingChildProcess(
       childTimeoutMs("CODESIFT_EMBED_CHILD_TIMEOUT_MS", DEFAULT_EMBED_CHILD_TIMEOUT_MS),
       () => process.stderr.write(`[codesift] embedding child for ${repoName} timed out — killing it.\n`),
     );
+    // Serialize child stderr with daemon log rotation, just as the index child does.
+    child.stderr.pipe(process.stderr, { end: false });
     let sawMarker = false;
     let markerTail = "";
     child.stdout.on("data", (buf: Buffer) => {
