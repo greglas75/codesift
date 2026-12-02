@@ -19,7 +19,13 @@ function skipInterpolation(source: string, start: number): number {
 function skipQuoted(source: string, start: number, delimiter: string): number {
   let cursor = start + delimiter.length;
   while (cursor < source.length) {
-    if (source.startsWith(delimiter, cursor)) return cursor + delimiter.length;
+    if (source.startsWith(delimiter, cursor)) {
+      // Extra trailing quotes are part of Kotlin's raw string content.
+      if (delimiter === '"""') {
+        while (source[cursor + delimiter.length] === '"') cursor++;
+      }
+      return cursor + delimiter.length;
+    }
     if (delimiter !== '"""' && source[cursor] === "\\" && delimiter !== "`") cursor += 2;
     else if (delimiter.startsWith('"') && source.startsWith("${", cursor)) {
       cursor = skipInterpolation(source, cursor + 2);

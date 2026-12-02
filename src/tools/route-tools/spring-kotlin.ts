@@ -22,6 +22,16 @@ interface SpringScanContext {
   searchPath: string;
 }
 
+function afterAnnotationArguments(code: string, start: number): number {
+  let depth = 1;
+  let cursor = start + 1;
+  for (; cursor < code.length && depth > 0; cursor++) {
+    if (code[cursor] === "(") depth++;
+    else if (code[cursor] === ")") depth--;
+  }
+  return cursor;
+}
+
 function functionAfterMapping(code: string, start: number): string | undefined {
   const annotation = /^\s*@[\w.]+\s*/;
   const modifier = /^\s*(?:public|private|protected|internal|open|final|abstract|override|suspend|inline|tailrec|operator|infix|external)\b/;
@@ -31,13 +41,7 @@ function functionAfterMapping(code: string, start: number): string | undefined {
     const match = annotation.exec(rest);
     if (match) {
       cursor += match[0].length;
-      if (code[cursor] === "(") {
-        let depth = 1;
-        for (cursor++; cursor < code.length && depth > 0; cursor++) {
-          if (code[cursor] === "(") depth++;
-          else if (code[cursor] === ")") depth--;
-        }
-      }
+      if (code[cursor] === "(") cursor = afterAnnotationArguments(code, cursor);
       continue;
     }
     const mod = modifier.exec(rest);
@@ -53,7 +57,7 @@ async function scanMapping(
 ): Promise<RouteHandler[]> {
   const { index, file, source, code, classPrefix, searchPath } = context;
   const pattern = new RegExp(
-    `@${mapping.annotation}\\s*\\(\\s*(?:value\\s*=\\s*)?["']([^"']*)["'](?:[^)]*)?\\)`,
+    `@${mapping.annotation}\\s*\\(\\s*(?:value\\s*=\\s*)?["']([^"']*)["']`,
     "g",
   );
   const handlers: RouteHandler[] = [];
@@ -62,7 +66,8 @@ async function scanMapping(
     if (!matchPath(fullPath, searchPath)) continue;
 
     if (code[match.index] !== "@") continue;
-    const functionName = functionAfterMapping(code, match.index + match[0].length);
+    const argsStart = code.indexOf("(", match.index);
+    const functionName = functionAfterMapping(code, afterAnnotationArguments(code, argsStart));
     if (!functionName) continue;
     const [symbol] = await index.find({ file, name: functionName, withSource: false, limit: 1 });
     handlers.push({

@@ -88,16 +88,15 @@ export async function findPagesRouterHandlers(input: RouteIndexInput, searchPath
   if (!hasNextProjectSignal(index)) return [];
 
   const normalizedSearch = searchPath.replace(/^\/|\/$/g, "");
-  const handlers: RouteHandler[] = [];
-  const exact: RouteHandler[] = [];
+  const matches: string[] = [];
+  const exact: string[] = [];
   for (const file of index.files) {
     if (!/^(\.\/)?pages\/api\//.test(file.path)) continue;
     const normalizedRoute = deriveUrlPath(file.path, "pages").replace(/^\/|\/$/g, "");
     if (matchPath(normalizedRoute, normalizedSearch)) {
-      const handler = await pagesHandlerForFile(index, file.path);
-      if (normalizedRoute === normalizedSearch) exact.push(handler);
-      else handlers.push(handler);
+      if (normalizedRoute === normalizedSearch) exact.push(file.path);
+      else matches.push(file.path);
     }
   }
-  return exact.length > 0 ? exact : handlers;
+  return Promise.all((exact.length > 0 ? exact : matches).map((file) => pagesHandlerForFile(index, file)));
 }

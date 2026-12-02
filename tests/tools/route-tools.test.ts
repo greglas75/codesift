@@ -506,7 +506,7 @@ export class UsersController {
 export class AdminsController {
   @Get('list')
   @Post('list')
-  list<T>() { return 'admins'; }
+  list<T extends { id: string }>() { return 'admins'; }
 }`,
     });
     const users = await traceRoute(repo, "/api/users/list");
@@ -526,7 +526,7 @@ export class AdminsController {
     const repo = await createIndexedFixture({
       "Users.kt": `@RestController
 class Users {
-  @GetMapping("/annotated")
+  @GetMapping("/annotated", produces = arrayOf("application/json"))
   @ResponseStatus(HttpStatus.OK)
   @Operation(summary = "status :)")
   fun annotated() = "ok"
@@ -560,7 +560,7 @@ class Users {
          } */
       val raw = """{
         {
-      """
+      quote""""
       /* get("/wrong") { */ get("/users") { call.respondText("ok") } }
     get("/health") { call.respondText("ok") }
   }
