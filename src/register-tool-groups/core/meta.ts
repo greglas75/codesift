@@ -1,5 +1,5 @@
 import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry } from "../shared.js";
-import { detectCommunities, assembleContext, getKnowledgeMap, diffOutline, changedSymbols, generateClaudeMd, dispatchFormatter } from "../deps.js";
+import { detectCommunities, assembleContext, getKnowledgeMap, diffOutline, changedSymbols, generateClaudeMd, dispatchFormatter, formatChangedSymbols } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 
 /**
@@ -195,8 +195,7 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         ? Math.floor(rawMax)
         : DEFAULT_CHANGED_FILES_LIMIT;
       const overflow = result.length - maxFiles;
-      const shown = overflow > 0 ? result.slice(0, maxFiles) : result;
-      const output = dispatchFormatter("changed_symbols", shown);
+      const output = formatChangedSymbols(result, maxFiles);
       return overflow > 0
         ? `${output}\n… +${overflow} more changed file(s) (pass max_files to see more, or narrow the range)`
         : output;
