@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { EmbeddingCheckpoint } from "../../storage/embedding-checkpoint.js";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
@@ -31,12 +32,15 @@ import {
 } from "../../storage/embedding-store.js";
 import {
   saveChunkIndex,
+  chunkDigest,
+  loadReusableChunks,
+  type ChunkFileInput,
   loadChunkVectorsForReuse,
   getChunkPath,
   getChunkEmbeddingPath,
   getPartialChunkEmbeddingPath,
 } from "../../storage/chunk-store.js";
-import { chunkFile, chunkBySymbols } from "../../search/chunker.js";
+import { chunkBySymbols } from "../../search/chunker.js";
 import { loadConfig } from "../../config.js";
 import type { CodeSymbol, FileEntry, CodeChunk } from "../../types.js";
 import { embeddingCaches, invalidateEmbeddingCache } from "./state.js";
@@ -370,40 +374,80 @@ export async function embedSymbols(
   }
 }
 
-/**
- * Read files in parallel batches and split each into chunks.
- */
+type ChunkSymbol = Pick<CodeSymbol, "name" | "start_line" | "end_line">;
+
+function chunkInputKey(entry: FileEntry, fileStat: Stats, repoName: string, symbols: ChunkSymbol[]): string | undefined {
+  // Match the indexed mtime, and include ctime/inode/size to reject replacements or edits
+  // that preserved mtime. Symbol ranges are separate inputs even when file text is unchanged.
+  if (entry.mtime_ms !== Math.round(fileStat.mtimeMs)) return undefined;
+  return createHash("sha256").update(JSON.stringify([
+    repoName, fileStat.dev, fileStat.ino, fileStat.size, fileStat.mtimeMs, fileStat.ctimeMs,
+    symbols.map((s) => [s.start_line, s.end_line]),
+  ])).digest("hex");
+}
+
+/** Read files in parallel batches, reusing complete chunks for unchanged inputs. */
 export async function readAndChunkFiles(
   fileEntries: FileEntry[],
   rootPath: string,
   repoName: string,
   symbols?: CodeSymbol[],
+  cache?: { path: string; inputs: Map<string, ChunkFileInput> },
 ): Promise<CodeChunk[]> {
+  // A missing checkout is not an empty checkout: never publish a replacement for it.
+  if (cache && !(await stat(rootPath)).isDirectory()) {
+    throw new Error(`Chunk repository root is not a directory: ${rootPath}`);
+  }
+  const reusable = cache ? await loadReusableChunks(cache.path) : undefined;
+  const symbolsByFile = new Map<string, ChunkSymbol[]>();
+  for (const symbol of symbols ?? []) {
+    const group = symbolsByFile.get(symbol.file);
+    if (group) group.push(symbol);
+    else symbolsByFile.set(symbol.file, [symbol]);
+  }
   const allChunks: CodeChunk[] = [];
+  let missingFiles = 0;
   for (let i = 0; i < fileEntries.length; i += PARSE_CONCURRENCY) {
     const batch = fileEntries.slice(i, i + PARSE_CONCURRENCY);
     const batchResults = await Promise.all(
       batch.map(async (entry) => {
         const fullPath = join(rootPath, entry.path);
+        const fileSymbols = symbolsByFile.get(entry.path) ?? [];
         try {
-          const content = await readFile(fullPath, "utf-8");
-          if (symbols) {
-            const fileSymbols = symbols
-              .filter((s) => s.file === entry.path)
-              .map((s) => ({ name: s.name, start_line: s.start_line, end_line: s.end_line }));
-            return chunkBySymbols(entry.path, content, repoName, fileSymbols);
+          const key = cache ? chunkInputKey(entry, await stat(fullPath), repoName, fileSymbols) : undefined;
+          const hit = reusable?.get(entry.path);
+          if (cache && key !== undefined && hit?.input.key === key) {
+            cache.inputs.set(entry.path, hit.input);
+            return hit.chunks;
           }
-          return chunkFile(entry.path, content, repoName);
+          const content = await readFile(fullPath, "utf-8");
+          const chunks = chunkBySymbols(entry.path, content, repoName, fileSymbols);
+          // Never label chunks with a file identity that changed during the read.
+          if (cache && key !== undefined && key === chunkInputKey(entry, await stat(fullPath), repoName, fileSymbols)) {
+            cache.inputs.set(entry.path, { key, digest: chunkDigest(chunks) });
+          }
+          return chunks;
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           console.warn(`[codesift] Failed to read ${entry.path} for chunking: ${message}`);
+          // A cache-backed embedding run publishes one complete generation. Do not replace
+          // the previous one with a partial (possibly empty) result after an I/O failure.
+          if (cache) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+            // An indexed file may have been deleted since the walk. Dropping just its chunks
+            // is correct, provided the checkout itself is still available.
+            if (!(await stat(rootPath)).isDirectory()) throw err;
+            missingFiles++;
+          }
           return [];
         }
       }),
     );
-    for (const chunks of batchResults) {
-      allChunks.push(...chunks);
-    }
+    for (const chunks of batchResults) allChunks.push(...chunks);
+  }
+  if (cache && missingFiles > 0 && missingFiles === fileEntries.length) {
+    throw new Error("All indexed chunk source files vanished; re-index before publishing chunks");
   }
   return allChunks;
 }
@@ -483,9 +527,11 @@ export async function embedChunks(
     }
     primeContentHashes(cacheKey, main.hashes);
 
-    const allChunks = await readAndChunkFiles(fileEntries, rootPath, repoName, symbols);
+    const inputs = new Map<string, ChunkFileInput>();
+    const allChunks = await readAndChunkFiles(fileEntries, rootPath, repoName, symbols, { path: chunkPath, inputs });
 
-    if (allChunks.length > 0) {
+    // Publish even an empty generation: deleting the last chunkable file must remove its vectors.
+    {
       const chunkTexts = new Map(allChunks.map((c) => [c.id, c.text]));
       const chunkEmbeddings = await batchEmbed(
         chunkTexts,
@@ -509,7 +555,7 @@ export async function embedChunks(
       await saveChunkIndex(chunkPath, allChunks, chunkEmbeddingPath, chunkEmbeddings, {
         hashes: contentHashesFor(cacheKey),
         model: provider.model,
-      });
+      }, inputs);
       // Close the publication window: a query may have loaded the old manifest
       // after the first bump but before the atomic manifest swap.
       invalidateEmbeddingCache(cacheKey);
