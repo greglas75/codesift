@@ -19,7 +19,13 @@ export interface CheckBoundariesResult {
   edges_checked: number;
   rules_applied: number;
   passed: boolean;
+  incomplete: boolean;
+  files_checked: number;
+  total_files: number;
 }
+
+// A hard ceiling keeps a cold parse bounded even when the repo spans many applications.
+const MAX_BOUNDARY_FILES = 512;
 
 /**
  * Check architecture boundary rules against the import graph.
@@ -34,22 +40,30 @@ export interface CheckBoundariesResult {
 export async function checkBoundaries(
   repo: string,
   rules: BoundaryRule[],
-  options?: { file_pattern?: string | undefined },
+  options?: { file_pattern?: string | undefined; max_files?: number | undefined },
 ): Promise<CheckBoundariesResult> {
   if (!rules.length) {
-    return { violations: [], edges_checked: 0, rules_applied: 0, passed: true };
+    return { violations: [], edges_checked: 0, rules_applied: 0, passed: true, incomplete: false, files_checked: 0, total_files: 0 };
   }
 
   const index = await getIndexSummary(repo);
   if (!index) throw new Error(`Repository not found: ${repo}`);
 
-  const edges = await collectImportEdges(index);
+  const limit = options?.max_files ?? MAX_BOUNDARY_FILES;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_BOUNDARY_FILES) {
+    throw new Error(`max_files must be an integer from 1 to ${MAX_BOUNDARY_FILES}`);
+  }
+  const matching = index.files.filter((file) => !options?.file_pattern || file.path.includes(options.file_pattern));
+  const incomplete = matching.length > limit;
+  const selected = incomplete ? matching.slice(0, limit) : matching;
+  // Limit sources, not the resolution context: imports can point outside the scope.
+  const filter = selected.length === index.files.length ? undefined : new Set(selected.map((file) => file.path));
+  const edges = await collectImportEdges(index, filter);
 
   const violations: BoundaryViolation[] = [];
   let edgesChecked = 0;
 
   for (const edge of edges) {
-    if (options?.file_pattern && !edge.from.includes(options.file_pattern)) continue;
     edgesChecked++;
 
     for (const rule of rules) {
@@ -86,6 +100,9 @@ export async function checkBoundaries(
     violations,
     edges_checked: edgesChecked,
     rules_applied: rules.length,
-    passed: violations.length === 0,
+    passed: !incomplete && violations.length === 0,
+    incomplete,
+    files_checked: selected.length,
+    total_files: matching.length,
   };
 }

@@ -1,9 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 import { checkBoundaries } from "../../src/tools/boundary-tools.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
 import { resetConfigCache } from "../../src/config.js";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -113,6 +119,26 @@ describe("checkBoundaries", () => {
 
     expect(result.edges_checked).toBeGreaterThan(0);
     expect(result.rules_applied).toBe(2);
+  });
+
+  it("bounds source reads without hiding cross-scope violations or declaring a partial pass", async () => {
+    const reads = vi.mocked(fs.readFile);
+    reads.mockClear();
+    try {
+      const rules = [{ from: "src/", cannot_import: ["src/infrastructure"] }];
+      const started = performance.now();
+      const result = await checkBoundaries(repo, rules, { file_pattern: "src/domain", max_files: 1 });
+      const sourceReads = reads.mock.calls.filter(([file]) => String(file).startsWith(testDir + "/src/"));
+      console.info(`boundary scan: ${sourceReads.length} source reads, ${(performance.now() - started).toFixed(1)} ms`);
+      expect(sourceReads.map(([file]) => String(file))).toEqual([path.join(testDir, "src/domain/bad-dependency.ts")]);
+      expect(result.violations).toEqual([expect.objectContaining({ imports: "src/infrastructure/db.ts" })]);
+      expect(result).toMatchObject({ incomplete: true, passed: false, files_checked: 1, total_files: 3 });
+      const noViolation = await checkBoundaries(repo, [{ from: "src/domain", cannot_import: ["missing"] }], { file_pattern: "src/domain", max_files: 1 });
+      expect(noViolation).toMatchObject({ incomplete: true, passed: false, violations: [] });
+      expect(await checkBoundaries(repo, rules, { file_pattern: "src/domain" })).toMatchObject({ incomplete: false, passed: false, files_checked: 3 });
+    } finally {
+      reads.mockClear();
+    }
   });
 
   it("throws on missing repo", async () => {
