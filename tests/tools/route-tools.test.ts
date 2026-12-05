@@ -469,6 +469,90 @@ urlpatterns = [path('users/', views.UserList.as_view())]`,
 });
 
 describe("traceRoute — route framework regressions", () => {
+  it("traces grouped Laravel routes and resource actions to their indexed controller (#143)", async () => {
+    const controller = "app/Http/Controllers/OrderController.php";
+    const repo = await createIndexedFixture({
+      "bootstrap/app.php": `<?php
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(api: [__DIR__ . '/../routes/api.php', base_path('routes/metrics.php')], apiPrefix: 'public-api')
+    ->create();`,
+      "routes/api.php": `<?php
+use App\\Http\\Controllers\\OrderController;
+Route::get('status', [OrderController::class, 'summary']);`,
+      "routes/metrics.php": `<?php
+use App\\Http\\Controllers\\OrderController;
+Route::middleware('throttle:api')->get('metrics', [OrderController::class, 'summary']);`,
+      "routes/orders.php": `<?php
+use App\\Http\\Controllers\\OrderController as Orders;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::prefix('v1')->middleware(['auth', 'throttle:api'])->group(function () {
+    Route::group(['prefix' => 'staff', 'middleware' => 'verified'], function () {
+        Route::get('summary/{year?}', [ Orders::class, 'summary' ])->withoutMiddleware('verified');
+        Route::match(['get', 'post'], 'sync', 'App\\Http\\Controllers\\OrderController@sync');
+        Route::apiResource('orders', Orders::class)->except(['destroy']);
+    });
+    Route::resource('drafts', Orders::class, ['only' => ['create', 'edit', 'show']]);
+});
+Route::any('callback', [Orders::class, 'sync']);
+Route::post('publish', 'OrderController@store');
+Route::put('replace', [Orders::class, 'update']);
+Route::patch('retag', [Orders::class, 'update']);
+Route::delete('discard', [Orders::class, 'destroy']);
+// Route::get('phantom', [Orders::class, 'show']);
+`,
+      [controller]: `<?php
+namespace App\\Http\\Controllers;
+class OrderController {
+    public function summary() {}
+    public function sync() {}
+    public function index() {}
+    public function store() {}
+    public function show() {}
+    public function update() {}
+    public function destroy() {}
+    public function create() {}
+    public function edit() {}
+}`,
+      "app/Admin/OrderController.php": `<?php
+namespace App\\Admin;
+class OrderController { public function sync() {} }`,
+    });
+
+    const routes = [
+      ["/v1/staff/summary", [["GET", "summary"]], ["auth", "throttle:api"]],
+      ["/v1/staff/summary/2026", [["GET", "summary"]], ["auth", "throttle:api"]],
+      ["/v1/staff/sync", [["GET", "sync"], ["POST", "sync"]], ["auth", "throttle:api", "verified"]],
+      ["/v1/staff/orders", [["GET", "index"], ["POST", "store"]], ["auth", "throttle:api", "verified"]],
+      ["/v1/staff/orders/42", [["GET", "show"], ["PUT", "update"], ["PATCH", "update"]], ["auth", "throttle:api", "verified"]],
+      ["/v1/drafts/create", [["GET", "create"]], ["auth", "throttle:api"]],
+      ["/v1/drafts/42", [["GET", "show"]], ["auth", "throttle:api"]],
+      ["/v1/drafts/42/edit", [["GET", "edit"]], ["auth", "throttle:api"]],
+      ["/v1/drafts", [], undefined],
+      ["/callback", [["GET", "sync"], ["HEAD", "sync"], ["POST", "sync"], ["PUT", "sync"], ["PATCH", "sync"], ["DELETE", "sync"], ["OPTIONS", "sync"]], undefined],
+      ["/publish", [["POST", "store"]], undefined],
+      ["/replace", [["PUT", "update"]], undefined],
+      ["/retag", [["PATCH", "update"]], undefined],
+      ["/discard", [["DELETE", "destroy"]], undefined],
+      ["/public-api/status", [["GET", "summary"]], ["api"]],
+      ["/public-api/metrics", [["GET", "summary"]], ["api", "throttle:api"]],
+      ["/status", [], undefined],
+      ["/v1/staff/orders/42/edit", [], undefined],
+      ["/staff/sync", [], undefined],
+      ["/phantom", [], undefined],
+    ] as const;
+    const traces = await Promise.all(routes.map(async ([path]) => traceRoute(repo, path)));
+    const expected = routes.map(([path, actions, middleware]) => ({
+      path,
+      handlers: actions.map(([method, name]) => ({
+        framework: "laravel", method, file: controller, symbol: { name, kind: "method" },
+        ...(middleware ? { middleware } : {}),
+      })),
+      call_chain: expect.arrayContaining(actions.map(([, name]) => ({ name, file: controller, kind: "method", depth: 0 }))),
+    }));
+    expect(traces).toMatchObject(expected);
+  });
+
   it("matches a concrete Pages API parameter but not an unrelated URL (#93)", async () => {
     const repo = await createIndexedFixture({
       "next.config.js": "module.exports = {};",
