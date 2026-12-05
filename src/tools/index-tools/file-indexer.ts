@@ -237,6 +237,15 @@ export async function indexFile(filePath: string): Promise<{
       removed: true,
     };
   }
+  if (!st.isFile()) {
+    return {
+      repo: matchingRepo.name,
+      file: relPath,
+      symbol_count: 0,
+      duration_ms: Date.now() - startTime,
+      skipped: true,
+    };
+  }
   const mem = lastIndexedState.get(absPath);
   if (mem && Math.round(st.mtimeMs) === mem.mtimeMs) {
     return {

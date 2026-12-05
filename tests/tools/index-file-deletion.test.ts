@@ -6,13 +6,14 @@
 // The deeper half: the index KEPT the deleted file's symbols. `handleFileDelete` lives in the
 // watcher only, and the CLI hook (`codesift postindex-file`) is a fresh process with no watcher —
 // so the path agents are told to use had no deletion branch at all.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { indexFolder } from "../../src/tools/index-tools/folder-indexer.js";
 import { indexFile } from "../../src/tools/index-tools/file-indexer.js";
+import { parseOneFile } from "../../src/tools/index-tools/parse.js";
 import { resetConfigCache } from "../../src/config.js";
 
 let dataDir: string;
@@ -79,3 +80,17 @@ describe("index_file on a deleted file", () => {
     expect(result.removed).toBeUndefined();
   }, 60_000);
 });
+
+it("skips a directory named memory without a parse warning", async () => {
+  const { repo: repoName } = await indexFolder(repo, { watch: false });
+  const directory = join(repo, "memory");
+  mkdirSync(directory);
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(await parseOneFile(directory, repo, repoName)).toBeNull();
+    expect(await indexFile(directory)).toMatchObject({ file: "memory", skipped: true, symbol_count: 0 });
+    expect(warnSpy).not.toHaveBeenCalled();
+  } finally {
+    warnSpy.mockRestore();
+  }
+}, 60_000);

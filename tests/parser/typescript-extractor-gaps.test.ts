@@ -395,13 +395,27 @@ describe("L2 namespace + L12 ambient declaration", () => {
 });
 
 describe("Edge cases — RangeError + grammar errors", () => {
-  it("logs a warning when source contains grammar errors but does not throw", () => {
+  it("summarizes repeated grammar errors without repeating the same file warning", async () => {
+    vi.resetModules();
+    const { extractTypeScriptSymbols: extract } = await import("../../src/parser/extractors/typescript.js");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    // Source with a deliberate parse error — unmatched braces.
-    const broken = `class Foo { method() { @@@ broken `;
-    expect(() => ext(broken)).not.toThrow();
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/grammar errors detected/));
-    warnSpy.mockRestore();
+    try {
+      const source = "export const recovered = 1;\nconst broken = ;";
+      const tree = tsParser.parse(source);
+      const file = "src/grammar-warning.ts";
+
+      extract(tree, file, source, "first-repo");
+      extract(tree, file, source, "first-repo");
+      const symbols = extract(tree, file, source, "first-repo");
+      extract(tree, file, source, "other-repo");
+
+      const warnings = warnSpy.mock.calls.map(([message]) => String(message));
+      expect(warnings.filter((message) => message.includes("grammar errors detected"))).toHaveLength(2);
+      expect(warnings).toContainEqual(expect.stringMatching(/suppressed 2 .*grammar warnings/i));
+      expect(symbols.map((symbol) => symbol.name)).toContain("recovered");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("normal source produces no grammar-error warning", () => {

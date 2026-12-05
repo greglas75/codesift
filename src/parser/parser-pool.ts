@@ -16,6 +16,7 @@ import { resolve, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import type { CodeSymbol } from "../types.js";
 import { getNativeCore, type NativeCore } from "../native/index.js";
+import { warnAboutGrammarErrors, type GrammarWarningMessage } from "./grammar-warnings.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -109,7 +110,12 @@ function spawnWorker(): PoolWorker {
     activeCount: 0,
   };
 
-  worker.on("message", (resp: { id: number; ok: boolean; symbols?: CodeSymbol[]; error?: string }) => {
+  worker.on("message", (resp: GrammarWarningMessage | { id: number; ok: boolean; symbols?: CodeSymbol[]; error?: string }) => {
+    if ("grammarWarning" in resp) {
+      const { repo, filePath } = resp.grammarWarning;
+      warnAboutGrammarErrors(repo, filePath);
+      return;
+    }
     const task = pw.pendingTasks.get(resp.id);
     if (!task) return;
     pw.pendingTasks.delete(resp.id);
@@ -227,7 +233,7 @@ async function runNativeExtract(core: NativeCore, req: ParseRequest): Promise<Co
     return [];
   }
   if (out.hasError) {
-    console.warn(`[ts-extractor] grammar errors detected in ${req.relPath}; some symbols may be incomplete`);
+    warnAboutGrammarErrors(req.repoName, req.relPath);
   }
   for (const warning of out.warnings) console.warn(warning);
   return JSON.parse(out.json) as CodeSymbol[];
