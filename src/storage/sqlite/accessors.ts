@@ -8,7 +8,7 @@ import {
   writeMetaValue,
 } from "./connection.js";
 import { rethrowOperational } from "./errors.js";
-import { countIndexRows, insertFileSqlFor } from "./overlay.js";
+import { countIndexRows, insertFileSqlFor, isOverlayConnection } from "./overlay.js";
 import { readMetaExtras, type IndexSummary } from "./meta.js";
 import {
   INSERT_SYMBOL_SQL,
@@ -191,7 +191,7 @@ export interface IndexDelta {
  * For an overlay this is the difference between staying a few MB and becoming a full copy again:
  * a whole-index write masks every base path (overlay.ts `clearIndexRows`). Synchronous on purpose —
  * no yields inside the transaction, so it cannot interleave with an incremental write on the
- * shared connection; the caller bounds the size (folder-indexer.ts).
+ * shared connection. The caller bounds symbol rewrites (folder-indexer.ts).
  */
 export async function applyIndexDeltaSqlite(dbPath: string, delta: IndexDelta): Promise<void> {
   const db = await openIndexDb(dbPath);
@@ -201,12 +201,18 @@ export async function applyIndexDeltaSqlite(dbPath: string, delta: IndexDelta): 
   db.exec("BEGIN");
   try {
     const delSym = db.prepare("DELETE FROM symbols WHERE file = ?");
-    const delFile = db.prepare("DELETE FROM files WHERE path = ?");
+    // Mask a removed path once, skipping the view triggers that copy base rows before deleting.
+    const maskRemoved = isOverlayConnection(db)
+      ? db.prepare("INSERT OR IGNORE INTO main.overlay_masked(path) VALUES (?)")
+      : undefined;
+    const delRemovedSymbols = db.prepare("DELETE FROM main.symbols WHERE file = ?");
+    const delRemovedFile = db.prepare("DELETE FROM main.files WHERE path = ?");
     const insSym = db.prepare(INSERT_SYMBOL_SQL);
     const insFile = db.prepare(insertFileSqlFor(db));
     for (const path of delta.removed) {
-      delSym.run(path);
-      delFile.run(path);
+      maskRemoved?.run(path);
+      delRemovedSymbols.run(path);
+      delRemovedFile.run(path);
     }
     for (const file of delta.replaced) {
       delSym.run(file.path);

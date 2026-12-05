@@ -757,7 +757,8 @@ export async function indexFolder(
   } else {
     if (overlayPlan) {
       console.error(
-        `[codesift] ${repoName}: ${overlayPlan.changedFiles} of ${mergedEntries.length} files changed — ` +
+        `[codesift] ${repoName}: ${overlayPlan.changedFiles} of ${mergedEntries.length} surviving files changed, ` +
+        `${overlayPlan.delta.removed.length} files removed — ` +
         "writing a whole index (the overlay becomes a plain one)",
       );
     }
