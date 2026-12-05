@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type ToolDefinitionEntry } from "./shared.js";
+import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 import { findDeadCode, analyzeComplexity, findClones, analyzeHotspots, searchPatterns, listPatterns, generateReport, frequencyAnalysis, testImpactAnalysis, dependencyAudit, migrationLint, analyzePrismaSchema, findPerfHotspots, fanInFanOut, coChangeAnalysis, architectureSummary, nestAudit, explainQuery, dispatchFormatter } from "./deps.js";
 import { CROSS_REPO_CONTRACT_TOOL_ENTRIES, CROSS_REPO_TOOL_ENTRIES } from "./analysis/cross-repo.js";
 import { REVIEW_TOOL_ENTRIES } from "./analysis/review.js";
@@ -8,6 +8,7 @@ export const ANALYSIS_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // --- Analysis ---
   { order: 2122, definition: {
     name: "find_dead_code",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "analysis",
     searchHint: "dead code unused exports unreferenced symbols cleanup",
     outputSchema: OutputSchemas.deadCode,
@@ -56,6 +57,7 @@ export const ANALYSIS_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 2170, definition: {
     name: "analyze_complexity",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     cacheable: true,
     category: "analysis",
     searchHint: "complexity cyclomatic nesting refactoring functions",
@@ -154,6 +156,7 @@ export const ANALYSIS_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // --- Patterns ---
   { order: 2303, definition: {
     name: "search_patterns",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "patterns",
     searchHint: "search patterns anti-patterns CQ violations useEffect empty-catch console-log",
     description: "Search structural patterns/anti-patterns. Built-in or custom regex.",

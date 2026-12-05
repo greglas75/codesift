@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry, type ToolCategory } from "./shared.js";
+import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry, type ToolCategory, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 
 export const SQL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // ── SQL analysis tools (hidden/discoverable) ─────────────
@@ -91,6 +91,7 @@ export const SQL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 4709, definition: {
     name: "sql_audit",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "analysis" as ToolCategory,
     searchHint: "SQL audit composite drift orphan lint DML safety complexity god table schema diagnostic",
     description: "Composite SQL audit — runs 5 diagnostic gates (drift, orphan, lint, dml, complexity) in one call. Use this instead of calling the individual gate functions separately.",
