@@ -4,6 +4,7 @@ import { REACT_STDLIB_HOOKS } from "./react-tools.js";
 import type { CodeSymbol, Direction, CallNode } from "../types.js";
 import { nativeAdjacency, nativeGraphFor, graphSymbolsAt, type AdjacencyLookup } from "./graph-native.js";
 import type { NativeCallGraphHandle } from "../native/index.js";
+import { finishAnalysisSteps } from "./analysis-deadline.js";
 
 const DEFAULT_CALL_DEPTH = 1;
 
@@ -163,6 +164,15 @@ function buildAdjacencyIndex(
   skipTests = true,
   filterReactHooks = false,
 ): { callees: Map<string, CodeSymbol[]>; callers: Map<string, CodeSymbol[]> } {
+  return finishAnalysisSteps(adjacencySteps(allSymbols, skipTests, filterReactHooks));
+}
+
+/** Yield during both passes, including a symbol with many call edges. */
+export function* adjacencySteps(
+  allSymbols: CodeSymbol[],
+  skipTests: boolean,
+  filterReactHooks = false,
+): Generator<void, { callees: Map<string, CodeSymbol[]>; callers: Map<string, CodeSymbol[]> }> {
   const callees = new Map<string, CodeSymbol[]>();
   const callers = new Map<string, CodeSymbol[]>();
 
@@ -173,7 +183,9 @@ function buildAdjacencyIndex(
 
   // Build name → symbols lookup (only callable kinds for callee targets)
   const nameToSymbols = new Map<string, CodeSymbol[]>();
+  let work = 0;
   for (const sym of symbols) {
+    if (++work % 1024 === 0) yield;
     if (!CALLABLE_KINDS.has(sym.kind)) continue;
     if (sym.name.length < MIN_CALL_NAME_LENGTH) continue;
 
@@ -184,12 +196,14 @@ function buildAdjacencyIndex(
 
   // For each symbol with source, extract call sites and find matching targets
   for (const sym of symbols) {
+    if (++work % 1024 === 0) yield;
     if (!sym.source) continue;
 
     const callSites = extractCallSites(sym.source);
     const symCallees: CodeSymbol[] = [];
 
     for (const site of callSites) {
+      if (++work % 1024 === 0) yield;
       // Root-cause fix for builtin hub contamination (D4 Layer 1):
       // `arr.map(...)` is a method call on the receiver's type, not a
       // call to a bare function named `map`. Drop method calls from
@@ -204,6 +218,7 @@ function buildAdjacencyIndex(
       if (!targets) continue;
 
       for (const target of targets) {
+        if (++work % 1024 === 0) yield;
         if (target.id === sym.id) continue;
         // Skip self-file references for common patterns (e.g., method calling sibling method)
         // Keep cross-file references always

@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+import { currentAnalysisSignal } from "../server-helpers/request-context.js";
 import { join } from "node:path";
 import type { CodeSymbol, SymbolKind } from "../types.js";
 import {
@@ -157,6 +159,7 @@ async function collectReExportedFiles(
   // Second full pass over every file's text, and it blocked for the same reason the token index
   // did. Both together left find_dead_code stopping the event loop for roughly half its runtime.
   let sinceYield = 0;
+  const signal = currentAnalysisSignal();
   // Matches:  export * from "./x";   export { A, B } from "./x";   export type { T } from "./x";
   // Anchor dropped (`^\s*` removed) so block-comment-prefixed exports
   // (`/** doc */ export { Y } from "./x"`) and continuation-line exports
@@ -171,7 +174,8 @@ async function collectReExportedFiles(
     }
     if (++sinceYield >= FILES_PER_TURN) {
       sinceYield = 0;
-      await new Promise((resolve) => setImmediate(resolve));
+      await yieldTurn();
+      signal?.throwIfAborted();
     }
   }
   return reExported;
@@ -203,6 +207,8 @@ export async function findDeadCode(
   // detection, and the exported symbols read below. Loading the index was most of this tool's
   // time — 12.9 s on a 450k-symbol repo against under a second for the scan itself.
   const index = await requireIndexSummary(repo);
+  const signal = currentAnalysisSignal();
+  signal?.throwIfAborted();
   const includeTests = options?.include_tests ?? false;
   const filePattern = options?.file_pattern;
 
@@ -218,6 +224,7 @@ export async function findDeadCode(
   let filesSkippedByCap = 0;
   let filesUnreadable = 0;
   for (const file of index.files) {
+    signal?.throwIfAborted();
     if (fileContents.size >= MAX_SCAN_FILES) {
       scanTruncated = true;
       filesSkippedByCap = index.files.length - fileContents.size - filesUnreadable;
@@ -265,7 +272,8 @@ export async function findDeadCode(
     }
     if (++sinceYield >= FILES_PER_TURN) {
       sinceYield = 0;
-      await new Promise((resolve) => setImmediate(resolve));
+      await yieldTurn();
+      signal?.throwIfAborted();
     }
   }
 
@@ -290,7 +298,10 @@ export async function findDeadCode(
   // One read rather than a paged stream: without source the rows are small, and paging 730k of them
   // took 5.5 s against 2.4 s for a single query on tgm-survey-platform.
   const exported = await findRepoSymbols(repo, { kinds: [...EXPORTABLE_KINDS], withSource: false }, { skipFreshness: true });
+  let examined = 0;
   for (const sym of exported) {
+    if (++examined % 1024 === 0) await yieldTurn();
+    signal?.throwIfAborted();
     if (!isDeadCodeCandidateSymbol(sym, { includeTests, filePattern })) continue;
     scannedSymbols++;
     if (!sourceMatters && candidates.length >= MAX_DEAD_CODE_RESULTS) continue;
@@ -313,6 +324,7 @@ export async function findDeadCode(
   // checked without source, as it was found.
   const identity = (s: CodeSymbol) => `${s.id}\0${s.kind}\0${s.file}\0${s.start_line}\0${s.end_line}`;
   for (let i = 0; i < maybes.length && candidates.length < MAX_DEAD_CODE_RESULTS; i += DEAD_CODE_SOURCE_CHUNK) {
+    signal?.throwIfAborted();
     const chunk = maybes.slice(i, i + DEAD_CODE_SOURCE_CHUNK);
     const withSource = await findRepoSymbols(
       repo,

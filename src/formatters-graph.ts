@@ -145,6 +145,7 @@ export function formatChangedSymbols(data: ChangedFileSymbols[], maxFiles = data
 
 interface ImpactResult {
   changed_files: string[];
+  incomplete?: string;
   affected_symbols: Array<{ name: string; kind: string; file: string; start_line: number }>;
   affected_tests: Array<{ test_file: string; reason: string }>;
   risk_scores: Array<{ file: string; risk: string; score: number }>;
@@ -153,6 +154,7 @@ interface ImpactResult {
 
 export function formatImpactAnalysis(data: ImpactResult): string {
   const parts: string[] = [];
+  if (data.incomplete) parts.push(`INCOMPLETE IMPACT ANALYSIS — ${data.incomplete}`);
   // Cap unbounded lists — a `since=<old sha>` spanning thousands of files
   // once produced a 141K-token response from these two loops alone.
   const MAX_CHANGED = 100;

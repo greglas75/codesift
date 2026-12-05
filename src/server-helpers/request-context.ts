@@ -68,6 +68,8 @@ export interface RequestContext {
    * boundary, and ~150 handlers have no business growing a parameter for it.
    */
   signal?: AbortSignal;
+  /** Soft stop for analyses that can report work completed before the hard timeout. */
+  analysisSignal?: AbortSignal;
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();
@@ -98,6 +100,10 @@ export function currentClient(): string | undefined {
  */
 export function currentAbortSignal(): AbortSignal | undefined {
   return storage.getStore()?.signal;
+}
+
+export function currentAnalysisSignal(): AbortSignal | undefined {
+  return storage.getStore()?.analysisSignal;
 }
 
 /** The active request context, if any — lets a wrapper extend it without losing fields. */

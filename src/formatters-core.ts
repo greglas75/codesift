@@ -122,10 +122,11 @@ export function formatFileOutline(data: { symbols: OutlineEntry[]; truncated?: b
 // ── Search patterns ───────────────────────────────
 
 interface PatternMatch { name: string; kind: SymbolKind; file: string; start_line: number; context: string }
-interface PatternResult { matches: PatternMatch[]; pattern: string; scanned_symbols: number }
+interface PatternResult { matches: PatternMatch[]; pattern: string; scanned_symbols: number; incomplete?: string }
 
 export function formatSearchPatterns(data: PatternResult): string {
-  const header = `pattern: ${data.pattern} (scanned ${data.scanned_symbols} symbols)`;
+  const warning = data.incomplete ? `INCOMPLETE PATTERN SCAN — ${data.incomplete}\n` : "";
+  const header = `${warning}pattern: ${data.pattern} (scanned ${data.scanned_symbols} symbols)`;
   if (data.matches.length === 0) return `${header}\n(no matches)`;
   const lines = data.matches.map((m) =>
     `${m.file}:${m.start_line} ${m.kind} ${m.name}: ${m.context.slice(0, 150)}`
@@ -257,8 +258,11 @@ export function formatSuggestQueries(data: SuggestResult): string {
 
 interface SecretFinding { rule: string; masked_secret: string; confidence: string; severity: string; file: string; line: number }
 
-export function formatSecrets(data: { findings: SecretFinding[]; files_scanned: number; files_with_secrets: number }): string {
-  const header = `scanned ${data.files_scanned} files, ${data.files_with_secrets} with secrets`;
+export function formatSecrets(data: {
+  findings: SecretFinding[]; files_scanned: number; files_with_secrets: number; incomplete?: string;
+}): string {
+  const warning = data.incomplete ? `INCOMPLETE SECRET SCAN — ${data.incomplete}\n` : "";
+  const header = `${warning}scanned ${data.files_scanned} files, ${data.files_with_secrets} with secrets`;
   if (data.findings.length === 0) return `${header}\n(no secrets found)`;
   const lines = data.findings.map((f) =>
     `[${f.severity}/${f.confidence}] ${f.file}:${f.line} ${f.rule}: ${f.masked_secret}`
