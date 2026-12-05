@@ -112,7 +112,9 @@ function isToolLanguageEnabled(tool: ToolDefinition, languages: ProjectLanguages
 //   • tool_timeout telemetry on the usage log so abandoned work is visible.
 // ---------------------------------------------------------------------------
 
-const DEFAULT_TOOL_TIMEOUT_MS = 90_000;
+// 90 s cut whole-repo analyses (audit_scan, search_patterns, scan_secrets, impact_analysis)
+// on large repos under host load: 13% of calls over 3 days (2026-12-05). Default = the cap.
+const DEFAULT_TOOL_TIMEOUT_MS = 600_000;
 
 /**
  * Upper bound on any timeout budget (10 min). setTimeout's delay is a SIGNED

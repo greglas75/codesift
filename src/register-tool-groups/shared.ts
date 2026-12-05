@@ -113,7 +113,7 @@ export interface ToolDefinition {
   cacheable?: boolean;
   /**
    * Per-tool client-facing timeout budget in milliseconds. Overrides the
-   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 90s). Ignored for
+   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 600s). Ignored for
    * the timeout-exempt long-op allowlist (index_folder/index_file/…).
    */
   timeoutMs?: number;

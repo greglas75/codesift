@@ -5,7 +5,7 @@ export const SEARCH_TIMEOUT_MS = 30_000;
 export const SEARCH_TEXT_WALL_CLOCK_MS = (() => {
   const env = process.env["CODESIFT_SEARCH_TEXT_CAP_MS"];
   const parsed = env ? Number(env) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 8000;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 60_000;
 })();
 
 export const RIPGREP_TIMEOUT_MS = Math.min(SEARCH_TIMEOUT_MS, SEARCH_TEXT_WALL_CLOCK_MS);
