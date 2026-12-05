@@ -1,5 +1,6 @@
 import type { Node as TSNode, Tree as TSTree } from "web-tree-sitter";
 import type { CodeSymbol } from "../../types.js";
+import { warnAboutGrammarErrors } from "../grammar-warnings.js";
 import {
   handleAbstractMethodSignature,
   handleClassLikeDeclaration,
@@ -174,7 +175,7 @@ export function extractTypeScriptSymbols(
   }
 
   if ((tree.rootNode as TSNode & { hasError: boolean }).hasError) {
-    console.warn(`[ts-extractor] grammar errors detected in ${filePath}; some symbols may be incomplete`);
+    warnAboutGrammarErrors(repo, filePath);
   }
 
   try {
