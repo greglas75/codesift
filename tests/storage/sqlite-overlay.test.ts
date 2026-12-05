@@ -263,10 +263,12 @@ describeWithOverlay("an overlay index against the full copy it replaces", () => 
     closeAllIndexDbs();
     const raw = new DatabaseSync(overlay, { open: true });
     const own = (raw.prepare("SELECT COUNT(*) AS n FROM symbols").get() as { n: number }).n;
+    const removedFile = raw.prepare("SELECT path FROM files WHERE path = ?").get("src/new.ts");
     raw.close();
-    // f3 (2), f20 (1), new (1), f25 (1), f4 (1): the touched files' copied base rows were deleted with
-    // them. f1 and f5 had only their file row written, which must not copy their symbols.
-    expect(own).toBe(6);
+    // f3 (2), f20 (1), f25 (1), f4 (1). The delta removed src/new.ts, and f1 and f5 had only
+    // their file row written, which must not copy their symbols.
+    expect(own).toBe(5);
+    expect(removedFile).toBeUndefined();
     expect(statSync(base).mode & 0o222).toBe(0);
   });
 });
