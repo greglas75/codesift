@@ -114,7 +114,7 @@ const zStringArrayJson = () => z.string().transform((value, ctx) => {
 
 export function registerTools(
   server: McpServer,
-  options?: { deferNonCore?: boolean; projectRoot?: string },
+  options?: { deferNonCore?: boolean; projectRoot?: string; frameworkTools?: readonly string[] },
 ): void {
   const deferNonCore = options?.deferNonCore ?? false;
   const projectRoot = options?.projectRoot ?? process.cwd();
@@ -202,7 +202,11 @@ export function registerTools(
   );
   setToolHandle("describe_tools", describeHandle);
 
-  if (deferNonCore) {
+  if (options?.frameworkTools !== undefined) {
+    // HTTP supplies the current project's tools before registration. They must
+    // be callable on this instance without becoming visible in other projects.
+    for (const name of options.frameworkTools) enableToolByName(name, false);
+  } else if (deferNonCore) {
     // Auto-enable framework-specific tools when project type is detected at CWD.
     // E.g. composer.json → enable PHP/Yii2 tools automatically.
     detectAutoLoadToolsCached(projectRoot)
