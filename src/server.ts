@@ -5,6 +5,7 @@ import { millisSinceLastActivity, releaseCachedIndexes } from "./tools/index-too
 import { loadConfig } from "./config.js";
 import {
   registerTools,
+  detectAutoLoadToolsCached,
   enableFrameworkToolBundle,
   frontLoadHiddenToolsForFrozenHost,
   shouldFrontLoadHiddenTools,
@@ -26,7 +27,7 @@ import { nativeStatus } from "./native/index.js";
 import { embeddingHealthAlert, embeddingHealthSnapshot } from "./storage/embedding-health.js";
 import { fileURLToPath } from "node:url";
 import { isLoopbackHost } from "./utils/loopback.js";
-import { runWithRequestContext } from "./server-helpers/request-context.js";
+import { currentCwd, runWithRequestContext } from "./server-helpers/request-context.js";
 import { envelopeClientName, observeInbound } from "./server-helpers/stdio-envelope.js";
 import { enableShownSourceLedger } from "./server-helpers/shown-source.js";
 import { installStdioDiagnostics } from "./server-helpers/stdio-diagnostics.js";
@@ -108,18 +109,16 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
 loadConfig();
 
 /** Build a fully-configured codesift McpServer (tools registered, not connected). */
-export function createCodesiftServer(): McpServer {
+export function createCodesiftServer(
+  project?: { projectRoot: string; frameworkTools: readonly string[] },
+): McpServer {
   const s = new McpServer(
     { name: "codesift-mcp", version: PKG_VERSION },
     { instructions: resolveInstructions() }
   );
-  registerTools(s, { deferNonCore: true });
+  registerTools(s, { deferNonCore: true, ...project });
   return s;
 }
-
-const server = createCodesiftServer();
-
-
 
 export interface HttpServerHandle {
   /** Actual listening port (resolved when port 0 was requested). */
@@ -396,8 +395,6 @@ export async function startHttpServer(
    * shared session store.
    */
   const envPlatformForHttp = detectPlatform();
-  /** Set by the HTTP handler just before delegating, read by the server factory. */
-  let clientForNextServer: string | undefined;
 
   /**
    * One daemon, clients that want different lists.
@@ -412,13 +409,13 @@ export async function startHttpServer(
    * remembered at process scope — otherwise one Codex session would hand every Claude Code session
    * the full list too.
    */
-  const handler = createMcpHandler(() => {
-    const s = createCodesiftServer();
-    // NOT from the async context: the handler builds this server outside the request's
-    // AsyncLocalStorage scope — measured, `currentClient()` is undefined here even when the URL
-    // carried one. The value is stashed by the HTTP handler immediately before it delegates, on the
-    // same tick, which is the only moment both are in scope.
-    const client = clientForNextServer;
+  const handler = createMcpHandler(async ({ requestInfo }) => {
+    const projectRoot = currentCwd();
+    // Finish detection before creating the server so the first tools/list and
+    // every tools/call have the same project-specific registrations.
+    const frameworkTools = await detectAutoLoadToolsCached(projectRoot).catch(() => []);
+    const s = createCodesiftServer({ projectRoot, frameworkTools });
+    const client = clientFromUrl(requestInfo?.url ?? "");
     const platform = envPlatformForHttp !== "unknown"
       ? envPlatformForHttp
       : detectPlatformFromClientInfo(client ?? "");
@@ -506,9 +503,6 @@ export async function startHttpServer(
         // The caller's directory, pinned per request. Statelessness makes this
         // the natural carrier: there is no session to have learned it once.
         const cwd = cwdFromUrl(url);
-        // Stashed for the server factory, which runs outside this request's async context —
-        // measured: currentClient() is undefined there even when the URL carried one.
-        clientForNextServer = clientFromUrl(url);
         inFlight++;
         try {
           await (cwd
@@ -630,12 +624,13 @@ function createStdioClientHooks(): {
  * connect() serves only the 2025-era handshake — a 2026-07-28 client's `server/discover` came back
  * `Method not found`, so the client never received the server instructions either.
  *
- * The factory may run twice (a modern probe instance discarded in favour of a legacy one); the
- * first call reuses the module-level server so the common path is unchanged, later calls build a
- * fresh one. Front-loaded tools are remembered at process scope, so a fresh instance picks them up
- * in registerTools.
+ * The factory may run twice (a modern probe instance discarded in favour of a legacy one).
+ * Front-loaded tools are remembered at process scope, so a fresh instance picks them up in
+ * registerTools.
  */
 function startStdioTransport(startTs: number, onClientIdentified: (clientName: string) => void): void {
+  // The inbound observer can front-load tools before the SDK calls its factory.
+  const initialServer = createCodesiftServer();
   const wire = observeInbound(
     new StdioServerTransport(),
     (message) => {
@@ -660,10 +655,10 @@ function startStdioTransport(startTs: number, onClientIdentified: (clientName: s
     },
   );
 
-  let usedModuleServer = false;
+  let usedInitialServer = false;
   serveStdio(() => {
-    const instance = usedModuleServer ? createCodesiftServer() : server;
-    usedModuleServer = true;
+    const instance = usedInitialServer ? createCodesiftServer() : initialServer;
+    usedInitialServer = true;
     instance.server.oninitialized = () => {
       onClientIdentified(instance.server.getClientVersion()?.name ?? "");
     };

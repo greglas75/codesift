@@ -279,6 +279,7 @@ const SQL_TOOLS = [
 ];
 
 const AUTO_LOAD_CACHE_TTL_MS = 5_000;
+const AUTO_LOAD_CACHE_MAX_ENTRIES = 256;
 const autoLoadToolsCache = new Map<string, {
   expiresAt: number;
   value: Promise<string[]>;
@@ -429,15 +430,21 @@ export function detectAutoLoadToolsCached(cwd: string): Promise<string[]> {
 
   const value = detectAutoLoadTools(cwd)
     .then((tools) => [...new Set(tools)])
-    .catch((err) => {
-      autoLoadToolsCache.delete(cwd);
+    .catch((err: unknown) => {
+      // Keep the failed detection for the TTL so a busy daemon does not retry on every request.
+      console.warn("[codesift] Framework tool detection failed");
       throw err;
     });
 
+  autoLoadToolsCache.delete(cwd);
   autoLoadToolsCache.set(cwd, {
     expiresAt: now + AUTO_LOAD_CACHE_TTL_MS,
     value,
   });
+  if (autoLoadToolsCache.size > AUTO_LOAD_CACHE_MAX_ENTRIES) {
+    const oldest = autoLoadToolsCache.keys().next();
+    if (!oldest.done) autoLoadToolsCache.delete(oldest.value);
+  }
   return cloneAutoLoadTools(value);
 }
 
