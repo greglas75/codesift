@@ -55,6 +55,12 @@ function ownRows(root: string): { base: string | undefined; symbolFiles: string[
   }
 }
 
+function writeFixtureFiles(dir: string, count: number): void {
+  mkdirSync(dir);
+  const source = Array.from({ length: 8 }, (_, i) => `export function example${i}() { return ${i}; }`).join("\n");
+  for (let i = 0; i < count; i++) writeFileSync(join(dir, `f${i}.ts`), source);
+}
+
 beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "codesift-rewalk-"));
   dataDir = join(work, "data");
@@ -109,6 +115,31 @@ describeWithOverlay("a seeded worktree overlay, re-walked", () => {
     await indexWorktree();
     expect(await symbolNames(root)).toEqual(["a", "b", "c", "editedAfterSeed"]);
     expect(ownRows(root)).toEqual({ base: expect.any(String), symbolFiles: ["src/b.ts"] });
+  });
+
+  it("prunes a mostly missing base without copying unchanged survivors into the overlay", async () => {
+    writeFixtureFiles(join(parent, "removed"), 1_000);
+    writeFixtureFiles(join(parent, "retained"), 250);
+    git(["add", "--", "removed", "retained"], parent);
+    git(["commit", "-qm", "add fixture paths"], parent);
+    await indexFolder(parent, { watch: false });
+    git(["merge", "--ff-only", "main"], worktree);
+    const root = await indexWorktree();
+    const indexPath = getIndexPath(dataDir, root);
+    const before = ownRows(root);
+    expect(before).toEqual({ base: expect.any(String), symbolFiles: [] });
+    expect(await getFileEntry(indexPath, "removed/f0.ts")).toBeDefined();
+
+    rmSync(join(worktree, "removed"), { recursive: true });
+    appendFileSync(join(worktree, "src", "b.ts"), "\nexport function editedAfterCleanup() {}\n");
+    await indexWorktree();
+    expect(ownRows(root)).toEqual({ base: before.base, symbolFiles: ["src/b.ts"] });
+    const index = await loadIndex(indexPath);
+    expect(index?.file_count).toBe(253);
+    expect(index?.symbol_count).toBe(2_004);
+    expect(index?.symbols.some((s) => s.name === "editedAfterCleanup")).toBe(true);
+    expect(index?.symbols.some((s) => s.file.startsWith("removed/"))).toBe(false);
+    expect(await getFileEntry(indexPath, "removed/f0.ts")).toBeUndefined();
   });
 
   // Bug it catches: the overlay keeping the donor's mtimes, so every walk and every index_file sees

@@ -8,7 +8,7 @@ import {
   writeMetaValue,
 } from "./connection.js";
 import { rethrowOperational } from "./errors.js";
-import { countIndexRows, insertFileSqlFor } from "./overlay.js";
+import { countIndexRows, insertFileSqlFor, isOverlayConnection } from "./overlay.js";
 import { readMetaExtras, type IndexSummary } from "./meta.js";
 import {
   INSERT_SYMBOL_SQL,
@@ -191,7 +191,7 @@ export interface IndexDelta {
  * For an overlay this is the difference between staying a few MB and becoming a full copy again:
  * a whole-index write masks every base path (overlay.ts `clearIndexRows`). Synchronous on purpose —
  * no yields inside the transaction, so it cannot interleave with an incremental write on the
- * shared connection; the caller bounds the size (folder-indexer.ts).
+ * shared connection. The caller bounds symbol rewrites (folder-indexer.ts).
  */
 export async function applyIndexDeltaSqlite(dbPath: string, delta: IndexDelta): Promise<void> {
   const db = await openIndexDb(dbPath);
@@ -200,14 +200,19 @@ export async function applyIndexDeltaSqlite(dbPath: string, delta: IndexDelta): 
   }
   db.exec("BEGIN");
   try {
+    if (delta.removed.length > 0) {
+      const removedPaths = JSON.stringify(delta.removed);
+      // Mask the base paths in bulk and delete only local rows. The view triggers would copy
+      // every base symbol before deleting it.
+      if (isOverlayConnection(db)) {
+        db.prepare("INSERT OR IGNORE INTO main.overlay_masked(path) SELECT value FROM json_each(?)").run(removedPaths);
+      }
+      db.prepare("DELETE FROM main.symbols WHERE file IN (SELECT value FROM json_each(?))").run(removedPaths);
+      db.prepare("DELETE FROM main.files WHERE path IN (SELECT value FROM json_each(?))").run(removedPaths);
+    }
     const delSym = db.prepare("DELETE FROM symbols WHERE file = ?");
-    const delFile = db.prepare("DELETE FROM files WHERE path = ?");
     const insSym = db.prepare(INSERT_SYMBOL_SQL);
     const insFile = db.prepare(insertFileSqlFor(db));
-    for (const path of delta.removed) {
-      delSym.run(path);
-      delFile.run(path);
-    }
     for (const file of delta.replaced) {
       delSym.run(file.path);
       for (const sym of file.symbols) insSym.run(...(symbolToRow(sym) as never[]));

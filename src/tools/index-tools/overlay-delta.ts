@@ -17,9 +17,8 @@ import { fileEntryToRow, symbolToRow } from "../../storage/sqlite/rows.js";
 import type { IndexDelta } from "../../storage/sqlite/accessors.js";
 
 /**
- * The largest delta written as one: a quarter of the files (at least 64). Past it the walk writes a
- * whole index, which makes the database plain — by then the overlay is no longer small, and the
- * delta's transaction is synchronous (accessors.ts) while the whole-index write yields.
+ * Bound how many files transfer their symbols to the overlay: a quarter of the surviving files
+ * (at least 64). Removed paths only need masks and deletion of any local rows.
  */
 const DELTA_FILE_FRACTION = 0.25;
 const DELTA_MIN_FILES = 64;
@@ -28,7 +27,7 @@ export interface OverlayDeltaPlan {
   delta: Pick<IndexDelta, "replaced" | "entries" | "removed">;
   /** The walk's symbols with each unchanged re-parsed file's stored symbols put back. */
   symbols: CodeSymbol[];
-  /** Files whose symbols are rewritten or removed — what the size bound counts. */
+  /** Surviving files whose symbols are rewritten. */
   changedFiles: number;
 }
 
@@ -114,7 +113,7 @@ export function planOverlayDelta(input: {
     }
   }
 
-  return { delta: { replaced, entries, removed }, symbols, changedFiles: replaced.length + removed.length };
+  return { delta: { replaced, entries, removed }, symbols, changedFiles: replaced.length };
 }
 
 /** Whether a plan is small enough to write as a delta rather than as a whole index. */
