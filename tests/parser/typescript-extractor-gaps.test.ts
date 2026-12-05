@@ -410,7 +410,10 @@ describe("Edge cases — RangeError + grammar errors", () => {
       extract(tree, file, source, "other-repo");
 
       const warnings = warnSpy.mock.calls.map(([message]) => String(message));
-      expect(warnings.filter((message) => message.includes("grammar errors detected"))).toHaveLength(2);
+      expect(warnings.filter((message) => message.includes("grammar errors detected"))).toEqual([
+        expect.stringContaining(`first-repo:${file}`),
+        expect.stringContaining(`other-repo:${file}`),
+      ]);
       expect(warnings).toContainEqual(expect.stringMatching(/suppressed 2 .*grammar warnings/i));
       expect(symbols.map((symbol) => symbol.name)).toContain("recovered");
     } finally {

@@ -81,14 +81,22 @@ describe("index_file on a deleted file", () => {
   }, 60_000);
 });
 
-it("skips a directory named memory without a parse warning", async () => {
+it("handles directory inputs without a parse warning, pruning any old symbols", async () => {
+  const { getCodeIndex } = await import("../../src/tools/index-tools/registry.js");
   const { repo: repoName } = await indexFolder(repo, { watch: false });
   const directory = join(repo, "memory");
   mkdirSync(directory);
+  const replacedFile = join(repo, "src", "doomed.ts");
+  expect((await getCodeIndex(repoName))?.symbols.some((symbol) => symbol.name === "doomed")).toBe(true);
+  unlinkSync(replacedFile);
+  mkdirSync(replacedFile);
+
   const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     expect(await parseOneFile(directory, repo, repoName)).toBeNull();
     expect(await indexFile(directory)).toMatchObject({ file: "memory", skipped: true, symbol_count: 0 });
+    expect(await indexFile(replacedFile)).toMatchObject({ file: "src/doomed.ts", removed: true, symbol_count: 0 });
+    expect((await getCodeIndex(repoName))?.symbols.some((symbol) => symbol.name === "doomed")).toBe(false);
     expect(warnSpy).not.toHaveBeenCalled();
   } finally {
     warnSpy.mockRestore();

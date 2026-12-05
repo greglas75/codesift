@@ -16,7 +16,7 @@ import { resolve, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import type { CodeSymbol } from "../types.js";
 import { getNativeCore, type NativeCore } from "../native/index.js";
-import { warnAboutGrammarErrors, type GrammarWarningMessage } from "./grammar-warnings.js";
+import { PARSER_WORKER_KIND, warnAboutGrammarErrors, type GrammarWarningMessage } from "./grammar-warnings.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -88,7 +88,7 @@ function getTaskTimeoutMs(): number {
 
 function spawnWorker(): PoolWorker {
   const workerPath = resolve(__dirname, "parse-worker.js");
-  const worker = new Worker(workerPath);
+  const worker = new Worker(workerPath, { workerData: PARSER_WORKER_KIND });
 
   // Do not let a pool worker hold the event loop open.
   //
