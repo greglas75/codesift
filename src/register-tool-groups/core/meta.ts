@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry } from "../shared.js";
+import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "../shared.js";
 import { detectCommunities, assembleContext, getKnowledgeMap, diffOutline, changedSymbols, generateClaudeMd, dispatchFormatter, formatChangedSymbols } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 
@@ -35,6 +35,7 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 1924, definition: {
     name: "find_circular_deps",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     cacheable: true,
     category: "architecture",
     searchHint: "circular dependency cycle import loop detection",

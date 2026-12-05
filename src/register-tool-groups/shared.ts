@@ -113,11 +113,19 @@ export interface ToolDefinition {
   cacheable?: boolean;
   /**
    * Per-tool client-facing timeout budget in milliseconds. Overrides the
-   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 600s). Ignored for
+   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 300s). Ignored for
    * the timeout-exempt long-op allowlist (index_folder/index_file/…).
    */
   timeoutMs?: number;
 }
+
+/**
+ * Budget for whole-repo analyses (audit_scan, search_patterns, scan_secrets, impact_analysis, …).
+ * Measured 2026-12-05: their p95 under host load was 7–16 minutes on rdesigner / tgm-collect, so the
+ * shared 300 s default cut them off; the rest of the surface keeps the shorter default, which is what
+ * bounds how long a stuck call can hold a daemon slot.
+ */
+export const LONG_ANALYSIS_TIMEOUT_MS = 600_000;
 
 export interface ToolDefinitionEntry {
   order: number;

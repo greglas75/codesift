@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, OutputSchemas, enableToolByName, type ToolDefinitionEntry } from "./shared.js";
+import { z, zBool, zNum, lazySchema, OutputSchemas, enableToolByName, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 import { setPlanTurnRecommendations } from "../storage/usage-tracker.js";
 import { indexConversations, searchConversations, searchAllConversations, findConversationsForSymbol, consolidateMemories, readMemory, usageHotspots, usageTraceSession, retrosList, retrosAnalyze, memoryCandidateExtract, optimizationCandidates, popeInsightsPushCandidates, createAnalysisPlan, writeScratchpad, readScratchpad, listScratchpad, updateStepStatus, getPlan, listPlans, analyzeProject, getExtractorVersions, indexStatus, auditAgentConfig, planTurn, formatPlanTurnResult, generateWiki, getUsageStats, formatUsageReport, formatSnapshot, getContext, getSessionState, dispatchFormatter } from "./deps.js";
 
@@ -93,6 +93,7 @@ export const META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 2436, definition: {
     name: "search_all_conversations",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "conversations",
     searchHint: "search all conversations every project cross-project",
     description: "Search ALL conversation projects at once, ranked by relevance.",

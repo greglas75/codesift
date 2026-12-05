@@ -820,8 +820,9 @@ every session's in-flight call (clients see ECONNRESET), and the daemon serves ~
 over 3 days: 13% of calls ran past the old 90 s budget, nearly all whole-repo analyses
 (`search_patterns`, `audit_scan`, `impact_analysis`, `scan_secrets`) on rdesigner / tgm-collect at
 host load 80–190 — slow, not wedged — while 92 of 107 daemon exits were SIGTERMs from outside,
-agents among them following the recovery note below. The default budget is now 600 s
-(`DEFAULT_TOOL_TIMEOUT_MS`), the `search_text` cap 60 s. Wedged means `/health` itself does not
+agents among them following the recovery note below. The default budget is now 300 s
+(`DEFAULT_TOOL_TIMEOUT_MS`), whole-repo analyses 600 s (`LONG_ANALYSIS_TIMEOUT_MS`), the
+`search_text` cap 60 s. Wedged means `/health` itself does not
 answer for a minute; `status: "busy"` with event-loop lag is load, and restarting it helps nobody.
 
 Recovery (wedged only): `launchctl unload` + `load` the plist. A plain `kill` is respawned by launchd but can come
