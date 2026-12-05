@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`trace_route` follows Laravel route groups and resource routes.** It scans `routes/*.php` for
+  literal route declarations, includes group middleware in handler results, and traces indexed
+  methods referenced by controller strings or class arrays (#143).
+
 ### Changed
 
 - **`codesift index <path>` exits when indexing finishes; `--watch` keeps it running.** Watching was the
