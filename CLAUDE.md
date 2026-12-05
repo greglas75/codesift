@@ -825,6 +825,12 @@ agents among them following the recovery note below. The default budget is now 3
 `search_text` cap 60 s. Wedged means `/health` itself does not
 answer for a minute; `status: "busy"` with event-loop lag is load, and restarting it helps nobody.
 
+`audit_scan`, `search_patterns`, `scan_secrets`, and `impact_analysis` return an `INCOMPLETE`
+response with available findings or git changes when their analysis deadline arrives. The
+600 s tool timeout leaves 30 s to return that response, and the secret scanner keeps its
+shorter 60 s scan budget. Incomplete replies identify unfinished gates, scan coverage, or the
+pending impact calculation so callers can narrow the scope and retry.
+
 Recovery (wedged only): `launchctl unload` + `load` the plist. A plain `kill` is respawned by launchd but can come
 back wedged, repeated kills trip the respawn throttle (~36 s to reappear), and `kickstart -k` was not
 sufficient in the 2026-08-17 incident. `/health` answering is necessary but not sufficient — probe a

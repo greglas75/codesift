@@ -253,6 +253,7 @@ export interface RiskScore {
 
 export interface ImpactResult {
   changed_files: string[];
+  incomplete?: string;
   affected_symbols: CodeSymbol[];
   affected_tests: AffectedTest[];
   risk_scores: RiskScore[];

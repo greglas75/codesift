@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { STUB_LANGUAGES } from "../parser/stub-languages.js";
 import type { AuditScanResult } from "../tools/audit-tools.js";
+import { recordFormattedData } from "../server-helpers/formatted-data.js";
 
 export { z };
 
@@ -263,14 +264,19 @@ export async function checkTextStubHint(repo: string | undefined, toolName: stri
 }
 
 export function formatAuditScan(result: AuditScanResult): string {
+  recordFormattedData("audit_scan", result);
   const lines: string[] = [];
+  if (result.incomplete_gates?.length) {
+    lines.push(`INCOMPLETE AUDIT — unfinished gates: ${result.incomplete_gates.join(", ")}`);
+  }
   lines.push(`AUDIT SCAN: ${result.repo}`);
   lines.push(`Gates checked: ${result.summary.gates_checked} | Findings: ${result.summary.total_findings} (${result.summary.critical} critical, ${result.summary.warning} warning)`);
   lines.push("");
 
   for (const gate of result.gates) {
     const count = gate.findings.length;
-    const status = count === 0 ? "✓ PASS" : `✗ ${count} finding${count > 1 ? "s" : ""}`;
+    const status = gate.incomplete ? `INCOMPLETE (${count} findings, ${gate.incomplete})`
+      : count === 0 ? "✓ PASS" : `✗ ${count} finding${count > 1 ? "s" : ""}`;
     lines.push(`${gate.gate} ${status} — ${gate.description}`);
     lines.push(`  tool: ${gate.tool_used}`);
 

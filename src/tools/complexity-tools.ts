@@ -1,4 +1,6 @@
 import type { CodeSymbol } from "../types.js";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+import { currentAnalysisSignal } from "../server-helpers/request-context.js";
 import { getIndexSummary, streamRepoSymbols } from "./index-tools.js";
 import { isTestFileStrict as isTestFile } from "../utils/test-file.js";
 import type { SymbolKind } from "../types.js";
@@ -246,6 +248,9 @@ export async function analyzeComplexity(
   let scanned = 0;
   let analyzable = 0;
   let truncated = false;
+  let examined = 0;
+  const signal = currentAnalysisSignal();
+  signal?.throwIfAborted();
 
   const isAnalyzable = (s: CodeSymbol): boolean => {
     if (!ANALYZABLE_KINDS.has(s.kind)) return false;
@@ -258,8 +263,10 @@ export async function analyzeComplexity(
   };
 
   // Freshness already ran for this call, in getIndexSummary above.
-  await streamRepoSymbols(repo, { withSource: true, kinds: [...ANALYZABLE_KINDS] }, (batch: CodeSymbol[]) => {
+  await streamRepoSymbols(repo, { withSource: true, kinds: [...ANALYZABLE_KINDS] }, async (batch: CodeSymbol[]) => {
     for (const sym of batch) {
+      if (++examined % 256 === 0) await yieldTurn();
+      signal?.throwIfAborted();
       if (!isAnalyzable(sym)) continue;
       // Cooperative time budget — checked every 512 symbols so the check itself is
       // negligible. Stops a pathological huge-repo scan from hanging the agent.
@@ -306,6 +313,7 @@ export async function analyzeComplexity(
     }
     return undefined;
   }, { skipFreshness: true });
+  signal?.throwIfAborted();
 
   // Sort by complexity descending
   results.sort((a, b) => b.cyclomatic_complexity - a.cyclomatic_complexity);
