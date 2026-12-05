@@ -108,7 +108,7 @@ async function applyWrites(dbPath: string): Promise<void> {
   await applyIndexDeltaSqlite(dbPath, {
     replaced: [{ path: "src/f4.ts", symbols: [sym("src/f4.ts", "delta", 1, WT)], entry: entry("src/f4.ts", 1, 11) }],
     entries: [entry("src/f5.ts", 3, 12)],
-    removed: ["src/f6.ts"],
+    removed: ["src/f6.ts", "src/new.ts"],
     updatedAt: 123,
     meta: { extractor_version: { typescript: "9" }, workspaces: null },
   });

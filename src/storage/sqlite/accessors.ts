@@ -200,20 +200,19 @@ export async function applyIndexDeltaSqlite(dbPath: string, delta: IndexDelta): 
   }
   db.exec("BEGIN");
   try {
+    if (delta.removed.length > 0) {
+      const removedPaths = JSON.stringify(delta.removed);
+      // Mask the base paths in bulk and delete only local rows. The view triggers would copy
+      // every base symbol before deleting it.
+      if (isOverlayConnection(db)) {
+        db.prepare("INSERT OR IGNORE INTO main.overlay_masked(path) SELECT value FROM json_each(?)").run(removedPaths);
+      }
+      db.prepare("DELETE FROM main.symbols WHERE file IN (SELECT value FROM json_each(?))").run(removedPaths);
+      db.prepare("DELETE FROM main.files WHERE path IN (SELECT value FROM json_each(?))").run(removedPaths);
+    }
     const delSym = db.prepare("DELETE FROM symbols WHERE file = ?");
-    // Mask a removed path once, skipping the view triggers that copy base rows before deleting.
-    const maskRemoved = isOverlayConnection(db)
-      ? db.prepare("INSERT OR IGNORE INTO main.overlay_masked(path) VALUES (?)")
-      : undefined;
-    const delRemovedSymbols = db.prepare("DELETE FROM main.symbols WHERE file = ?");
-    const delRemovedFile = db.prepare("DELETE FROM main.files WHERE path = ?");
     const insSym = db.prepare(INSERT_SYMBOL_SQL);
     const insFile = db.prepare(insertFileSqlFor(db));
-    for (const path of delta.removed) {
-      maskRemoved?.run(path);
-      delRemovedSymbols.run(path);
-      delRemovedFile.run(path);
-    }
     for (const file of delta.replaced) {
       delSym.run(file.path);
       for (const sym of file.symbols) insSym.run(...(symbolToRow(sym) as never[]));
