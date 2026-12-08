@@ -1,64 +1,40 @@
+import { stepStripMachine } from "../../utils/source-stripper/machine.js";
+import { createContext } from "../../utils/source-stripper/state.js";
 import type { LexerContext } from "./context.js";
 
 export function readTemplateContent(context: LexerContext): string {
   const start = context.index;
-  const end = scanTemplate(context, [0]);
+  const end = scanTemplate(context, false);
   return context.source.slice(start, end);
 }
 
 /** Skip an interpolation starting immediately after its opening `${`. */
 export function skipTemplateInterpolation(context: LexerContext): void {
-  scanTemplate(context, [1]);
+  scanTemplate(context, true);
 }
 
-/** A zero frame is template text. A positive frame is interpolation brace depth. */
-function scanTemplate(context: LexerContext, frames: number[]): number {
-  while (context.index < context.length) {
-    const char = context.current();
-    const top = frames.length - 1;
-    const depth = frames[top]!;
-    if (depth === 0) {
-      if (char === "\\") {
-        advance(context);
-      } else if (char === "$" && context.peek() === "{") {
-        frames.push(1);
-        context.index += 2;
-        continue;
-      } else if (char === "`") {
-        frames.pop();
-        if (frames.length === 0) return context.index++;
-      }
-    } else if (char === "`") {
-      frames.push(0);
-    } else if (char === "{") {
-      frames[top] = depth + 1;
-    } else if (char === "}") {
-      if (depth === 1) {
-        frames.pop();
-        if (frames.length === 0) return context.index++;
-      } else {
-        frames[top] = depth - 1;
-      }
-    } else if (char === '"' || char === "'") {
-      skipExpressionString(context, char);
-      continue;
+function scanTemplate(context: LexerContext, interpolation: boolean): number {
+  const scanner = createContext(context.source);
+  scanner.i = context.index;
+  if (interpolation) {
+    scanner.braceDepth = 1;
+    scanner.templateStack.push({ braceDepth: 1 });
+  } else {
+    scanner.state = "template";
+  }
+
+  const exitState = interpolation ? "template" : "code";
+  let closed = false;
+  while (scanner.i < context.length) {
+    stepStripMachine(scanner);
+    if (scanner.state === exitState && scanner.templateStack.length === 0) {
+      closed = true;
+      break;
     }
-    if (context.index < context.length) advance(context);
   }
-  return context.index;
-}
-
-function advance(context: LexerContext): void {
-  if (context.current() === "\n") context.line++;
-  context.index++;
-}
-
-function skipExpressionString(context: LexerContext, quote: string): void {
-  context.index++;
-  while (context.index < context.length) {
-    const char = context.current();
-    advance(context);
-    if (char === quote) return;
-    if (char === "\\" && context.index < context.length) advance(context);
+  while (context.index < scanner.i) {
+    if (context.current() === "\n") context.line++;
+    context.index++;
   }
+  return closed ? scanner.i - 1 : scanner.i;
 }

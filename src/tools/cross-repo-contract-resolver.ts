@@ -8,7 +8,8 @@ import { extractOutboundCalls, type OutboundCall } from "./cross-repo-outbound-c
 /** Source extensions scanned for outbound consumer calls. */
 const CONSUMER_SOURCE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cts", ".mts"]);
 const MAX_SCAN_FILES_PER_REPO = 2000;
-const CONSUMER_SCAN_CONCURRENCY = 16;
+// Repo resolution is also parallel, so keep the per-repo read batch small.
+const CONSUMER_SCAN_CONCURRENCY = 4;
 const MAX_CACHED_FILES = 8000;
 const MAX_CACHEABLE_SOURCE_BYTES = 64 * 1024;
 const CONSUMER_CACHE_BUDGET = 16 * 1024 * 1024;

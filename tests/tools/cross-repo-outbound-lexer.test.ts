@@ -53,4 +53,15 @@ describe("findOutboundCalls lexer states", () => {
       { url_prefix: "/after", partial: false, method: "GET", line: 2 },
     ]);
   });
+
+  it.each([
+    ["block comment", "origin /* ` */"],
+    ["regex literal", "/`/.source"],
+  ])("does not mistake a backtick inside an interpolation %s for a template", (_kind, expression) => {
+    const source = "fetch(`${" + expression + "}/api/users`, { method: 'POST' });\nfetch('/after');";
+    expect(extractOutboundCalls(source, "client.ts")).toMatchObject([
+      { url_prefix: "/api/users", method: "POST" },
+      { url_prefix: "/after", method: "GET" },
+    ]);
+  });
 });
