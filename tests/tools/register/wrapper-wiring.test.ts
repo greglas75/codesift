@@ -514,7 +514,7 @@ describe("register wrapper wiring", () => {
   });
 
   // (3) tool_timeout telemetry is written to the usage log on a timeout.
-  it("logs a tool_timeout usage event when a timeout fires", async () => {
+  it("classifies the tool_timeout usage event as an error instead of a success", async () => {
     const handler: Handler = async () => { await sleep(60); return "late"; };
     const call = bind(fakeDef("__fake_telemetry_slow__", handler, { timeoutMs: 15 }));
 
@@ -541,6 +541,7 @@ describe("register wrapper wiring", () => {
     expect(found?.["repo"]).toBe(repoName);
     expect((found?.["args_summary"] as { timeout_ms?: number })?.timeout_ms).toBe(15);
     await sleep(80);
+    expect(found).toMatchObject({ error: true, error_class: "timeout" });
   });
 });
 

@@ -143,6 +143,14 @@ describe("classifyError", () => {
     ['Failed to parse "src/a.ts"', "parse_failed"],
     ["The operation was aborted due to timeout", "timeout"],
     ["symbol_name or symbol_names is required", "invalid_args"],
+    ['Cannot resolve relative path "src/a.ts": this connection carries no working directory', "missing_request_cwd"],
+    ["Regex pattern rejected: potential catastrophic backtracking (ReDoS)", "invalid_args"],
+    ["index child for /repo killed after 300000 ms without a result", "timeout"],
+    ["index child for /repo exited (SIGKILL) without a result — last stderr: Invalid argument", "worker_failed"],
+    ["Regex search worker exited before replying (1)", "worker_failed"],
+    ["index storage at /tmp/index.db is unreadable (SQLITE_BUSY): database is locked", "storage_busy"],
+    ['[codesift] index for local/repo is unreadable (SQLITE_CORRUPT): database disk image is malformed. Retry if the code is SQLITE_BUSY; otherwise run index_folder to rebuild.', "storage_failed"],
+    ["EACCES: permission denied, open '/tmp/registry.json'", "permission_denied"],
     ["something nobody has seen before", "other"],
   ])("classifies %j", (message, expected) => {
     expect(classifyError(message)).toBe(expected);
