@@ -1,4 +1,6 @@
 import { findOutboundCalls } from "./cross-repo-outbound-lexer.js";
+import { LexerContext } from "./cross-repo-outbound-lexer/context.js";
+import { skipTemplateInterpolation } from "./cross-repo-outbound-lexer/template-reader.js";
 
 /** A single detected outbound HTTP call from consumer source. */
 export interface OutboundCall {
@@ -38,18 +40,15 @@ function isInterpolationStart(value: string, index: number): boolean {
 }
 
 function findStaticSlash(value: string, start: number): number {
-  let depth = 0;
-  for (let index = start; index < value.length; index++) {
-    const char = value[index]!;
-    if (isInterpolationStart(value, index)) {
-      depth++;
-      index++;
-    } else if (char === "{" && depth > 0) {
-      depth++;
-    } else if (char === "}" && depth > 0) {
-      depth--;
-    } else if (char === "/" && depth === 0) {
-      return index;
+  const context = new LexerContext(value);
+  context.index = start;
+  while (context.index < context.length) {
+    if (isInterpolationStart(value, context.index)) {
+      context.index += 2;
+      skipTemplateInterpolation(context);
+    } else {
+      if (context.current() === "/") return context.index;
+      context.index++;
     }
   }
   return -1;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { findOutboundCalls } from "../../src/tools/cross-repo-outbound-lexer.js";
+import { extractOutboundCalls } from "../../src/tools/cross-repo-outbound-calls.js";
 
 describe("findOutboundCalls lexer states", () => {
   it.each([
@@ -42,6 +43,14 @@ describe("findOutboundCalls lexer states", () => {
     expect(findOutboundCalls(source)).toEqual([
       expect.objectContaining({ line: 1, urlLiteral: { kind: "template", raw: "${`inner-${value}`}/${/}/.source}/x" } }),
       expect.objectContaining({ line: 2, urlLiteral: { kind: "string", raw: "/after" } }),
+    ]);
+  });
+
+  it("ignores braces and slashes in nested template text when extracting a URL path", () => {
+    const source = "fetch(`${`https://example.com}/decoy/${id}`}/api/users`, { method: 'POST' });\nfetch('/after');";
+    expect(extractOutboundCalls(source, "client.ts")).toMatchObject([
+      { url_prefix: "/api/users", partial: true, method: "POST", line: 1 },
+      { url_prefix: "/after", partial: false, method: "GET", line: 2 },
     ]);
   });
 });

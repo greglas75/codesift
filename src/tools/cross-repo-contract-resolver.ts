@@ -1,3 +1,5 @@
+import { readFile, stat } from "node:fs/promises";
+import { extname, join } from "node:path";
 import type { RepoEndpoint } from "../types.js";
 import { adaptHonoContract, adaptNestInventory, adaptNextjsContract } from "./cross-repo-contract-adapters.js";
 import type { RepoContractData } from "./cross-repo-contract-types.js";
@@ -5,6 +7,32 @@ import { extractOutboundCalls, type OutboundCall } from "./cross-repo-outbound-c
 
 /** Source extensions scanned for outbound consumer calls. */
 const CONSUMER_SOURCE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cts", ".mts"]);
+const MAX_SCAN_FILES_PER_REPO = 2000;
+const CONSUMER_SCAN_CONCURRENCY = 16;
+const MAX_CACHED_FILES = 8000;
+const MAX_CACHEABLE_SOURCE_BYTES = 64 * 1024;
+
+const consumerCache = new Map<string, { fingerprint: string; calls: OutboundCall[] }>();
+
+async function readConsumerCalls(absolutePath: string): Promise<OutboundCall[]> {
+  const info = await stat(absolutePath, { bigint: true });
+  if (!info.isFile()) throw new Error("not a regular file");
+  const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  const cached = consumerCache.get(absolutePath);
+  consumerCache.delete(absolutePath);
+  if (cached?.fingerprint === fingerprint) {
+    consumerCache.set(absolutePath, cached);
+    return cached.calls;
+  }
+
+  const calls = extractOutboundCalls(await readFile(absolutePath, "utf-8"), absolutePath);
+  if (info.size <= MAX_CACHEABLE_SOURCE_BYTES) {
+    consumerCache.set(absolutePath, { fingerprint, calls });
+    const oldest = consumerCache.keys().next().value;
+    if (consumerCache.size > MAX_CACHED_FILES && oldest !== undefined) consumerCache.delete(oldest);
+  }
+  return calls;
+}
 
 /**
  * Default repo resolver: index summary → framework-detected producer
@@ -55,34 +83,42 @@ async function defaultRepoResolver(repo: string): Promise<RepoContractData> {
   // --- consumers: scan indexed source files for outbound fetch/axios/got calls,
   // in bounded-concurrency batches so a large repo does not serialize thousands
   // of awaited readFile calls (CQ17 — avoids per-call latency stacking).
-  const { readFile } = await import("node:fs/promises");
-  const { join, extname } = await import("node:path");
-  const scanFiles = scan.files.filter((fe) => CONSUMER_SOURCE_EXT.has(extname(fe.path)));
+  const scanFiles = [];
+  let truncated = false;
+  for (const file of scan.files) {
+    if (!CONSUMER_SOURCE_EXT.has(extname(file.path))) continue;
+    if (scanFiles.length === MAX_SCAN_FILES_PER_REPO) {
+      truncated = true;
+      repoWarnings.push(`repo "${repo}" consumer scan capped at ${MAX_SCAN_FILES_PER_REPO} source files`);
+      break;
+    }
+    scanFiles.push(file);
+  }
   const consumers: Array<OutboundCall & { repo: string }> = [];
-  const CONSUMER_SCAN_CONCURRENCY = 16;
   for (let b = 0; b < scanFiles.length; b += CONSUMER_SCAN_CONCURRENCY) {
     const batch = scanFiles.slice(b, b + CONSUMER_SCAN_CONCURRENCY);
     const scans = await Promise.all(batch.map(async (fe) => {
-      let src: string;
       try {
-        src = await readFile(join(scan.root, fe.path), "utf-8");
+        return { file: fe.path, calls: await readConsumerCalls(join(scan.root, fe.path)) };
       } catch (err: unknown) {
         return {
-          calls: [] as OutboundCall[],
           warning: `repo "${repo}" consumer scan failed for "${fe.path}": ${err instanceof Error ? err.message : String(err)}`,
         };
       }
-      return { calls: extractOutboundCalls(src, fe.path) };
     }));
     for (const scan of scans) {
       if (scan.warning) repoWarnings.push(scan.warning);
-      for (const call of scan.calls) consumers.push({ ...call, repo });
+      if (scan.calls) {
+        for (const call of scan.calls) consumers.push({ ...call, file: scan.file, repo });
+      }
     }
   }
 
-  return repoWarnings.length > 0
-    ? { producers, consumers, indexed: true, warnings: repoWarnings }
-    : { producers, consumers, indexed: true };
+  return {
+    producers, consumers, indexed: true,
+    ...(repoWarnings.length > 0 ? { warnings: repoWarnings } : {}),
+    ...(truncated ? { truncated: true } : {}),
+  };
 }
 
 export { defaultRepoResolver };
