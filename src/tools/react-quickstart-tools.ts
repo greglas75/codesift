@@ -135,7 +135,7 @@ export async function reactQuickstart(
     { name: "context-provider-value-via-variable", severity: "warning" },
     { name: "context-provider-value-inline-destructured", severity: "warning" },
     { name: "react-lazy-no-suspense-same-file", severity: "style" },
-    { name: "rsc-non-serializable-prop-deep", severity: "critical" },
+    { name: "rsc-non-serializable-prop-deep", severity: "warning" },
     { name: "error-boundary-incomplete", severity: "warning" },
   ];
   const scanResults = await Promise.all(
@@ -162,7 +162,7 @@ export async function reactQuickstart(
     "derived-state-reducer", "derived-state-custom-setter",
     "stale-closure-toggle", "stale-closure-broken-functional",
     "context-provider-value-via-variable", "context-provider-value-inline-destructured",
-    "error-boundary-incomplete",
+    "error-boundary-incomplete", "rsc-non-serializable-prop-deep",
   ]);
   for (const r of hits) {
     if (r.severity === "warning" && !tier5WarningPatterns.has(r.pattern) && critical_issues.length < 10) {

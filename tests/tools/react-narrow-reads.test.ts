@@ -17,6 +17,7 @@ import { traceComponentTree } from "../../src/tools/react-component-tree-tools.j
 import { analyzeHooks } from "../../src/tools/react-hooks-tools.js";
 import { analyzeRenders } from "../../src/tools/react-render-tools.js";
 import { reactQuickstart } from "../../src/tools/react-quickstart-tools.js";
+import { BUILTIN_PATTERNS } from "../../src/tools/pattern-tools.js";
 import { auditCompilerReadiness } from "../../src/tools/react-compiler-tools.js";
 import { analyzeContextGraph, buildContextGraph } from "../../src/tools/react-context-tools.js";
 import { REACT_TOOL_ENTRIES } from "../../src/register-tool-groups/react.js";
@@ -52,7 +53,7 @@ export function App() {
   const theme = useTheme();
   return (
     <ThemeContext.Provider value={theme}>
-      <Card />
+      <Card data={new Error("example")} value={new URL("https://example.test")} />
     </ThemeContext.Provider>
   );
 }
@@ -150,6 +151,15 @@ describe("React tools read narrowly from a real index", () => {
     expect(result.total_components).toBe(3);
     const withTests = await auditCompilerReadiness(repo, { include_tests: true });
     expect(withTests.total_components).toBe(4);
+  });
+
+  it("treats potential RSC constructor-prop hits as warnings, not critical findings", async () => {
+    const pattern = "rsc-non-serializable-prop-deep";
+    const quickstart = await reactQuickstart(repo);
+
+    expect(quickstart.warnings).toContainEqual(expect.objectContaining({ pattern, severity: "warning" }));
+    expect(quickstart.critical_issues.map((issue) => issue.pattern)).not.toContain(pattern);
+    expect(BUILTIN_PATTERNS[pattern]?.severity).toBe("warning");
   });
 
   it("analyze_context_graph streams to the graph the full symbol array gives", async () => {
