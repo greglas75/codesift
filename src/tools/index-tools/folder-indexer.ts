@@ -31,6 +31,7 @@ import { setupWatcher, retireWatcherOfOtherRoot } from "./watcher.js";
 import { validateAndMergeFolderWalk } from "./folder-merge.js";
 import type { IndexFolderResult } from "./types.js";
 import {
+  notifyIndexProgress,
   runEmbeddingChildProcess,
   runIndexChild,
   shouldIndexOutOfProcess,
@@ -169,7 +170,7 @@ function indexFolderInChild(
     if (options?.watch !== false) joined.wants.watch = true;
     if (options?.onProgress) {
       joined.progress.listeners.add(options.onProgress);
-      options.onProgress(joined.progress.latest);
+      notifyIndexProgress(options.onProgress, joined.progress.latest);
     }
     return joined.promise;
   }
@@ -180,7 +181,7 @@ function indexFolderInChild(
   if (options?.onProgress) progress.listeners.add(options.onProgress);
   const reportProgress = (message: string) => {
     progress.latest = message;
-    for (const listener of progress.listeners) listener(message);
+    for (const listener of progress.listeners) notifyIndexProgress(listener, message);
   };
   reportProgress(progress.latest);
   const run = prev
@@ -401,6 +402,7 @@ export async function indexFolder(
 
   const config = loadConfig();
   const startTime = Date.now();
+  const progress = (message: string) => notifyIndexProgress(options?.onProgress, message);
 
   const indexPath = getIndexPath(config.dataDir, rootPath);
 
@@ -421,7 +423,7 @@ export async function indexFolder(
     if (discarded) console.error(`[codesift] ${repoName}: overlay index lost its base — seeding it again`);
     if (!alreadyIndexed || discarded) {
       const { seedWorktreeIndexFromParent } = await import("./worktree-seed.js");
-      options?.onProgress?.("Checking for a reusable worktree seed");
+      progress("Checking for a reusable worktree seed");
       const seed = await seedWorktreeIndexFromParent(rootPath, repoName, indexPath);
       if (seed.seeded) {
         const distance = seed.donor_distance !== undefined ? `, ${seed.donor_distance} commit(s) back` : "";
@@ -435,7 +437,7 @@ export async function indexFolder(
           `(${seed.files} files, ${seed.symbols} symbols${vectors}) — bringing it to this tree's HEAD…`,
         );
         const { catchUpSeededWorktree } = await import("./worktree-seed.js");
-        options?.onProgress?.("Catching up seeded worktree");
+        progress("Catching up seeded worktree");
         const caught = await catchUpSeededWorktree(
           rootPath,
           repoName,
@@ -501,7 +503,7 @@ export async function indexFolder(
   // (huge monorepos, vendored data sets) before they OOM the process — see
   // DEFAULT_MAX_FILES rationale above.
   const maxFiles = options?.max_files ?? getDefaultMaxFiles();
-  options?.onProgress?.("Walking source files");
+  progress("Walking source files");
   const files = await walkDirectory(rootPath, {
     includePaths: options?.include_paths,
     excludePatterns,
@@ -520,7 +522,7 @@ export async function indexFolder(
   }
 
   // mtime-based incremental: skip files unchanged since last index
-  options?.onProgress?.(`Checking ${files.length} files for changes`);
+  progress(`Checking ${files.length} files for changes`);
   const existing = await loadIndex(indexPath);
   // An overlay (worktree-overlay.ts) is written back as the files this walk changed, not as a whole
   // index — which would mask every base path and make it a full copy again (overlay-delta.ts).
@@ -670,7 +672,7 @@ export async function indexFolder(
   }
 
   // Parse only changed/new files
-  options?.onProgress?.(`Parsing ${filesToParse.length} changed files`);
+  progress(`Parsing ${filesToParse.length} changed files`);
   const { symbols: parsedSymbols, fileEntries: parsedEntries, shas: parsedShas, failed: parseFailed } = await parseFiles(filesToParse, rootPath, repoName);
   const symbols = [...keptSymbols, ...parsedSymbols];
   const fileEntries = [...keptEntries, ...parsedEntries];
@@ -731,7 +733,7 @@ export async function indexFolder(
   // Built here (not before the guard) so a rejected_partial early-return leaves
   // the previous in-memory BM25 index intact rather than swapping in a partial.
   const bm25Started = Date.now();
-  options?.onProgress?.("Building search index");
+  progress("Building search index");
   const bm25 = await buildBM25IndexYielding(mergedSymbols);
   const bm25BuildMs = Date.now() - bm25Started;
   // A native index is cached store-backed — the same Rust index without the JS map of every symbol
@@ -770,7 +772,7 @@ export async function indexFolder(
   // Source-complete only when this run parsed every file it is about to store. The mtime reuse
   // path above keeps symbols from the previous index for unchanged files, and those carry
   // whatever an older schema left behind — so a partial re-parse must not clear the lossy marker.
-  options?.onProgress?.("Saving index");
+  progress("Saving index");
   if (overlayPlan && deltaFits(overlayPlan, mergedEntries.length)) {
     await applyIndexDelta(indexPath, {
       ...overlayPlan.delta,

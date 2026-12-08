@@ -238,7 +238,8 @@ result if it finishes within five seconds. Otherwise it returns `status: "runnin
 with a `job_id` and current stage. Use `background: true` to get the handle immediately.
 Poll with `index_folder({ job_id })` until the status is `completed` (with the usual
 index result) or `failed` (with an error). Keep polling the same daemon. Handles do not
-survive a restart, and finished handles are retained for up to an hour.
+survive a restart. Finished handles expire after an hour or sooner if the daemon
+needs room in its 128-job registry.
 
 | Category | Tools |
 |----------|-------|

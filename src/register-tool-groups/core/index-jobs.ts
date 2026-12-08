@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { notifyIndexProgress } from "../../tools/index-tools/out-of-process.js";
 import type { IndexFolderResult } from "../../tools/index-tools/types.js";
 import type { ToolProgress } from "../shared.js";
 
-export const INDEX_INLINE_WAIT_MS = 5_000;
+const INLINE_WAIT_MS = 5_000;
 const RETAIN_COMPLETED_MS = 60 * 60_000;
 const MAX_JOBS = 128;
 
@@ -15,11 +16,13 @@ type JobStatus = { job_id: string } & (
 interface Job {
   state: JobStatus;
   expiresAt: number;
+  finished: Promise<IndexFolderResult>;
+  listeners: Set<ToolProgress>;
 }
 
-// The daemon builds a new MCP server per HTTP request. Polls must reach the same process-level
-// registry, not the server instance (or the transport) that received the original call.
+// The stateless daemon builds a new MCP server per request. Jobs belong to the process.
 const jobs = new Map<string, Job>();
+const running = new Map<string, Job>();
 
 export function getIndexJob(id: string): JobStatus {
   const job = jobs.get(id);
@@ -32,75 +35,78 @@ export function getIndexJob(id: string): JobStatus {
 
 function makeRoom(): void {
   const now = Date.now();
+  let oldest: Job | undefined;
   for (const [id, job] of jobs) {
     if (job.expiresAt <= now) jobs.delete(id);
+    else if (job.expiresAt < (oldest?.expiresAt ?? Infinity)) oldest = job;
   }
   if (jobs.size < MAX_JOBS) return;
-  for (const [id, job] of jobs) {
-    if (job.state.status === "running") continue;
-    jobs.delete(id);
-    return;
-  }
-  throw new Error("Too many active index jobs. Poll an existing job or retry after one finishes.");
+  if (!oldest) throw new Error("Too many active index jobs. Poll an existing job or retry after one finishes.");
+  jobs.delete(oldest.state.job_id);
+}
+
+function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFolderResult>): Job {
+  makeRoom();
+  const id = randomUUID();
+  const listeners = new Set<ToolProgress>();
+  const complete = (state: JobStatus) => {
+    job.state = state;
+    job.expiresAt = Date.now() + RETAIN_COMPLETED_MS;
+    running.delete(key);
+  };
+  const finished = Promise.resolve().then(() => run((stage) => {
+    if (job.state.status !== "running" || job.state.stage === stage) return;
+    job.state = { ...job.state, stage };
+    for (const listener of listeners) notifyIndexProgress(listener, stage);
+  })).then(
+    (result) => {
+      complete({ job_id: id, status: "completed", result });
+      return result;
+    },
+    (err: unknown) => {
+      complete({ job_id: id, status: "failed", error: err instanceof Error ? err.message : String(err) });
+      throw err;
+    },
+  );
+  // A background job may have no inline client to catch the rejection.
+  void finished.catch(() => undefined);
+  const job: Job = {
+    state: {
+      job_id: id, status: "running", stage: "Waiting for an index worker",
+      hint: "Poll index_folder with this job_id and no path.",
+    },
+    expiresAt: Infinity, finished, listeners,
+  };
+  jobs.set(id, job);
+  running.set(key, job);
+  return job;
 }
 
 export async function runIndexJob(
+  key: string,
   run: (progress: ToolProgress) => Promise<IndexFolderResult>,
   background: boolean,
   progress: ToolProgress | undefined,
 ): Promise<IndexFolderResult | JobStatus> {
-  makeRoom();
-  const job_id = randomUUID();
-  const job: Job = {
-    state: {
-      job_id,
-      status: "running",
-      stage: "Waiting for an index worker",
-      hint: "Poll index_folder with this job_id and no path.",
-    },
-    expiresAt: Infinity,
-  };
-  jobs.set(job_id, job);
+  const job = running.get(key) ?? startJob(key, run);
+  if (background) return job.state;
 
-  let inlineProgress = progress;
-  const finished = Promise.resolve().then(() => run((stage) => {
-    if (job.state.status === "running") job.state.stage = stage;
-    inlineProgress?.(stage);
-  })).then(
-    (result) => {
-      job.state = { job_id, status: "completed", result };
-      job.expiresAt = Date.now() + RETAIN_COMPLETED_MS;
-      return result;
-    },
-    (err: unknown) => {
-      job.state = { job_id, status: "failed", error: err instanceof Error ? err.message : String(err) };
-      job.expiresAt = Date.now() + RETAIN_COMPLETED_MS;
-      throw err;
-    },
-  );
-
+  const detached = Symbol("detached");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (background) {
-      // There is no longer a waiting request to catch errors. The job still records failure.
-      void finished.catch(() => undefined);
-      return job.state;
+    if (progress && job.state.status === "running") {
+      job.listeners.add(progress);
+      notifyIndexProgress(progress, job.state.stage);
     }
-    const detached = Symbol("detached");
     const result = await Promise.race([
-      finished,
+      job.finished,
       new Promise<typeof detached>((resolve) => {
-        timer = setTimeout(resolve, INDEX_INLINE_WAIT_MS, detached).unref();
+        timer = setTimeout(resolve, INLINE_WAIT_MS, detached).unref();
       }),
     ]);
-    if (result === detached) return job.state;
-    jobs.delete(job_id);
-    return result;
-  } catch (err) {
-    jobs.delete(job_id);
-    throw err;
+    return result === detached ? job.state : result;
   } finally {
-    inlineProgress = undefined;
+    if (progress) job.listeners.delete(progress);
     clearTimeout(timer);
   }
 }

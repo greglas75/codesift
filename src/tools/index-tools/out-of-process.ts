@@ -155,6 +155,14 @@ export interface IndexChildResponse {
   report: IndexFolderReport;
 }
 
+/** Progress observers are best-effort and must not interfere with index writes or adoption. */
+export function notifyIndexProgress(listener: ((message: string) => void) | undefined, message: string): void {
+  if (!listener) return;
+  try {
+    void Promise.resolve(listener(message)).catch(() => undefined);
+  } catch { /* An observer may have disconnected. */ }
+}
+
 /**
  * Run indexFolder in a child and return what it returned.
  *
@@ -237,7 +245,7 @@ function spawnIndexChild(
     );
 
     child.on("message", (message) => {
-      if (typeof message === "string") onProgress?.(message);
+      if (typeof message === "string") notifyIndexProgress(onProgress, message);
     });
     let stdout = "";
     let stderrTail = "";

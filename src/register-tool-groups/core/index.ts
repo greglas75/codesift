@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { z, zBool, lazySchema, OutputSchemas, detectAutoLoadToolsCached, enableToolByName, type ToolDefinitionEntry, type ToolProgress } from "../shared.js";
 import { indexFolder, indexFile, indexRepo, listAllRepos, invalidateCache } from "../deps.js";
 import { invalidateResponseCache } from "../../server-helpers.js";
@@ -50,7 +51,11 @@ export const CORE_INDEX_TOOL_ENTRIES: ToolDefinitionEntry[] = [
       }
       if (typeof path !== "string") throw new Error("Pass path to index a folder, or job_id to poll.");
       const run = (report?: ToolProgress) => indexAndEnableTools(path, args, report);
-      if (shouldIndexOutOfProcess()) return runIndexJob(run, background === true, progress);
+      if (shouldIndexOutOfProcess()) {
+        // Scoped runs and watcher preferences can differ even when the requested path is the same.
+        const key = JSON.stringify([resolve(path), args.include_paths, args.max_files, args.watch !== false]);
+        return runIndexJob(key, run, background === true, progress);
+      }
       if (background === true) throw new Error("Background indexing requires daemon child indexing.");
       return run(progress);
     },

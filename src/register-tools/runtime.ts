@@ -495,7 +495,7 @@ function openToolProgress(request: ServerContext["mcpReq"] | undefined) {
   // A single analysis gate can run longer than the client's idle budget. Report elapsed
   // time beside the last real milestone, with no fabricated total or percentage.
   const heartbeat = setInterval(() => {
-    if (stage) send(`${stage} (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
+    if (stage) send(`Still running after ${Math.floor((performance.now() - started) / 1000)}s. Last update: ${stage}`);
   }, 30_000).unref();
   return {
     report(message: string) {
@@ -538,7 +538,7 @@ export function registerToolDefinition(
 
   // Opt-in memoization INSIDE the timeout: a timeout marker is never cached, and
   // work abandoned by the client-facing timeout still populates the cache.
-  const cached: CachedHandler<[Record<string, unknown>], ToolResponse> | null =
+  const cached: CachedHandler<[Record<string, unknown>, ToolProgress?], ToolResponse> | null =
     tool.cacheable === true
       ? withCache(
           base,
@@ -556,11 +556,10 @@ export function registerToolDefinition(
   // telemetry (and marks the response) that the base would have recorded.
   const cacheableBase: typeof base = cached
     ? async (args, progress) => {
-        // A progress-requesting caller must own its stream rather than joining another request
-        // whose in-flight notifications are routed to a different progress token.
-        if (progress) return base(args, progress);
         const wasHit = cached.has(args);
-        const res = await cached(args);
+        // Joined callers get their own keep-alive while the owner reports the live stages.
+        if (wasHit) progress?.("Reusing an identical analysis");
+        const res = await cached(args, progress);
         if (!wasHit) return res;
         recordOuterCacheHit(tool.name, args, res);
         return withCachedMarker(res);
@@ -587,7 +586,7 @@ export function registerToolDefinition(
       // under, so the eviction below would silently miss on exactly the calls that
       // omit `repo` — the common case.
       const progress = tool.reportsProgress ? openToolProgress(ctx?.mcpReq) : undefined;
-      const keyArgs: Record<string, unknown> | null = cached && !progress ? { ...callArgs } : null;
+      const keyArgs: Record<string, unknown> | null = cached ? { ...callArgs } : null;
       const res = await timed(callArgs, progress?.report).finally(() => progress?.close());
       if (isTimeoutResult(res)) {
         // The abandoned call's promise is still sitting in the cache under its key.
