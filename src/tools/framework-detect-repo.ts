@@ -10,8 +10,7 @@ import { findRepoSymbols, getIndexSummary, streamRepoSymbols } from "./index-too
  * `detectFrameworks` (file list + the first 200 symbols' source) and, for Hono, to find the first
  * symbol containing `new Hono(`. The summary carries `getCodeIndex`'s null semantics (unknown or
  * stale → null) and runs the freshness check once; the reads after it skip it. Rows come back in
- * rowid order. For contract producers, also check source candidates after the sample so a late
- * Hono or NestJS entry point is not mistaken for an absent framework.
+ * rowid order. Cross-repo contract discovery opts into a producer search beyond the sample.
  */
 export interface RepoFrameworkScan {
   root: string;
@@ -19,7 +18,10 @@ export interface RepoFrameworkScan {
   frameworks: Set<Framework>;
 }
 
-export async function detectRepoFrameworks(repo: string): Promise<RepoFrameworkScan | null> {
+export async function detectRepoFrameworks(
+  repo: string,
+  opts?: { findLateProducers?: boolean },
+): Promise<RepoFrameworkScan | null> {
   const summary = await getIndexSummary(repo);
   if (!summary) return null;
   const sample = await findRepoSymbols(
@@ -28,7 +30,9 @@ export async function detectRepoFrameworks(repo: string): Promise<RepoFrameworkS
     { skipFreshness: true },
   );
   const frameworks = detectFrameworks({ files: summary.files, symbols: sample });
-  if (summary.symbol_count > FRAMEWORK_SOURCE_SAMPLE) await detectLateProducers(repo, frameworks);
+  if (opts?.findLateProducers && summary.symbol_count > FRAMEWORK_SOURCE_SAMPLE) {
+    await detectLateProducers(repo, frameworks);
+  }
   return { root: summary.root, files: summary.files, frameworks };
 }
 

@@ -112,6 +112,23 @@ describe("defaultRepoResolver", () => {
     expect(edited.consumers.map((call) => call.url_prefix)).toEqual(["/after-edit"]);
   });
 
+  it("evicts older files rather than retaining arbitrarily many large scan results", async () => {
+    const paths = Array.from({ length: 130 }, (_, i) => `dense-${i}.ts`);
+    const source = 'fetch("/orders");'.padEnd(64 * 1024, " ");
+    await Promise.all(paths.map((path) => writeFile(join(fixtureRoot, path), source)));
+    getCodeIndexMock.mockResolvedValue(makeIndex(fixtureRoot, ["dense-0.ts"]));
+    await defaultRepoResolver("web");
+    getCodeIndexMock.mockResolvedValue(makeIndex(fixtureRoot, paths.slice(1)));
+    await defaultRepoResolver("web");
+    vi.mocked(readFile).mockClear();
+    getCodeIndexMock.mockResolvedValue(makeIndex(fixtureRoot, ["dense-0.ts", "dense-129.ts"]));
+
+    const result = await defaultRepoResolver("web");
+
+    expect(result.consumers.map((call) => call.file)).toEqual(["dense-0.ts", "dense-129.ts"]);
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(join(fixtureRoot, "dense-0.ts"), "utf-8");
+  });
+
   it("scans every supported source file across consumer batches and ignores other extensions", async () => {
     const sourcePaths = Array.from({ length: 17 }, (_, i) => `client-${i}.ts`);
     for (const [i, path] of sourcePaths.entries()) {
@@ -127,6 +144,7 @@ describe("defaultRepoResolver", () => {
       sourcePaths.map((_, i) => `/endpoint-${i}`),
     );
     expect(result.consumers.every((call) => call.repo === "web")).toBe(true);
+    expect(result.truncated).toBeUndefined();
   });
 
   it("warns when an indexed consumer file cannot be read", async () => {

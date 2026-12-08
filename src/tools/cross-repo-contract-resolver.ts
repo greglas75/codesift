@@ -11,25 +11,41 @@ const MAX_SCAN_FILES_PER_REPO = 2000;
 const CONSUMER_SCAN_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 8000;
 const MAX_CACHEABLE_SOURCE_BYTES = 64 * 1024;
+const CONSUMER_CACHE_BUDGET = 16 * 1024 * 1024;
 
-const consumerCache = new Map<string, { fingerprint: string; calls: OutboundCall[] }>();
+const consumerCache = new Map<string, { fingerprint: string; weight: number; calls: OutboundCall[] }>();
+let consumerCacheWeight = 0;
+
+function cacheConsumerCalls(path: string, fingerprint: string, sourceLength: number, calls: OutboundCall[]): void {
+  // URL slices can retain their source string. Budget for it as well as the result objects.
+  const weight = 2 * (path.length + sourceLength) + 256 * (calls.length + 1);
+  if (weight > CONSUMER_CACHE_BUDGET) return;
+  consumerCacheWeight -= consumerCache.get(path)?.weight ?? 0;
+  consumerCache.delete(path);
+  consumerCache.set(path, { fingerprint, weight, calls });
+  consumerCacheWeight += weight;
+  for (const [oldest, entry] of consumerCache) {
+    if (consumerCacheWeight <= CONSUMER_CACHE_BUDGET && consumerCache.size <= MAX_CACHED_FILES) break;
+    consumerCache.delete(oldest);
+    consumerCacheWeight -= entry.weight;
+  }
+}
 
 async function readConsumerCalls(absolutePath: string): Promise<OutboundCall[]> {
   const info = await stat(absolutePath, { bigint: true });
   if (!info.isFile()) throw new Error("not a regular file");
   const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   const cached = consumerCache.get(absolutePath);
-  consumerCache.delete(absolutePath);
   if (cached?.fingerprint === fingerprint) {
+    consumerCache.delete(absolutePath);
     consumerCache.set(absolutePath, cached);
     return cached.calls;
   }
 
-  const calls = extractOutboundCalls(await readFile(absolutePath, "utf-8"), absolutePath);
+  const source = await readFile(absolutePath, "utf-8");
+  const calls = extractOutboundCalls(source, absolutePath);
   if (info.size <= MAX_CACHEABLE_SOURCE_BYTES) {
-    consumerCache.set(absolutePath, { fingerprint, calls });
-    const oldest = consumerCache.keys().next().value;
-    if (consumerCache.size > MAX_CACHED_FILES && oldest !== undefined) consumerCache.delete(oldest);
+    cacheConsumerCalls(absolutePath, fingerprint, source.length, calls);
   }
   return calls;
 }
@@ -41,7 +57,7 @@ async function readConsumerCalls(absolutePath: string): Promise<OutboundCall[]> 
  */
 async function defaultRepoResolver(repo: string): Promise<RepoContractData> {
   const { detectRepoFrameworks } = await import("./framework-detect-repo.js");
-  const scan = await detectRepoFrameworks(repo);
+  const scan = await detectRepoFrameworks(repo, { findLateProducers: true });
   if (!scan) return { producers: [], consumers: [], indexed: false };
 
   const frameworks = scan.frameworks;
@@ -55,8 +71,8 @@ async function defaultRepoResolver(repo: string): Promise<RepoContractData> {
   const producerJobs: Array<[string, () => Promise<RepoEndpoint[]>]> = [];
   if (frameworks.has("hono")) {
     producerJobs.push(["hono", async () => {
-      const { extractApiContract } = await import("./hono-api-contract.js");
-      return adaptHonoContract(repo, await extractApiContract(repo, undefined, "summary"));
+      const { extractRepoHonoContract } = await import("./hono-api-contract.js");
+      return adaptHonoContract(repo, await extractRepoHonoContract(repo, scan, undefined, "summary"));
     }]);
   }
   if (frameworks.has("nestjs")) {
