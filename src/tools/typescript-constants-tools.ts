@@ -59,6 +59,7 @@ export async function resolveTypeScriptConstantValue(
     fileCache: new Map(),
     retiredTrees: [],
     normalizedPathMap: buildNormalizedPathMap(index),
+    indexedPaths: new Set(index.files.map(({ path }) => path)),
     visited: new Set(),
     maxDepth: options?.max_depth ?? MAX_DEFAULT_DEPTH,
   };

@@ -50,6 +50,7 @@ export interface ResolutionState {
   fileCache: Map<string, TypeScriptFileContext | null>;
   retiredTrees: TSTree[];
   normalizedPathMap: Map<string, string>;
+  indexedPaths: ReadonlySet<string>;
   visited: Set<string>;
   maxDepth: number;
 }

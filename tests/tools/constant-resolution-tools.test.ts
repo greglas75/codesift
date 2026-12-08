@@ -94,6 +94,19 @@ export function fetch(url = DEFAULT_URL, retries = CONFIG.retries, enabled = fal
     });
   });
 
+  it("follows the nearest tsconfig paths alias to an indexed TypeScript constant", async () => {
+    const repo = await writeFixture({
+      "tsconfig.json": '{"compilerOptions":{"paths":{"@config/*":["./src/*"]}}}',
+      "src/settings/index.ts": 'export const RETRIES = 7;',
+      "src/use.ts": 'import { RETRIES } from "@config/settings"; export const LIMIT = RETRIES;',
+    });
+
+    const result = await resolveTypeScriptConstantValue(repo, "LIMIT");
+
+    expect(result.matches[0]).toMatchObject({ resolved: true, value: 7, value_kind: "integer" });
+    expect(result.matches[0]?.alias_chain.at(-1)).toMatchObject({ file: "src/settings/index.ts", name: "RETRIES" });
+  });
+
   it("resolves TypeScript function default parameters through imports and object properties", async () => {
     const repo = await createProject();
 
