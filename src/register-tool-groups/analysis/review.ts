@@ -64,6 +64,7 @@ export const REVIEW_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 3709, definition: {
     name: "audit_scan",
+    reportsProgress: true,
     timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     cacheable: true,
     category: "analysis",
@@ -75,13 +76,13 @@ export const REVIEW_TOOL_ENTRIES: ToolDefinitionEntry[] = [
       include_tests: zBool().describe("Include test files (default: false)"),
       checks: z.string().optional().describe("Comma-separated CQ gates to check (default: all). E.g. 'CQ8,CQ11,CQ14'"),
     })),
-    handler: async (args) => {
+    handler: async (args, progress) => {
       const checks = args.checks ? (args.checks as string).split(",").map(s => s.trim()) : undefined;
       const opts: AuditScanOptions = {};
       if (args.file_pattern) opts.file_pattern = args.file_pattern as string;
       if (args.include_tests) opts.include_tests = args.include_tests as boolean;
       if (checks) opts.checks = checks;
-      const result = await auditScan(args.repo as string, opts);
+      const result = await auditScan(args.repo as string, opts, progress);
       return formatAuditScan(result);
     },
   } },

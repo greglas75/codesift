@@ -163,7 +163,7 @@ export const INDEX_MUTATING_TOOLS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /** Drop every cached response. Called after an indexing tool runs. */
-function invalidateResponseCache(): void {
+export function invalidateResponseCache(): void {
   responseCache.clear();
 }
 
@@ -381,7 +381,8 @@ export function wrapTool<T>(
         // search/symbol reads see fresh data. Without this, the 30s-5min
         // TTL would serve stale results after an edit.
         if (INDEX_MUTATING_TOOLS.has(toolName)) {
-          invalidateResponseCache();
+          // index_folder can return early or poll a job; its handler invalidates on actual completion.
+          if (toolName !== "index_folder") invalidateResponseCache();
         } else if (!bypassCache && !incomplete) {
           setCache(cacheKey, text);
         }

@@ -232,6 +232,15 @@ Output goes to `.codesift/wiki/` in the repo root. Includes markdown pages with 
 
 When running as an MCP server, CodeSift exposes 51 core tools directly. The remaining 95 niche tools are discoverable via `discover_tools` and `describe_tools`, or via `plan_turn` which routes a natural-language task to the best-fit tools and auto-reveals any hidden ones.
 
+`index_folder` and `audit_scan` send stage updates when the MCP request supplies
+`params._meta.progressToken`. On the shared daemon, `index_folder` returns its usual
+result if it finishes within five seconds. Otherwise it returns `status: "running"`
+with a `job_id` and current stage. Use `background: true` to get the handle immediately.
+Poll with `index_folder({ job_id })` until the status is `completed` (with the usual
+index result) or `failed` (with an error). Keep polling the same daemon. Handles do not
+survive a restart. Finished handles expire after an hour or sooner if the daemon
+needs room in its 128-job registry.
+
 | Category | Tools |
 |----------|-------|
 | **Indexing** | `index_folder` (mtime skip, dirty propagation), `index_repo`, `index_file` (single-file reindex, 9ms), `list_repos`, `invalidate_cache` |

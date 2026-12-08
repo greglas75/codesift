@@ -1,16 +1,34 @@
-import { z, zBool, lazySchema, OutputSchemas, detectAutoLoadToolsCached, enableToolByName, type ToolDefinitionEntry } from "../shared.js";
+import { resolve } from "node:path";
+import { z, zBool, lazySchema, OutputSchemas, detectAutoLoadToolsCached, enableToolByName, type ToolDefinitionEntry, type ToolProgress } from "../shared.js";
 import { indexFolder, indexFile, indexRepo, listAllRepos, invalidateCache } from "../deps.js";
+import { invalidateResponseCache } from "../../server-helpers.js";
+import { shouldIndexOutOfProcess } from "../../tools/index-tools/out-of-process.js";
 import { zJsonArray } from "./schema.js";
+import { getIndexJob, runIndexJob } from "./index-jobs.js";
+
+async function indexAndEnableTools(path: string, options: Parameters<typeof indexFolder>[1], progress?: ToolProgress) {
+  const result = await indexFolder(path, { ...options, onProgress: progress });
+  invalidateResponseCache();
+  // Auto-enable framework tools based on indexed path (not CWD).
+  try {
+    const toEnable = await detectAutoLoadToolsCached(path);
+    for (const name of toEnable) enableToolByName(name);
+  } catch { /* best-effort — non-fatal */ }
+  return result;
+}
 
 export const CORE_INDEX_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // --- Indexing ---
   { order: 1154, definition: {
     name: "index_folder",
+    reportsProgress: true,
     category: "indexing",
     searchHint: "index local folder directory project parse symbols",
-    description: "Index a local folder, extracting symbols and building the search index",
+    description: "Index a local folder, extracting symbols and building the search index. If the daemon returns a running job, call index_folder with just job_id until it reports completed or failed.",
     schema: lazySchema(() => ({
-      path: z.string().describe("Absolute path to the folder to index"),
+      path: z.string().min(1).optional().describe("Absolute path to the folder to index. Required unless polling a job_id."),
+      job_id: z.uuid().optional().describe("Poll a running or recently completed daemon index job instead of indexing a path."),
+      background: zBool().describe("Return a job handle immediately instead of waiting briefly for the result. Only available with daemon child indexing."),
       incremental: zBool().describe("Only re-index changed files"),
       include_paths: z.union([
         z.array(z.string().trim().min(1)),
@@ -19,19 +37,27 @@ export const CORE_INDEX_TOOL_ENTRIES: ToolDefinitionEntry[] = [
       max_files: z.number().int().positive().optional().describe("Cap on files indexed. Default 50000 (or CODESIFT_MAX_FILES env). Walker stops at this count and returns partial results — protects against OOM on huge repos. Use include_paths to scope instead of raising this for large vendored trees."),
       watch: zBool().describe("Whether to set up a chokidar file watcher for incremental updates after indexing. Default true. Pass false for bulk/CI indexing scenarios — file watchers consume system file descriptors (1+ per repo on macOS FSEvents); indexing many repos with watchers active can exhaust the system file table (ENFILE)."),
     })),
-    handler: async (args) => {
-      const result = await indexFolder(args.path as string, {
+    handler: async (args, progress) => {
+      const { path, job_id: jobId, background } = args;
+      if (typeof jobId === "string") {
+        if (path !== undefined) throw new Error("Pass either path or job_id, not both.");
+        return getIndexJob(jobId);
+      }
+      if (typeof path !== "string") throw new Error("Pass path to index a folder, or job_id to poll.");
+      const options = {
         incremental: args.incremental as boolean | undefined,
         include_paths: args.include_paths as string[] | undefined,
         max_files: args.max_files as number | undefined,
-        watch: args.watch as boolean | undefined,
-      });
-      // Auto-enable framework tools based on indexed path (not CWD)
-      try {
-        const toEnable = await detectAutoLoadToolsCached(args.path as string);
-        for (const name of toEnable) enableToolByName(name);
-      } catch { /* best-effort — non-fatal */ }
-      return result;
+        watch: args.watch !== false,
+      };
+      const run = (report?: ToolProgress) => indexAndEnableTools(path, options, report);
+      if (shouldIndexOutOfProcess()) {
+        // Scoped runs and watcher preferences can differ even when the requested path is the same.
+        const key = JSON.stringify([resolve(path), options]);
+        return runIndexJob(key, run, background === true, progress);
+      }
+      if (background === true) throw new Error("Background indexing requires daemon child indexing.");
+      return run(progress);
     },
   } },
   { order: 1181, definition: {
