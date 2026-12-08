@@ -64,4 +64,15 @@ describe("findOutboundCalls lexer states", () => {
       { url_prefix: "/after", method: "GET" },
     ]);
   });
+
+  it.each(["total!", "index++", "index--", "`inner-${index}`"])(
+    "keeps division after %s inside the interpolation",
+    (operand) => {
+      const source = "fetch(`${" + operand + " / 2}/api/users`, { method: 'POST' });\nfetch('/after');";
+      expect(extractOutboundCalls(source, "client.ts")).toMatchObject([
+        { url_prefix: "/api/users", method: "POST", line: 1 },
+        { url_prefix: "/after", method: "GET", line: 2 },
+      ]);
+    },
+  );
 });

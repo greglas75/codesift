@@ -13,6 +13,21 @@ export function handleCode(context: StripContext): void {
   if (c === "/" && next === "/") return startLineComment(context);
   if (c === "/" && next === "*") return startBlockComment(context);
   if (c === "/" && next !== "=" && isRegexContext(context)) return startRegex(context);
+  if ((c === "+" || c === "-") && next === c) {
+    if (isRegexContext(context)) {
+      context.lastCodeChar = c;
+      flushNonIdentifier(context);
+    }
+    context.out.push(c, c);
+    context.i += 2;
+    return;
+  }
+  if (c === "!" && next !== "=" && !isRegexContext(context)) {
+    // A TypeScript non-null assertion leaves the preceding operand in place.
+    context.out.push(c);
+    context.i++;
+    return;
+  }
   if (c === "'") return startString(context, "single");
   if (c === '"') return startString(context, "double");
   if (c === "`") return startString(context, "template");

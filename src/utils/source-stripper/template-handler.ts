@@ -19,6 +19,8 @@ export function handleTemplate(context: StripContext): void {
   }
   if (c === "`") {
     context.state = "code";
+    context.lastCodeChar = "`";
+    context.prevToken = "";
     context.out.push(" ");
     context.i++;
     return;
