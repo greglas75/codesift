@@ -66,6 +66,19 @@ afterEach(async () => {
 });
 
 describeWithSqlite("loadIndexSummarySqlite", () => {
+  it("yields to the event loop while loading files and still returns all rows in order", async () => {
+    const index = makeIndex(Array.from({ length: 120 }, (_, i) => sym(`f${i}.ts`, `fn${i}`, 1)));
+    await saveIndexSqlite(dbPath, index);
+
+    const summary = loadIndexSummarySqlite(dbPath);
+    const first = await Promise.race([
+      summary.then(() => "summary"),
+      new Promise<string>((resolve) => setImmediate(() => resolve("event loop"))),
+    ]);
+    expect(first).toBe("event loop");
+    expect((await summary)?.files).toEqual(index.files);
+  });
+
   it("agrees with the full load on every field it reports", async () => {
     const symbols = Array.from({ length: 40 }, (_, i) => sym(`f${i % 7}.ts`, `fn${i}`, i + 1));
     await saveIndexSqlite(dbPath, makeIndex(symbols));
