@@ -415,6 +415,31 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
   invariant are untested; `index-out-of-process` has no crash/no-marker/bad-request child case.
 - [ ] B-pre-tool-use-BUG-670209c5 src/cli/hooks/pre-tool-use.ts:376 — [BUG] precheck-bash denies grep/find even when the session's CodeSift MCP is disconnected and when the paths are outside the indexed repo, leaving the agent with no search tool | evidence: zuvo-plugin session 2026-10-15/18: MCP reported 'codesift (ECONNREFUSED)' and its tools were removed, yet `grep -rl … ~/.claude/hooks` and `find ~/.zuvo/bench …` were denied 'Current repo is indexed by CodeSift'. isCodesiftServerRunning (shared.ts:62) checks for ANY server process via ps, not this session's connection; the path arguments are never compared with the indexed repo root | fix: skip the deny when every path argument resolves outside the indexed repo, and probe the server endpoint the session uses (or the session's MCP status) instead of ps | severity: medium | source: drive-by:dup-map | conf: 85 | seen: 1 | ledger: F-670209c5c2af | 2026-10-18
 
+## B-SEED-CHUNKS-1 [P1] a seeded chunk generation hides the full symbol embeddings (measured 2026-10-13, Mac)
+- **Status:** FIXED in 8ef78354. Root cause: the donor `ux-filter-bar-1012` was indexed during `git worktree add` (7 files) and its
+  complete-for-that-index set was cloned as a donor. Now a donor must cover half of its own and the target's index, an own
+  fragment no longer blocks a clone, and search answers from symbol vectors when the chunks are a fragment.
+- **What:** `~/.codesift/070610b3cab3.chunk-index.json` (local/rdesigner = main checkout
+  `~/DEV/tgm-survey-platform`, 25,010 files / 461,824 symbols, `embeddings.vec` 1.48 GB) pointed at
+  generation `85916.a7db03a5…` with `id_rebase {from: "local/rdesigner@ux-filter-bar-1012:", to: "local/rdesigner:"}`
+  — 163 chunks from 7 reporting/frequencies files (524,040 B, md5 0fc3ffeffa026153d5ddb4420e8b9857).
+  `handleSemanticQuery` (dist/retrieval/semantic-handlers.js: `resolveChunkIndexPaths` → `loadChunks`;
+  the chunk ranking runs whenever `ctx.chunks` exists) uses symbol embeddings only when a repo has NO
+  chunks, so every semantic_search on the main checkout answered from those 7 files; with
+  `file_pattern=apps/api/src` it returned 0 results.
+- **Spread:** the byte-identical generation (same md5) is active in 9 repos — local/rdesigner and the
+  worktrees ux-filter-bar-1012 (source), privacy-pr1a, tgm-wt-labfix-conjoint, tgm-wt-acbc-hb-cohort-overflow,
+  tgm-wt-methods-lab, tgm-wt-lab-demo-merge, tgm-wt-lane-turf-1, tgm-wt-labfix-maxdiff (all `id_rebase` from
+  ux-filter-bar-1012). A full chunk rebuild for the main checkout stopped at 18:33
+  (`070610b3cab3.chunk-embeddings.partial.ndjson`, 511 MB) and never became active.
+- **Fix:** a chunk seed must not become active when it covers a fraction of the target's files (compare
+  the seed's file set with the target's `file_count`; below ~90%, keep using symbol embeddings until the
+  target's own chunk build finishes), and the parent checkout must never take a seed FROM a worktree.
+  Regression test: target with N symbol-embedded files + a seeded chunk set covering 7 → semantic_search
+  with a file_pattern outside those 7 returns symbol hits.
+- **Workaround in place:** the main checkout's pointer was renamed to
+  `070610b3cab3.chunk-index.json.disabled-20261013-ux-filter-bar-seed` (restore: mv it back).
+
 ## B-PRECHECK-BASH-OUTSIDE-REPO precheck-bash blocks grep/rg that searches OUTSIDE the indexed repo (2026-10-18, codesift 0.26.0)
 
 - **What:** The PreToolUse hook `codesift precheck-bash` refused every grep/rg command while the session's cwd
@@ -442,3 +467,6 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
 - **What:** during an architecture review of tgm-survey-platform `apps/runner` (2,333 files), `check_boundaries` and `analyze_complexity` with the app as scope hit the 90 s tool timeout and returned nothing; the agent fell back to madge/manual reads.
 - **Fix:** stream or paginate results (`token_budget`/`max_files`), or return partial results with a `[truncated]` marker before the timeout instead of failing.
 - Source: tgm-survey-platform architecture review 2026-11-21 (Codex lanes).
+
+<!-- 2026-12-08 tgm-survey-platform session: stale ?cwd= in ~/.claude.json -->
+- [ ] [MED] `src/cli/setup/mcp.ts|correctness|project-cwd-pins-deleted-worktree` — five Claude Code project entries in `~/.claude.json` (tgm-survey-platform, tgm-survey-tester, QuotasMobi, data-lab, tgm-collect) had the codesift URL pinned to `?cwd=<repo>-worktrees/<branch>`, a linked worktree since deleted, while the entry key was the main checkout. The daemon then logs `ignoring ?cwd=… — no such directory` and every tool without `repo=` fails ("daemon does not know your working directory"); `search_text` with an explicit repo then hit the 8 s cap on a whole-repo scan. Fixed by hand 2026-12-08 (cwd = the entry's own key). Fix: when the project-scoped entry is written from a linked worktree, pin the main checkout (`git rev-parse --git-common-dir`) or the entry key, never the worktree; and in `server.ts` fall back to the client's project root / roots when the declared cwd no longer exists instead of resolving nothing. Add a `codesift doctor` check that lists `?cwd=` values pointing at missing directories.
