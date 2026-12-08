@@ -32,6 +32,7 @@ function createState(parse: ResolutionState["parser"]["parse"]): ResolutionState
     fileCache: new Map(),
     retiredTrees: [],
     normalizedPathMap: new Map(),
+    indexedPaths: new Set(),
     visited: new Set(),
     maxDepth: 8,
   };

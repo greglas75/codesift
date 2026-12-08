@@ -324,24 +324,17 @@ export const REACT_PATTERNS_AFTER_NEXTJS: Record<string, BuiltinPatternDefinitio
     fileIncludePattern: /\.(tsx|jsx)$/,
   },
   "error-boundary-incomplete": {
-    // Tier 6 Item 14 — ErrorBoundary coverage (partial). True coverage analysis
-    // (which routes wrapped) requires cross-file scope — Tier 7. This pattern detects
-    // class components that DEFINE one of the two ErrorBoundary lifecycle methods but
-    // not the other, indicating incomplete error handling.
-    // Match strategy: class with componentDidCatch but no getDerivedStateFromError in same body
-    // (or vice versa) is an incomplete ErrorBoundary.
+    // This heuristic checks lifecycle presence, not whether a fallback renders or routes are wrapped.
     regex: /class\s+\w+\s+extends\s+(?:React\.)?(?:Component|PureComponent)\b[\s\S]{0,3000}?(?:componentDidCatch\s*\([\s\S]{0,2000}?\}(?![\s\S]{0,2000}?getDerivedStateFromError)|getDerivedStateFromError\s*\([\s\S]{0,2000}?\}(?![\s\S]{0,2000}?componentDidCatch))/,
-    description: "ErrorBoundary class component has componentDidCatch but not getDerivedStateFromError (or vice versa). React requires BOTH lifecycle methods for a complete ErrorBoundary: getDerivedStateFromError to render fallback UI, componentDidCatch to log the error.",
+    description: "Review this error boundary's fallback UI and optional error reporting. Prefer getDerivedStateFromError to set fallback state. componentDidCatch can also call setState for fallback UI, though React deprecates that approach.",
     severity: "warning",
     fileIncludePattern: /\.(tsx|jsx)$/,
   },
   "rsc-non-serializable-prop-deep": {
-    // Tier 6 Item 11 — deep RSC serializability. Detects common non-serializable types
-    // passed across RSC boundary: Map, Set, Class instances (PascalCase constructor),
-    // Symbol(). Complements rsc-non-serializable-prop which catches function refs only.
-    regex: /\b(?:onClick|onChange|onSubmit|onError|callback|handler|render|data|value|state)\s*=\s*\{\s*new\s+(?:Map|Set|WeakMap|WeakSet|Symbol|RegExp|Promise|[A-Z]\w*)\s*\(/,
-    description: "Non-serializable type passed as prop across RSC boundary — Map/Set/Class instance/Symbol/RegExp/Promise are NOT JSON-serializable. Convert to plain object/array on server, reconstruct on client.",
-    severity: "critical",
+    // Constructor syntax alone proves neither the runtime type nor a server-to-client boundary.
+    regex: /\b(?:onClick|onChange|onSubmit|onError|callback|handler|render|data|value|state)\s*=\s*\{\s*new\s+[A-Z]\w*\s*\(/,
+    description: "A constructor result is passed as a prop. If it crosses a server-to-client boundary, verify React can serialize it. User-defined class instances are unsupported. Map, Set and Promise can be supported when their contents are serializable.",
+    severity: "warning",
     fileIncludePattern: /\.(tsx|jsx)$/,
   },
 };

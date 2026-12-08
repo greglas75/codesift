@@ -1847,6 +1847,17 @@ describe("rsc-non-serializable-prop-deep (Tier 6)", () => {
 
 describe("error-boundary-incomplete (Tier 6)", () => {
   const regex = BUILTIN_PATTERNS["error-boundary-incomplete"]!.regex;
+  it("explains that componentDidCatch can set fallback state without the other lifecycle", async () => {
+    const repo = await createIndexedFixture({ "Boundary.tsx": `export class Boundary extends React.Component {
+      componentDidCatch(error) { this.setState({ failed: true }); }
+      render() { return this.state.failed ? <p>Failed</p> : this.props.children; }
+    }` });
+
+    const result = await searchPatterns(repo, "error-boundary-incomplete");
+    expect(result.matches).toHaveLength(1);
+    expect(result.pattern).toMatch(/componentDidCatch.{0,100}setState/);
+    expect(result.pattern).not.toMatch(/requires both/i);
+  });
   it("matches class with componentDidCatch but no getDerivedStateFromError", () => {
     const src = `class MyBoundary extends React.Component {
       componentDidCatch(err, info) { console.log(err); }

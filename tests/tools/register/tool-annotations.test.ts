@@ -59,6 +59,13 @@ describe("tool annotations", () => {
     expect(hints).toEqual([false, false, false, false]);
   });
 
+  it("marks tools that can use a remote embedding provider as open world", () => {
+    const tools = ["semantic_search", "search_text", "codebase_retrieval", "index_folder", "index_repo",
+      "plan_turn", "index_conversations", "search_conversations", "search_all_conversations",
+      "find_conversations_for_symbol"];
+    expect(tools.filter((name) => toolAnnotations(name)?.openWorldHint !== true)).toEqual([]);
+  });
+
   it("sends no hints for an unclassified tool, leaving the client's cautious defaults", () => {
     expect(annotationConfig("not_a_real_tool")).toEqual({});
   });

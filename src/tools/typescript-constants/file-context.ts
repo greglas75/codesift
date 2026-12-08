@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import type { Node as TSNode } from "web-tree-sitter";
 import { resolveImportPath } from "../../utils/import-graph.js";
+import { resolveTsAliasedImport } from "../../utils/tsconfig-paths.js";
 import type {
   AssignmentBinding,
   DefaultExportBinding,
@@ -78,7 +79,7 @@ function collectVariableDeclarators(
 function collectImportBindings(
   node: TSNode,
   importerFile: string,
-  normalizedPaths: Map<string, string>,
+  state: ResolutionState,
   imports: Map<string, ImportBinding>,
 ): void {
   if (node.children.some((child) => child.type === "type")) return;
@@ -87,10 +88,7 @@ function collectImportBindings(
   if (!stringNode) return;
 
   const rawPath = getStringLiteralText(stringNode);
-  if (!rawPath.startsWith(".")) return;
-
-  const normalized = resolveImportPath(importerFile, rawPath);
-  const resolvedFile = normalizedPaths.get(normalized);
+  const resolvedFile = resolveIndexedImport(importerFile, rawPath, state);
   if (!resolvedFile || !isTypeScriptFile(resolvedFile)) return;
 
   const importClause = node.namedChildren.find((child) => child.type === "import_clause");
@@ -133,6 +131,17 @@ function collectImportBindings(
       });
     }
   }
+}
+
+function resolveIndexedImport(importerFile: string, rawPath: string, state: ResolutionState): string | undefined {
+  if (rawPath.startsWith(".")) return state.normalizedPathMap.get(resolveImportPath(importerFile, rawPath));
+
+  const root = state.index.root;
+  const target = resolveTsAliasedImport(join(root, importerFile), rawPath, root);
+  if (!target) return undefined;
+  // The tsconfig resolver already picked a concrete file. Do not remap it by basename.
+  const path = relative(root, target).split(sep).join("/");
+  return state.indexedPaths.has(path) ? path : undefined;
 }
 
 function extractDefaultExport(node: TSNode): DefaultExportBinding | undefined {
@@ -212,7 +221,6 @@ async function loadTypeScriptFileContext(
   }
   const assignments = new Map<string, AssignmentBinding>();
   const imports = new Map<string, ImportBinding>();
-  const normalizedPaths = state.normalizedPathMap;
   let defaultExport: DefaultExportBinding | undefined;
 
   for (const node of tree.rootNode.namedChildren) {
@@ -222,7 +230,7 @@ async function loadTypeScriptFileContext(
     }
 
     if (node.type === "import_statement") {
-      collectImportBindings(node, filePath, normalizedPaths, imports);
+      collectImportBindings(node, filePath, state, imports);
       continue;
     }
 

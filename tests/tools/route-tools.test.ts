@@ -905,6 +905,30 @@ export default app;`,
     expect(result.handlers).toContainEqual(expect.objectContaining({ framework: "hono" }));
   });
 
+  it("uses Hono rather than Express for overlapping syntax in a Hono file only", async () => {
+    const repo = await createIndexedFixture({
+      "src/hono.ts": `import { Hono } from "hono";
+import type { Request } from "express";
+// Migrated from "express".
+const app = new Hono();
+app.get("/health", (c) => c.text("ok"));
+export function lookup(cache: Map<string, string>, _req: Request) { return cache.get("/health"); }
+export default app;`,
+      "src/express.ts": `import express from "express";
+export function register() {
+  const app = express();
+  app.get("/health", (_req, res) => res.send("ok"));
+}`,
+    });
+
+    const result = await traceRoute(repo, "/health");
+
+    expect(result.handlers.map(({ file, framework }) => [file, framework]).sort()).toEqual([
+      ["src/express.ts", "express"],
+      ["src/hono.ts", "hono"],
+    ]);
+  });
+
   it("does not detect function-body use server (file-level only)", async () => {
     const repo = await createIndexedFixture({
       "app/lib/actions.ts": `export async function save() {

@@ -23,7 +23,7 @@
  */
 
 import { existsSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getTsconfig, createPathsMatcher } from "get-tsconfig";
 
 interface ResolvedTsconfig {
@@ -155,11 +155,21 @@ function loadTsconfig(configPath: string): ResolvedTsconfig | null {
   }
 }
 
-/** Probe candidate path against TS_EXTENSIONS. Returns the first existing FILE
- * (not directory) match, or null. */
+/** TypeScript's lookup order for an explicit emitted JavaScript filename. */
+const JS_EXTENSION_SUBSTITUTIONS: Readonly<Record<string, readonly string[]>> = {
+  ".js": [".ts", ".tsx", ".d.ts", ".js", ".jsx"],
+  ".jsx": [".tsx", ".ts", ".d.ts", ".jsx", ".js"],
+  ".mjs": [".mts", ".d.mts", ".mjs"],
+  ".cjs": [".cts", ".d.cts", ".cjs"],
+};
+
+/** Probe the mapped filename with TypeScript extension substitution before the literal path. */
 function probeFile(candidate: string): string | null {
-  for (const ext of TS_EXTENSIONS) {
-    const probe = candidate + ext;
+  const extension = extname(candidate);
+  const replacements = JS_EXTENSION_SUBSTITUTIONS[extension];
+  const basename = replacements ? candidate.slice(0, -extension.length) : candidate;
+  for (const ext of replacements ?? TS_EXTENSIONS) {
+    const probe = basename + ext;
     if (!existsSync(probe)) continue;
     // CRITICAL: empty-string probe matches both files and directories.
     // Without this isFile() gate, `@/components/Button` (a directory) resolves
