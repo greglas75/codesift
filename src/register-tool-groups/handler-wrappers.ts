@@ -22,6 +22,7 @@ export function withTimeout<A extends AnyArgs, R>(
   handler: (...args: A) => Promise<R>,
   ms: number,
   toolName?: string,
+  allowPartial = false,
 ): (...args: A) => Promise<R | TimeoutResult> {
   return (...args: A): Promise<R | TimeoutResult> =>
     new Promise<R | TimeoutResult>((resolve, reject) => {
@@ -50,9 +51,18 @@ export function withTimeout<A extends AnyArgs, R>(
       // not be silently disarmed by the inner one. Either firing cancels.
       const outer = existing?.signal;
       const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
+      // Reserve time for formatting and transport, with a proportional margin for small budgets.
+      const outerAnalysis = existing?.analysisSignal;
+      const analysisSignal = allowPartial
+        ? AbortSignal.any([
+            signal,
+            AbortSignal.timeout(Math.floor(ms - Math.min(30_000, ms / 5))),
+            ...(outerAnalysis ? [outerAnalysis] : []),
+          ])
+        : outerAnalysis;
       const run = (): Promise<R> =>
         runWithRequestContext(
-          { ...(existing ?? { cwd: process.cwd() }), signal },
+          { ...(existing ?? { cwd: process.cwd() }), signal, ...(analysisSignal && { analysisSignal }) },
           () => handler(...args),
         );
       // Attach an onRejected handler so a late rejection after timeout is swallowed (never unhandled).

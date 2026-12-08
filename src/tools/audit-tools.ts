@@ -6,6 +6,8 @@
 import { findDeadCode } from "./symbol-tools.js";
 import { searchPatterns } from "./pattern-tools.js";
 import { findClones } from "./clone-tools.js";
+import { beforeAnalysisDeadline } from "./analysis-deadline.js";
+import { currentAnalysisSignal } from "../server-helpers/request-context.js";
 import { analyzeComplexity } from "./complexity-tools.js";
 // import { analyzeHotspots } from "./hotspot-tools.js"; // TODO: add hotspot gate
 
@@ -31,11 +33,13 @@ export interface AuditGateResult {
   description: string;
   findings: AuditFinding[];
   tool_used: string;
+  incomplete?: string;
 }
 
 export interface AuditScanResult {
   repo: string;
   gates: AuditGateResult[];
+  incomplete_gates?: string[];
   summary: {
     total_findings: number;
     critical: number;
@@ -45,7 +49,14 @@ export interface AuditScanResult {
   };
 }
 
-const ALL_CHECKS = ["CQ8", "CQ11", "CQ13", "CQ14", "CQ17", "REACT"];
+const AUDIT_GATES = {
+  CQ8: runCQ8,
+  CQ11: runCQ11,
+  CQ13: runCQ13,
+  CQ14: runCQ14,
+  CQ17: runCQ17,
+  REACT: runReactGate,
+};
 
 /** React patterns surfaced by the React audit gate (Item 11). */
 const REACT_AUDIT_PATTERNS = [
@@ -60,34 +71,17 @@ export async function auditScan(
   repo: string,
   options?: AuditScanOptions,
 ): Promise<AuditScanResult> {
-  const checks = new Set(options?.checks ?? ALL_CHECKS);
-  const filePattern = options?.file_pattern;
-  const includeTests = options?.include_tests ?? false;
-  // const sinceDays = options?.since_days ?? 90; // TODO: use in hotspot gate
-
-  // Run all enabled checks in parallel
-  const tasks: Promise<AuditGateResult>[] = [];
-
-  if (checks.has("CQ8")) {
-    tasks.push(runCQ8(repo, filePattern, includeTests));
-  }
-  if (checks.has("CQ11")) {
-    tasks.push(runCQ11(repo, filePattern, includeTests));
-  }
-  if (checks.has("CQ13")) {
-    tasks.push(runCQ13(repo, filePattern, includeTests));
-  }
-  if (checks.has("CQ14")) {
-    tasks.push(runCQ14(repo, filePattern, includeTests));
-  }
-  if (checks.has("CQ17")) {
-    tasks.push(runCQ17(repo, filePattern, includeTests));
-  }
-  if (checks.has("REACT")) {
-    tasks.push(runReactGate(repo, filePattern, includeTests));
-  }
-
-  const gates = await Promise.all(tasks);
+  const checks = new Set(options?.checks ?? Object.keys(AUDIT_GATES));
+  const selected = Object.entries(AUDIT_GATES).filter(([gate]) => checks.has(gate));
+  const results = await Promise.all(selected.map(([gate, run]) => {
+    const task = () => run(repo, options?.file_pattern, options?.include_tests ?? false);
+    // Pattern gates return their own progress, including a pattern in flight.
+    if (gate === "CQ8" || gate === "CQ17" || gate === "REACT") return task();
+    return beforeAnalysisDeadline<AuditGateResult | undefined>(task, () => undefined);
+  }));
+  const gates = results.filter((gate) => gate !== undefined);
+  const incomplete = selected.filter((_, i) => !results[i] || results[i]?.incomplete)
+    .map(([gate]) => gate);
 
   const totalFindings = gates.reduce((sum, g) => sum + g.findings.length, 0);
   const critical = gates.reduce((sum, g) => sum + g.findings.filter(f => f.severity === "critical").length, 0);
@@ -96,11 +90,12 @@ export async function auditScan(
   return {
     repo,
     gates,
+    ...(incomplete.length > 0 && { incomplete_gates: incomplete }),
     summary: {
       total_findings: totalFindings,
       critical,
       warning,
-      gates_checked: gates.length,
+      gates_checked: gates.filter((gate) => !gate.incomplete).length,
       gates_with_findings: gates.filter(g => g.findings.length > 0).length,
     },
   };
@@ -122,6 +117,7 @@ async function runCQ8(repo: string, filePattern?: string, includeTests?: boolean
       gate: "CQ8",
       description: "Error handling: empty catch blocks, missing error handling",
       tool_used: "search_patterns('empty-catch')",
+      ...(result.incomplete && { incomplete: result.incomplete }),
       findings: result.matches.map(m => ({
         file: m.file,
         line: m.start_line,
@@ -177,6 +173,9 @@ async function runCQ11(repo: string, filePattern?: string, includeTests?: boolea
       gate: "CQ11",
       description: "Structure: file/function size limits, cyclomatic complexity",
       tool_used: "analyze_complexity(min_complexity=10)",
+      ...(result.summary.truncated && {
+        incomplete: `complexity scan stopped after ${result.summary.analyzed_symbols} symbols`,
+      }),
       findings,
     };
   } catch {
@@ -198,6 +197,9 @@ async function runCQ13(repo: string, filePattern?: string, includeTests?: boolea
     return {
       gate: "CQ13",
       description: "Hygiene: dead code, unused exports",
+      ...(result.coverage.status === "partial" && {
+        incomplete: `reference scan read ${result.coverage.files_read}/${result.coverage.files_indexed} indexed files`,
+      }),
       tool_used: "find_dead_code",
       findings: result.candidates.map(c => ({
         file: c.file,
@@ -258,6 +260,7 @@ async function runCQ17(repo: string, filePattern?: string, includeTests?: boolea
       gate: "CQ17",
       description: "Performance: N+1, sequential await in loops, .find() in loop",
       tool_used: "search_patterns('find-in-loop')",
+      ...(result.incomplete && { incomplete: result.incomplete }),
       findings: result.matches.map(m => ({
         file: m.file,
         line: m.start_line,
@@ -282,13 +285,20 @@ async function runReactGate(
   includeTests?: boolean,
 ): Promise<AuditGateResult> {
   const findings: AuditFinding[] = [];
+  const incomplete: string[] = [];
+  const signal = currentAnalysisSignal();
   for (const pattern of REACT_AUDIT_PATTERNS) {
+    if (signal?.aborted) {
+      incomplete.push(pattern);
+      continue;
+    }
     try {
       const result = await searchPatterns(repo, pattern, {
         file_pattern: filePattern,
         include_tests: includeTests,
         max_results: 20,
       });
+      if (result.incomplete) incomplete.push(`${pattern}: ${result.incomplete}`);
       for (const m of result.matches) {
         findings.push({
           file: m.file,
@@ -307,6 +317,7 @@ async function runReactGate(
     gate: "REACT",
     description: "React anti-patterns: Rule of Hooks, XSS, performance, memoization (Wave 2 + Tier 3)",
     tool_used: "search_patterns(REACT_AUDIT_PATTERNS)",
+    ...(incomplete.length > 0 && { incomplete: incomplete.join("; ") }),
     findings,
   };
 }

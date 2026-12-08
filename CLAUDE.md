@@ -815,7 +815,23 @@ per tool call. **A `timed_out` on a large repo is almost never a slow operation*
 restart the same repos answered in 0–8 s against that same 90 s ceiling (translation-qa 0 s,
 ResearchShieldNew 8 s, tgm-survey-platform 2 s).
 
-Recovery: `launchctl unload` + `load` the plist. A plain `kill` is respawned by launchd but can come
+**Restart ONLY a wedged daemon — never because a tool timed out (2026-12-05).** A restart ends
+every session's in-flight call (clients see ECONNRESET), and the daemon serves ~50 sessions. Measured
+over 3 days: 13% of calls ran past the old 90 s budget, nearly all whole-repo analyses
+(`search_patterns`, `audit_scan`, `impact_analysis`, `scan_secrets`) on rdesigner / tgm-collect at
+host load 80–190 — slow, not wedged — while 92 of 107 daemon exits were SIGTERMs from outside,
+agents among them following the recovery note below. The default budget is now 300 s
+(`DEFAULT_TOOL_TIMEOUT_MS`), whole-repo analyses 600 s (`LONG_ANALYSIS_TIMEOUT_MS`), the
+`search_text` cap 60 s. Wedged means `/health` itself does not
+answer for a minute; `status: "busy"` with event-loop lag is load, and restarting it helps nobody.
+
+`audit_scan`, `search_patterns`, `scan_secrets`, and `impact_analysis` return an `INCOMPLETE`
+response with available findings or git changes when their analysis deadline arrives. The
+600 s tool timeout leaves 30 s to return that response, and the secret scanner keeps its
+shorter 60 s scan budget. Incomplete replies identify unfinished gates, scan coverage, or the
+pending impact calculation so callers can narrow the scope and retry.
+
+Recovery (wedged only): `launchctl unload` + `load` the plist. A plain `kill` is respawned by launchd but can come
 back wedged, repeated kills trip the respawn throttle (~36 s to reappear), and `kickstart -k` was not
 sufficient in the 2026-08-17 incident. `/health` answering is necessary but not sufficient — probe a
 real `tools/call` too. `CODESIFT_TOOL_TIMEOUT_MS` (clamped to 600 s by `MAX_TOOL_TIMEOUT_MS`) buys

@@ -8,6 +8,7 @@ import { resolveToolRepoArgs } from "./server-helpers/repo-resolution.js";
 import { buildResponseHint, resetHintState, trackSequentialCalls } from "./server-helpers/response-hints.js";
 import { SHOWN_SOURCE_POINTER_MARK } from "./server-helpers/shown-source.js";
 import { runWithFormattedDataSlot, type FormattedDataSlot } from "./server-helpers/formatted-data.js";
+import { currentAnalysisSignal } from "./server-helpers/request-context.js";
 import { CHARS_PER_TOKEN, resolveMaxResponseTokens, responseBodyCharBudget } from "./server-helpers/response-budget.js";
 export { loadRegistrySync, isAncestorOrEqual, resolveRepoFromCwd, canonicalizeRepoName, _resetRegistryCacheForTests } from "./server-helpers/repo-resolution.js";
 export { buildResponseHint, trackSequentialCalls } from "./server-helpers/response-hints.js";
@@ -52,6 +53,12 @@ export interface ToolResponse {
   [key: string]: unknown;
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
+}
+
+const incompleteResponses = new WeakSet<ToolResponse>();
+
+export function isIncompleteToolResponse(response: ToolResponse): boolean {
+  return incompleteResponses.has(response);
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +361,11 @@ export function wrapTool<T>(
       try {
         const formatted: FormattedDataSlot = {};
         const data = await runWithFormattedDataSlot(formatted, fn);
+        const raw = formatted.tool === toolName ? formatted.data : data;
+        const incomplete = currentAnalysisSignal()?.aborted || (
+          typeof raw === "object" && raw !== null &&
+          (("incomplete" in raw && typeof raw.incomplete === "string") || "incomplete_gates" in raw)
+        );
         const text = typeof data === "string" ? data : JSON.stringify(data);
         const elapsed = performance.now() - start;
         trackSequentialCalls(toolName);
@@ -368,11 +380,12 @@ export function wrapTool<T>(
         // TTL would serve stale results after an edit.
         if (INDEX_MUTATING_TOOLS.has(toolName)) {
           invalidateResponseCache();
-        } else if (!bypassCache) {
+        } else if (!bypassCache && !incomplete) {
           setCache(cacheKey, text);
         }
         const shortenerInput = typeof data === "string" && formatted.tool === toolName ? formatted.data : data;
         const response = formatResponse(text, toolName, args, data, shortenerInput);
+        if (incomplete) incompleteResponses.add(response);
         // Track AFTER formatting so telemetry can record both the raw size
         // and what was actually sent post-cascade (result_tokens_sent).
         const sentText = response.content[0]?.text ?? "";

@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [0.26.12] — 2026-12-05
+
+### Fixed (tool reliability, 2026-12-05)
+
+- **Tool budget 90 s → 300 s; whole-repo analyses get 600 s.** 13% of calls over three days were cut at
+  90 s under host load. `audit_scan`, `scan_secrets`, `search_patterns`, `analyze_complexity`,
+  `find_dead_code`, `impact_analysis`, `framework_audit`, `analyze_hooks`, `sql_audit`,
+  `find_circular_deps` and `search_all_conversations` carry the 600 s cap; the `search_text` cap is
+  60 s (#139).
+- **Analyses that reach the deadline return what they finished**, marked `partial: true` with a reason,
+  instead of nothing (#144).
+- **Framework tools (PHP/Yii2/Laravel, Kotlin, React, Hono) are callable through the shared daemon** for a
+  session whose `?cwd=` is such a project; they were enabled only from the daemon's own cwd (#142).
+- **A worktree overlay re-walk keeps the overlay** instead of rewriting the whole index (#140).
+- **Daemon log noise and `EISDIR` on directory paths in `index_file`** (#141).
+- **`search_text` stops a catastrophic-backtracking regex at its cap** and keeps serving (#91).
+
+### Fixed
+
+- **`trace_route` follows Laravel route groups and resource routes.** It scans `routes/*.php` for
+  literal route declarations, includes group middleware in handler results, and traces indexed
+  methods referenced by controller strings or class arrays (#143).
+
 ### Changed
 
 - **`codesift index <path>` exits when indexing finishes; `--watch` keeps it running.** Watching was the

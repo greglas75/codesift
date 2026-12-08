@@ -4,10 +4,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { pathToFileURL } from "node:url";
 import { homedir, tmpdir } from "node:os";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { startHttpServer, cwdFromUrl } from "../../src/server.js";
+import { indexFolder } from "../../src/tools/index-tools.js";
 import {
   runWithRequestContext,
   currentCwd,
@@ -179,6 +180,51 @@ describe("HTTP daemon — directory pinned in the connection URL", () => {
     if (close) await close();
     close = null;
   });
+
+  it("offers a callable PHP tool only for the request with a Composer project cwd", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codesift-framework-"));
+    const project = join(root, "composer");
+    const source = join(project, "src");
+    const standalone = join(root, "standalone");
+    const composerClient = new Client({ name: "claude-code", version: "1" });
+    const sourceClient = new Client({ name: "claude-code", version: "1" });
+    try {
+      mkdirSync(source, { recursive: true });
+      mkdirSync(standalone);
+      writeFileSync(join(project, "composer.json"), JSON.stringify({ autoload: { "psr-4": { "App\\": "src/" } } }));
+      writeFileSync(join(source, "User.php"), "<?php\nnamespace App;\nclass User {}\n");
+      writeFileSync(join(standalone, "Worker.php"), "<?php\nclass Worker {}\n");
+      await indexFolder(project, { watch: false });
+
+      const handle = await startHttpServer({ port: 0 });
+      close = handle.close;
+      const url = new URL(handle.url);
+      url.searchParams.set("cwd", project);
+      await composerClient.connect(new StreamableHTTPClientTransport(url));
+
+      const tool = "resolve_php_namespace";
+      const { tools } = await composerClient.listTools();
+      expect(tools.map(({ name }) => name)).toContain(tool);
+      const result = await composerClient.callTool({ name: tool, arguments: { class_name: "App\\User" } });
+      expect(result).toMatchObject({
+        content: [expect.objectContaining({
+          type: "text",
+          text: expect.stringMatching(/"file_path"\s*:\s*"src\/User\.php"/),
+        })],
+      });
+      expect(result.isError).toBeFalsy();
+
+      const sourceUrl = new URL(handle.url);
+      sourceUrl.searchParams.set("cwd", standalone);
+      await sourceClient.connect(new StreamableHTTPClientTransport(sourceUrl));
+      const otherTools = await sourceClient.listTools();
+      expect(otherTools.tools.map(({ name }) => name)).not.toContain(tool);
+    } finally {
+      await composerClient.close();
+      await sourceClient.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   it("takes precedence over roots, so the round-trip never happens", async () => {
     // The protocol's own mechanism is not enough in practice: Claude Code

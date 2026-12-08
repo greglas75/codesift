@@ -69,7 +69,8 @@ export async function parseOneFile(
   repoName: string,
 ): Promise<{ symbols: CodeSymbol[]; entry: FileEntry; sha1: string } | null> {
   try {
-    const stat = await import("node:fs/promises").then((fs) => fs.stat(filePath));
+    const fileStat = await stat(filePath);
+    if (!fileStat.isFile()) return null;
     const source = await readFile(filePath, "utf-8");
     // CRITICAL-1 (TOCTOU parse↔hash): hash the EXACT source string we parse,
     // here — never via a post-parse re-read. A re-read can observe a different
@@ -130,11 +131,13 @@ export async function parseOneFile(
       language: effectiveLanguage,
       symbol_count: symbols.length,
       last_modified: Date.now(),
-      mtime_ms: Math.round(stat.mtimeMs),
+      mtime_ms: Math.round(fileStat.mtimeMs),
     };
 
     return { symbols, entry, sha1: fileSha1 };
   } catch (err: unknown) {
+    // The path can become a directory between stat and readFile.
+    if ((err as NodeJS.ErrnoException | null)?.code === "EISDIR") return null;
     const message = err instanceof Error ? err.message : String(err);
     console.warn(`[codesift] Failed to parse ${relative(repoRoot, filePath)}: ${message}`);
     return null;

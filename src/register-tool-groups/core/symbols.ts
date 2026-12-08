@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type ToolDefinitionEntry } from "../shared.js";
+import { z, zBool, zNum, lazySchema, OutputSchemas, checkTextStubHint, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "../shared.js";
 import { getSymbol, getSymbols, findAndShow, getContextBundle, formatRefsCompact, formatSymbolCompact, formatBundleCompact, findReferencesBatch, traceCallChain, impactAnalysis, traceRoute, goToDefinition, getTypeInfo, renameSymbol, getCallHierarchy, dispatchFormatter, type Direction } from "../deps.js";
 import { zJsonArray } from "./schema.js";
 import type { SymbolIdAmbiguity } from "../../tools/symbol-tools.js";
@@ -379,6 +379,7 @@ export const CORE_SYMBOL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 1619, definition: {
     name: "impact_analysis",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "graph",
     searchHint: "impact analysis blast radius git changes affected symbols",
     outputSchema: OutputSchemas.impactAnalysis,

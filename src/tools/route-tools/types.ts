@@ -7,6 +7,7 @@ export interface RouteHandler {
   method?: string;
   framework: RouteFramework;
   router?: "app" | "pages";
+  middleware?: string[];
 }
 
 export interface DbCall {

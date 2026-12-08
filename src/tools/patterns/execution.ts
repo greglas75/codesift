@@ -2,7 +2,10 @@ import type { CodeSymbol } from "../../types.js";
 /** Generic indexed pattern execution engine. */
 import { readFile, realpath } from "node:fs/promises";
 import { relative, resolve, sep, win32 } from "node:path";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { getIndexSummary, streamRepoSymbols } from "../index-tools.js";
+import { beforeAnalysisDeadline } from "../analysis-deadline.js";
+import { currentAnalysisSignal } from "../../server-helpers/request-context.js";
 import { BUILTIN_PATTERNS } from "./catalog.js";
 import { stripCommentsAndStrings } from "../../utils/source-stripper.js";
 import { isTestFileStrict as isTestFile } from "../../utils/test-file.js";
@@ -22,6 +25,7 @@ export interface PatternResult {
   matches: PatternMatch[];
   pattern: string;
   scanned_symbols: number;
+  incomplete?: string;
 }
 
 /**
@@ -87,6 +91,10 @@ interface PatternSearchContext {
   settings: SearchPatternSettings;
   matches: PatternMatch[];
   scanned: number;
+  symbolsExamined: number;
+  filesScanned: number;
+  filePass: boolean;
+  signal: AbortSignal | undefined;
 }
 
 interface PatternScanStrategy {
@@ -328,9 +336,10 @@ async function scanFileEntry(
   if (!shouldScanFile(fileEntry, context)) return undefined;
 
   const content = await readIndexedFile(context.index, fileEntry);
-  if (content === undefined) return undefined;
+  if (content === undefined || context.signal?.aborted) return undefined;
 
   context.scanned++;
+  context.filesScanned++;
   const match = toFilePatternMatch(fileEntry, content, context.config);
   if (!match) return undefined;
 
@@ -341,34 +350,26 @@ async function scanFileEntry(
     : match;
 }
 
-/**
- * Symbols scanned per turn before the event loop gets one.
- *
- * The file loop next to this one has always yielded — it awaits a read per file. This one never
- * did: a regex per symbol over the whole index with nothing in between. Measured on the daemon,
- * `search_patterns("empty-catch")` against a 372k-symbol repo took 18.2 s and left a 5.2 SECOND
- * window in which `/health` went unanswered, i.e. every other client on the machine was waiting.
- *
- * Same value and same reasoning as the index write and the BM25 build: enough work per turn that
- * the yields cost nothing measurable, short enough that no single turn is felt.
- */
 async function scanIndexedSymbols(context: PatternSearchContext): Promise<void> {
-  // Streamed, and the pages yield between themselves — so the manual counter this loop used to
-  // keep is gone with the array it was protecting. Patterns match on `source`, so it is requested
-  // explicitly; that is the whole reason this strategy is the expensive one.
-  await streamRepoSymbols(context.repo, { withSource: true }, (batch) => {
+  // The resident and JSON backends can deliver the entire index in one batch.
+  await streamRepoSymbols(context.repo, { withSource: true }, async (batch) => {
     for (const sym of batch) {
-      if (!hasMatchCapacity(context)) return false;
+      if (context.symbolsExamined % 256 === 0) await yieldTurn();
+      if (context.signal?.aborted || !hasMatchCapacity(context)) return false;
+      context.symbolsExamined++;
       const match = scanSymbolEntry(context, sym);
       if (match) context.matches.push(match);
     }
     return undefined;
-  });
+  }, { skipFreshness: true });
 }
 
 async function scanIndexedFiles(context: PatternSearchContext): Promise<void> {
+  context.filePass = true;
+  let examined = 0;
   for (const fileEntry of context.index.files) {
-    if (!hasMatchCapacity(context)) return;
+    if (++examined % 256 === 0) await yieldTurn();
+    if (context.signal?.aborted || !hasMatchCapacity(context)) return;
 
     const match = await scanFileEntry(context, fileEntry);
     if (match) context.matches.push(match);
@@ -397,30 +398,34 @@ export async function searchPatterns(
   pattern: string,
   options?: SearchPatternOptions,
 ): Promise<PatternResult> {
-  const index = await getIndexSummary(repo);
-  if (!index) {
-    throw new Error(`Repository "${repo}" not found. Index it first with index_folder.`);
-  }
-
-  const context: PatternSearchContext = {
-    index,
-    repo,
-    config: resolvePatternConfig(pattern),
-    settings: normalizeSearchPatternOptions(options),
-    matches: [],
-    scanned: 0,
-  };
-
-  for (const strategy of PATTERN_SCAN_STRATEGIES) {
-    if (!hasMatchCapacity(context)) break;
-    if (strategy.shouldRun(context)) await strategy.scan(context);
-  }
-
-  return {
-    matches: context.matches,
-    pattern: context.config.patternName,
-    scanned_symbols: context.scanned,
-  };
+  const config = resolvePatternConfig(pattern);
+  const settings = normalizeSearchPatternOptions(options);
+  const signal = currentAnalysisSignal();
+  let context: PatternSearchContext | undefined;
+  const result = (): PatternResult => ({
+    matches: context?.matches.slice() ?? [],
+    pattern: config.patternName,
+    scanned_symbols: context?.scanned ?? 0,
+  });
+  const partial = (): PatternResult => ({
+    ...result(),
+    incomplete: context === undefined ? "index summary pending" : context.filePass
+      ? `file pass stopped after scanning ${context.filesScanned}/${context.index.files.length} indexed files`
+      : `symbol pass stopped after examining ${context.symbolsExamined}/${context.index.symbol_count} indexed symbols`,
+  });
+  return beforeAnalysisDeadline(async () => {
+    const index = await getIndexSummary(repo);
+    if (!index) {
+      throw new Error(`Repository "${repo}" not found. Index it first with index_folder.`);
+    }
+    context = { index, repo, config, settings, signal, matches: [], scanned: 0,
+      symbolsExamined: 0, filesScanned: 0, filePass: false };
+    for (const strategy of PATTERN_SCAN_STRATEGIES) {
+      if (signal?.aborted || !hasMatchCapacity(context)) break;
+      if (strategy.shouldRun(context)) await strategy.scan(context);
+    }
+    return signal?.aborted ? partial() : result();
+  }, partial, signal);
 }
 
 /**

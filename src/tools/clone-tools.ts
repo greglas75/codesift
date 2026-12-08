@@ -1,6 +1,8 @@
 import { getIndexSummary, streamRepoSymbols } from "./index-tools.js";
 import { isTestFileStrict as isTestFile } from "../utils/test-file.js";
 import type { SymbolKind } from "../types.js";
+import { runAnalysisSteps } from "./analysis-deadline.js";
+import { currentAnalysisSignal } from "../server-helpers/request-context.js";
 
 const MIN_CLONE_LINES = 10;
 const MAX_CLONES = 50;
@@ -134,16 +136,18 @@ function prepareEntries(
 }
 
 /** Phase 1: Find exact hash matches via O(n) bucketing */
-function findExactMatches(
+function* findExactMatches(
   entries: CloneEntry[],
   minSimilarity: number,
   minLines: number,
   maxClones: number,
-): CodeClone[] {
+): Generator<void, CodeClone[]> {
   const clones: CodeClone[] = [];
   const hashBuckets = new Map<number, CloneEntry[]>();
 
+  let work = 0;
   for (const entry of entries) {
+    if (++work % 1024 === 0) yield;
     const bucket = hashBuckets.get(entry.hash);
     if (bucket) bucket.push(entry);
     else hashBuckets.set(entry.hash, [entry]);
@@ -153,7 +157,8 @@ function findExactMatches(
     if (bucket.length < 2) continue;
     for (let i = 0; i < bucket.length; i++) {
       for (let j = i + 1; j < bucket.length; j++) {
-        if (clones.length >= maxClones) break;
+        if (clones.length >= maxClones) return clones;
+        if (++work % 1024 === 0) yield;
         const a = bucket[i]!;
         const b = bucket[j]!;
         if (a.file === b.file && a.start_line === b.start_line) continue;
@@ -169,21 +174,23 @@ function findExactMatches(
 }
 
 /** Phase 2: Find near-matches by comparing entries with similar line counts */
-function findNearMatches(
+function* findNearMatches(
   entries: CloneEntry[],
   existingClones: CodeClone[],
   minSimilarity: number,
   minLines: number,
   maxClones: number,
-): CodeClone[] {
+): Generator<void, CodeClone[]> {
   const clones: CodeClone[] = [];
   const remaining = maxClones - existingClones.length;
   if (remaining <= 0) return clones;
 
   const sorted = [...entries].sort((a, b) => a.lines.length - b.lines.length);
 
+  let work = 0;
   for (let i = 0; i < sorted.length && clones.length < remaining; i++) {
     for (let j = i + 1; j < sorted.length && clones.length < remaining; j++) {
+      if (++work % 1024 === 0) yield;
       const a = sorted[i]!;
       const b = sorted[j]!;
       if (b.lines.length > a.lines.length * MAX_LINE_RATIO) break;
@@ -233,13 +240,22 @@ export async function findClones(
   // dropped, so the raw bodies of the whole index never need to be resident at once. Pages arrive
   // in index order, so the entry list — and hence clone pairing — is unchanged.
   const entries: CloneEntry[] = [];
+  const signal = currentAnalysisSignal();
+  signal?.throwIfAborted();
   // Both predicates only drop what prepareEntries would drop: it keeps ANALYZABLE_KINDS, and a body
   // spanning fewer than `minLines` lines cannot normalise to `minLines` or more.
   await streamRepoSymbols(repo, { withSource: true, kinds: [...ANALYZABLE_KINDS], minLines }, (batch) => {
-    for (const entry of prepareEntries(batch, minLines, includeTests, filePattern)) entries.push(entry);
+    return runAnalysisSteps((function* () {
+      for (let i = 0; i < batch.length; i += 256) {
+        if (i > 0) yield;
+        for (const entry of prepareEntries(batch.slice(i, i + 256), minLines, includeTests, filePattern)) {
+          entries.push(entry);
+        }
+      }
+    })());
   }, { skipFreshness: true });
-  const exactClones = findExactMatches(entries, minSimilarity, minLines, MAX_CLONES);
-  const nearClones = findNearMatches(entries, exactClones, minSimilarity, minLines, MAX_CLONES);
+  const exactClones = await runAnalysisSteps(findExactMatches(entries, minSimilarity, minLines, MAX_CLONES));
+  const nearClones = await runAnalysisSteps(findNearMatches(entries, exactClones, minSimilarity, minLines, MAX_CLONES));
 
   const allClones = [...exactClones, ...nearClones];
   allClones.sort((a, b) => b.similarity - a.similarity);

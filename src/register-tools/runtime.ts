@@ -6,6 +6,7 @@ import { annotationConfig } from "./annotations.js";
 import { currentCwd } from "../server-helpers/request-context.js";
 import {
   wrapTool,
+  isIncompleteToolResponse,
   resolveRepoFromCwd,
   trackSequentialCalls,
   INDEX_MUTATING_TOOLS,
@@ -112,7 +113,11 @@ function isToolLanguageEnabled(tool: ToolDefinition, languages: ProjectLanguages
 //   • tool_timeout telemetry on the usage log so abandoned work is visible.
 // ---------------------------------------------------------------------------
 
-const DEFAULT_TOOL_TIMEOUT_MS = 90_000;
+// 90 s cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX: the default is
+// what bounds a stuck call; whole-repo analyses get LONG_ANALYSIS_TIMEOUT_MS (the cap) per tool.
+const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
+
+const PARTIAL_RESULT_TOOLS = new Set(["audit_scan", "search_patterns", "scan_secrets", "impact_analysis"]);
 
 /**
  * Upper bound on any timeout budget (10 min). setTimeout's delay is a SIGNED
@@ -479,6 +484,7 @@ export function registerToolDefinition(
   if (existing) return existing;
 
   const timeoutMs = toolTimeoutMs(tool);
+  const allowPartial = PARTIAL_RESULT_TOOLS.has(tool.name);
 
   // Existing bind: wrapTool provides repo-resolve, TTL cache, dedup, telemetry.
   // For cacheable tools, bypass wrapTool's inner (args-only) response cache so the
@@ -506,7 +512,7 @@ export function registerToolDefinition(
           // { isError: true } (it does not reject), so withCache's reject-cleanup
           // would never fire and a transient failure would stick in the cache
           // until the index-version changed. Cache only successful results.
-          (res) => res.isError !== true,
+          (res) => res.isError !== true && !isIncompleteToolResponse(res),
         )
       : null;
 
@@ -526,7 +532,7 @@ export function registerToolDefinition(
   const timed: (args: Record<string, unknown>) => Promise<ToolResponse | TimeoutResult> =
     TIMEOUT_EXEMPT_TOOLS.has(tool.name)
       ? cacheableBase
-      : withTimeout(cacheableBase, timeoutMs, tool.name);
+      : withTimeout(cacheableBase, timeoutMs, tool.name, allowPartial);
 
   // v2: registerTool(name, config, handler). The schema is already a Zod shape,
   // so it moves into the config object unchanged.

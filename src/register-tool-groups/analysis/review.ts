@@ -1,9 +1,10 @@
-import { z, zBool, zNum, lazySchema, OutputSchemas, formatAuditScan, type ToolDefinitionEntry } from "../shared.js";
+import { z, zBool, zNum, lazySchema, OutputSchemas, formatAuditScan, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "../shared.js";
 import { auditScan, dispatchFormatter, reviewDiff, scanSecrets, type AuditScanOptions, type SecretSeverity } from "../deps.js";
 
 export const REVIEW_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   { order: 2529, definition: {
     name: "scan_secrets",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "security",
     searchHint: "scan secrets API keys tokens passwords credentials security",
     outputSchema: OutputSchemas.secrets,
@@ -63,6 +64,7 @@ export const REVIEW_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 3709, definition: {
     name: "audit_scan",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     cacheable: true,
     category: "analysis",
     searchHint: "audit scan code quality CQ gates dead code clones complexity patterns",

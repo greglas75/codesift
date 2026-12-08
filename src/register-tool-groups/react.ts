@@ -1,4 +1,4 @@
-import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry } from "./shared.js";
+import { z, zBool, zNum, lazySchema, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 import { traceComponentTree, analyzeHooks, analyzeRenders, auditCompilerReadiness, reactQuickstart } from "./deps.js";
 
 export const REACT_TOOL_ENTRIES: ToolDefinitionEntry[] = [
@@ -27,6 +27,7 @@ export const REACT_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 1666, definition: {
     name: "analyze_hooks",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "analysis",
     searchHint: "react hooks analyze inventory rule of hooks violations usestate useeffect custom",
     description: "Analyze React hooks: inventory per component, Rule of Hooks violations (hook inside if/loop, hook after early return), custom hook composition, codebase-wide hook usage summary.",

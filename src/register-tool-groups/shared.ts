@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { STUB_LANGUAGES } from "../parser/stub-languages.js";
 import type { AuditScanResult } from "../tools/audit-tools.js";
+import { recordFormattedData } from "../server-helpers/formatted-data.js";
 
 export { z };
 
@@ -113,11 +114,19 @@ export interface ToolDefinition {
   cacheable?: boolean;
   /**
    * Per-tool client-facing timeout budget in milliseconds. Overrides the
-   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 90s). Ignored for
+   * universal default (env CODESIFT_TOOL_TIMEOUT_MS, else 300s). Ignored for
    * the timeout-exempt long-op allowlist (index_folder/index_file/…).
    */
   timeoutMs?: number;
 }
+
+/**
+ * Budget for whole-repo analyses (audit_scan, search_patterns, scan_secrets, impact_analysis, …).
+ * Measured 2026-12-05: their p95 under host load was 7–16 minutes on rdesigner / tgm-collect, so the
+ * shared 300 s default cut them off; the rest of the surface keeps the shorter default, which is what
+ * bounds how long a stuck call can hold a daemon slot.
+ */
+export const LONG_ANALYSIS_TIMEOUT_MS = 600_000;
 
 export interface ToolDefinitionEntry {
   order: number;
@@ -255,14 +264,19 @@ export async function checkTextStubHint(repo: string | undefined, toolName: stri
 }
 
 export function formatAuditScan(result: AuditScanResult): string {
+  recordFormattedData("audit_scan", result);
   const lines: string[] = [];
+  if (result.incomplete_gates?.length) {
+    lines.push(`INCOMPLETE AUDIT — unfinished gates: ${result.incomplete_gates.join(", ")}`);
+  }
   lines.push(`AUDIT SCAN: ${result.repo}`);
   lines.push(`Gates checked: ${result.summary.gates_checked} | Findings: ${result.summary.total_findings} (${result.summary.critical} critical, ${result.summary.warning} warning)`);
   lines.push("");
 
   for (const gate of result.gates) {
     const count = gate.findings.length;
-    const status = count === 0 ? "✓ PASS" : `✗ ${count} finding${count > 1 ? "s" : ""}`;
+    const status = gate.incomplete ? `INCOMPLETE (${count} findings, ${gate.incomplete})`
+      : count === 0 ? "✓ PASS" : `✗ ${count} finding${count > 1 ? "s" : ""}`;
     lines.push(`${gate.gate} ${status} — ${gate.description}`);
     lines.push(`  tool: ${gate.tool_used}`);
 

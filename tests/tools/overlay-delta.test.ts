@@ -65,7 +65,7 @@ describe("planOverlayDelta", () => {
     expect(p.delta.replaced.map((r) => [r.path, r.symbols.map((s) => s.source)])).toEqual([["a.ts", ["function a() { return 1; }"]]]);
     expect(p.delta.entries.map((e) => [e.path, e.mtime_ms])).toEqual([["b.ts", 5]]);
     expect(p.delta.removed).toEqual(["c.ts"]);
-    expect(p.changedFiles).toBe(2);
+    expect(p.changedFiles).toBe(1);
   });
 
   // Bug it catches: a stale mark set in place by dirty propagation compared against the same object,

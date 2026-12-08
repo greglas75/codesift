@@ -1,4 +1,4 @@
-import { z, lazySchema, type ToolDefinitionEntry, type ToolCategory } from "./shared.js";
+import { z, lazySchema, type ToolDefinitionEntry, type ToolCategory, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 import { nextjsRouteMap, nextjsMetadataAudit, frameworkAudit, dispatchFormatter, type AuditDimension } from "./deps.js";
 
 export const NEXTJS_TOOL_ENTRIES: ToolDefinitionEntry[] = [
@@ -45,6 +45,7 @@ export const NEXTJS_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   } },
   { order: 4598, definition: {
     name: "framework_audit",
+    timeoutMs: LONG_ANALYSIS_TIMEOUT_MS,
     category: "analysis" as ToolCategory,
     searchHint: "nextjs next.js framework audit meta-tool overall score security metadata routes components classifier use client use server hooks server actions auth validation rate limit zod api contract route handler openapi method body schema response client boundary bundle imports loc link integrity broken navigation href router push 404 data flow fetch waterfall cache cookies headers ssr revalidate middleware coverage protected admin matcher",
     description: "Run all Next.js sub-audits (components, routes, metadata, security, api_contract, boundary, links, data_flow, middleware_coverage) and aggregate into a unified weighted overall score with grade. Use as a single first-call for any Next.js project.",

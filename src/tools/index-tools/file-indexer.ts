@@ -215,29 +215,32 @@ export async function indexFile(filePath: string): Promise<{
   // and the CLI hook (`codesift postindex-file`) is a fresh process with no watcher — so the path
   // agents are actually told to use had no deletion branch at all, and stale symbols outlived the
   // files they came from.
-  let st: Awaited<ReturnType<typeof stat>>;
-  try {
-    st = await stat(absPath);
-  } catch (err: unknown) {
-    if ((err as { code?: string }).code !== "ENOENT") throw err;
-    const { removeFileFromIndex } = await import("../../storage/index-store.js");
-    await removeFileFromIndex(matchingRepo.index_path, relPath);
-    lastIndexedState.delete(absPath);
-    // A deletion is a swap with nothing to put back. Dropping the index here made `rm` as
-    // expensive as a reindex — measured on the live daemon at 28 s for one removed file against
-    // 0.08 s for an edit, on the same repository minutes apart.
-    const bm25AfterDelete = bm25Indexes.get(matchingRepo.name);
-    if (bm25AfterDelete) updateBM25ForFile(bm25AfterDelete, relPath, []);
-    codeIndexes.delete(matchingRepo.name);
+  const st = await stat(absPath).catch((err: unknown) => {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw err;
+  });
+  const mem = lastIndexedState.get(absPath);
+  if (!st?.isFile()) {
+    const removed = !st || mem !== undefined || (await getFileEntry(matchingRepo.index_path, relPath)) !== undefined;
+    if (removed) {
+      const { removeFileFromIndex } = await import("../../storage/index-store.js");
+      await removeFileFromIndex(matchingRepo.index_path, relPath);
+      lastIndexedState.delete(absPath);
+      // A deletion is a swap with nothing to put back. Dropping the index here made `rm` as
+      // expensive as a reindex — measured on the live daemon at 28 s for one removed file against
+      // 0.08 s for an edit, on the same repository minutes apart.
+      const bm25AfterDelete = bm25Indexes.get(matchingRepo.name);
+      if (bm25AfterDelete) updateBM25ForFile(bm25AfterDelete, relPath, []);
+      codeIndexes.delete(matchingRepo.name);
+    }
     return {
       repo: matchingRepo.name,
       file: relPath,
       symbol_count: 0,
       duration_ms: Date.now() - startTime,
-      removed: true,
+      ...(removed ? { removed: true } : { skipped: true }),
     };
   }
-  const mem = lastIndexedState.get(absPath);
   if (mem && Math.round(st.mtimeMs) === mem.mtimeMs) {
     return {
       repo: matchingRepo.name,
