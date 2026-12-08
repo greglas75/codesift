@@ -101,12 +101,18 @@ export function fetch(url = DEFAULT_URL, retries = CONFIG.retries, enabled = fal
       "src/timeouts.ts": 'export const TIMEOUT = 30;',
       "src/use.ts": `import { RETRIES } from "@config/settings";
 import { TIMEOUT } from "@config/timeouts.js";
-export const LIMIT = { retries: RETRIES, timeout: TIMEOUT };`,
+import { TIMEOUT as JSX_TIMEOUT } from "@config/timeouts.jsx";
+export const LIMIT = { retries: RETRIES, timeout: TIMEOUT, jsxTimeout: JSX_TIMEOUT };`,
     });
 
     const result = await resolveTypeScriptConstantValue(repo, "LIMIT");
 
-    expect(result.matches[0]).toMatchObject({ resolved: true, value: { retries: 7, timeout: 30 } });
+    expect(result.matches[0]).toMatchObject({
+      resolved: true,
+      value_kind: "dict",
+      value: { retries: 7, timeout: 30, jsxTimeout: 30 },
+      alias_chain: expect.arrayContaining([expect.objectContaining({ file: "src/settings/index.ts", name: "RETRIES" })]),
+    });
   });
 
   it("resolves TypeScript function default parameters through imports and object properties", async () => {

@@ -155,20 +155,21 @@ function loadTsconfig(configPath: string): ResolvedTsconfig | null {
   }
 }
 
-/** TypeScript's source extensions for an explicit emitted JavaScript filename. */
-const TS_SOURCE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  ".js": [".ts", ".tsx", ".d.ts"],
-  ".jsx": [".tsx", ".d.ts"],
-  ".mjs": [".mts", ".d.mts"],
-  ".cjs": [".cts", ".d.cts"],
+/** TypeScript's lookup order for an explicit emitted JavaScript filename. */
+const JS_EXTENSION_SUBSTITUTIONS: Readonly<Record<string, readonly string[]>> = {
+  ".js": [".ts", ".tsx", ".d.ts", ".js", ".jsx"],
+  ".jsx": [".tsx", ".ts", ".d.ts", ".jsx", ".js"],
+  ".mjs": [".mts", ".d.mts", ".mjs"],
+  ".cjs": [".cts", ".d.cts", ".cjs"],
 };
 
 /** Probe the mapped filename with TypeScript extension substitution before the literal path. */
 function probeFile(candidate: string): string | null {
   const extension = extname(candidate);
-  const replacements = TS_SOURCE_EXTENSIONS[extension] ?? [];
-  const probes = replacements.map((ext) => candidate.slice(0, -extension.length) + ext);
-  for (const probe of probes.concat(TS_EXTENSIONS.map((ext) => candidate + ext))) {
+  const replacements = JS_EXTENSION_SUBSTITUTIONS[extension];
+  const basename = replacements ? candidate.slice(0, -extension.length) : candidate;
+  for (const ext of replacements ?? TS_EXTENSIONS) {
+    const probe = basename + ext;
     if (!existsSync(probe)) continue;
     // CRITICAL: empty-string probe matches both files and directories.
     // Without this isFile() gate, `@/components/Button` (a directory) resolves
