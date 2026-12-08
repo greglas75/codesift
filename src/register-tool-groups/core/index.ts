@@ -6,14 +6,8 @@ import { shouldIndexOutOfProcess } from "../../tools/index-tools/out-of-process.
 import { zJsonArray } from "./schema.js";
 import { getIndexJob, runIndexJob } from "./index-jobs.js";
 
-async function indexAndEnableTools(path: string, args: Record<string, unknown>, progress?: ToolProgress) {
-  const result = await indexFolder(path, {
-    incremental: args.incremental as boolean | undefined,
-    include_paths: args.include_paths as string[] | undefined,
-    max_files: args.max_files as number | undefined,
-    watch: args.watch as boolean | undefined,
-    onProgress: progress,
-  });
+async function indexAndEnableTools(path: string, options: Parameters<typeof indexFolder>[1], progress?: ToolProgress) {
+  const result = await indexFolder(path, { ...options, onProgress: progress });
   invalidateResponseCache();
   // Auto-enable framework tools based on indexed path (not CWD).
   try {
@@ -50,10 +44,16 @@ export const CORE_INDEX_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         return getIndexJob(jobId);
       }
       if (typeof path !== "string") throw new Error("Pass path to index a folder, or job_id to poll.");
-      const run = (report?: ToolProgress) => indexAndEnableTools(path, args, report);
+      const options = {
+        incremental: args.incremental as boolean | undefined,
+        include_paths: args.include_paths as string[] | undefined,
+        max_files: args.max_files as number | undefined,
+        watch: args.watch !== false,
+      };
+      const run = (report?: ToolProgress) => indexAndEnableTools(path, options, report);
       if (shouldIndexOutOfProcess()) {
         // Scoped runs and watcher preferences can differ even when the requested path is the same.
-        const key = JSON.stringify([resolve(path), args.include_paths, args.max_files, args.watch !== false]);
+        const key = JSON.stringify([resolve(path), options]);
         return runIndexJob(key, run, background === true, progress);
       }
       if (background === true) throw new Error("Background indexing requires daemon child indexing.");

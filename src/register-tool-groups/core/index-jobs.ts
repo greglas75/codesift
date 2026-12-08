@@ -16,6 +16,7 @@ type JobStatus = { job_id: string } & (
 interface Job {
   state: JobStatus;
   expiresAt: number;
+  exposed: boolean;
   finished: Promise<IndexFolderResult>;
   listeners: Set<ToolProgress>;
 }
@@ -53,6 +54,7 @@ function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFol
     job.state = state;
     job.expiresAt = Date.now() + RETAIN_COMPLETED_MS;
     running.delete(key);
+    if (!job.exposed) jobs.delete(id);
   };
   const finished = Promise.resolve().then(() => run((stage) => {
     if (job.state.status !== "running" || job.state.stage === stage) return;
@@ -75,11 +77,16 @@ function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFol
       job_id: id, status: "running", stage: "Waiting for an index worker",
       hint: "Poll index_folder with this job_id and no path.",
     },
-    expiresAt: Infinity, finished, listeners,
+    expiresAt: Infinity, exposed: false, finished, listeners,
   };
   jobs.set(id, job);
   running.set(key, job);
   return job;
+}
+
+function exposeJob(job: Job): JobStatus {
+  job.exposed = true;
+  return job.state;
 }
 
 export async function runIndexJob(
@@ -89,22 +96,20 @@ export async function runIndexJob(
   progress: ToolProgress | undefined,
 ): Promise<IndexFolderResult | JobStatus> {
   const job = running.get(key) ?? startJob(key, run);
-  if (background) return job.state;
+  if (background) return exposeJob(job);
 
-  const detached = Symbol("detached");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (progress && job.state.status === "running") {
       job.listeners.add(progress);
       notifyIndexProgress(progress, job.state.stage);
     }
-    const result = await Promise.race([
+    return await Promise.race([
       job.finished,
-      new Promise<typeof detached>((resolve) => {
-        timer = setTimeout(resolve, INLINE_WAIT_MS, detached).unref();
+      new Promise<JobStatus>((resolve) => {
+        timer = setTimeout(() => resolve(exposeJob(job)), INLINE_WAIT_MS).unref();
       }),
     ]);
-    return result === detached ? job.state : result;
   } finally {
     if (progress) job.listeners.delete(progress);
     clearTimeout(timer);
