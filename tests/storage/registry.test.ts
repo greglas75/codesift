@@ -9,7 +9,7 @@ import {
 } from "../../src/storage/registry.js";
 import type { RepoMeta } from "../../src/types.js";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -328,6 +328,15 @@ describe("registry", () => {
       await write("/tmp/longer", 1_700_000_001); // same mtime
       expect((await resolveRegisteredRepoMeta(registryPath, name))?.meta.root).toBe("/tmp/longer");
       expect(reads()).toBe(3);
+
+      // A symlink followed by '..' must be resolved by the filesystem, not lexically.
+      const siblingDir = join(tmpDir, "other");
+      const linkTarget = join(siblingDir, "child");
+      await mkdir(linkTarget, { recursive: true });
+      const alias = join(tmpDir, "alias");
+      await symlink(linkTarget, alias, "dir");
+      await writeFile(join(siblingDir, "registry.json"), JSON.stringify({ repos: { [name]: makeMeta(name) }, updated_at: 1 }));
+      expect((await resolveRegisteredRepoMeta(`${alias}/../registry.json`, name))?.meta.root).toBe(`/tmp/${name}`);
     });
 
     it("matches `<basename>` against registered `local/<basename>`", async () => {

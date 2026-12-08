@@ -116,16 +116,20 @@ type Expiry = { expiresAt: number };
 const expiringCaches = new Set<WeakRef<Map<string, Expiry>>>();
 let sweepTimer: ReturnType<typeof setInterval> | undefined;
 
+function pruneExpired(cache: Map<string, Expiry>, now: number): boolean {
+  let hasLiveResponse = false;
+  for (const [key, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(key);
+    else if (entry.expiresAt !== Infinity) hasLiveResponse = true;
+  }
+  return hasLiveResponse;
+}
+
 function sweepExpiredResponses(): void {
-  const now = Date.now();
+  const now = performance.now();
   for (const ref of expiringCaches) {
     const cache = ref.deref();
-    let hasLiveResponse = false;
-    for (const [key, entry] of cache ?? []) {
-      if (entry.expiresAt <= now) cache?.delete(key);
-      else if (entry.expiresAt !== Infinity) hasLiveResponse = true;
-    }
-    if (!hasLiveResponse) expiringCaches.delete(ref);
+    if (!cache || !pruneExpired(cache, now)) expiringCaches.delete(ref);
   }
   if (expiringCaches.size === 0) {
     clearInterval(sweepTimer);
@@ -161,7 +165,7 @@ export function withCache<A extends AnyArgs, R>(
   const cacheRef = new WeakRef(cache);
   const getLiveEntry = (key: string) => {
     const entry = cache.get(key);
-    if (entry && entry.expiresAt <= Date.now()) {
+    if (entry && entry.expiresAt <= performance.now()) {
       cache.delete(key);
       return undefined;
     }
@@ -191,7 +195,7 @@ export function withCache<A extends AnyArgs, R>(
           cache.delete(key);
           return;
         }
-        entry.expiresAt = Date.now() + CACHE_TTL_MS;
+        entry.expiresAt = performance.now() + CACHE_TTL_MS;
         expiringCaches.add(cacheRef);
         sweepTimer ??= setInterval(sweepExpiredResponses, CACHE_SWEEP_INTERVAL_MS).unref();
       },
@@ -199,6 +203,7 @@ export function withCache<A extends AnyArgs, R>(
         if (cache.get(key) === entry) cache.delete(key);
       },
     );
+    if (cache.size > maxEntries) pruneExpired(cache, performance.now());
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value; // evict oldest beyond cap
       if (oldest === undefined) break;

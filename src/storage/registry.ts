@@ -63,25 +63,25 @@ async function readRegistry(registryPath: string): Promise<Registry | null> {
 let registrySnapshot: { path: string; stamp: Stats; registry: Registry } | undefined;
 
 async function loadRegistryForResolution(registryPath: string): Promise<Registry> {
-  const path = resolve(registryPath);
   let stamp: Stats;
   try {
-    stamp = await stat(path);
+    stamp = await stat(registryPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    if (registrySnapshot?.path === path) registrySnapshot = undefined;
+    if (registrySnapshot?.path === registryPath) registrySnapshot = undefined;
     return emptyRegistry();
   }
   const cached = registrySnapshot;
-  if (cached?.path === path
+  if (cached?.path === registryPath
     && cached.stamp.mtimeMs === stamp.mtimeMs && cached.stamp.size === stamp.size
-    && cached.stamp.ino === stamp.ino && cached.stamp.ctimeMs === stamp.ctimeMs) {
+    && cached.stamp.dev === stamp.dev && cached.stamp.ino === stamp.ino
+    && cached.stamp.ctimeMs === stamp.ctimeMs) {
     return cached.registry;
   }
-  const registry = await readRegistry(path);
+  const registry = await readRegistry(registryPath);
   // Use the stamp from BEFORE the read. A rename between stat and read can cause a
   // redundant reload, but cannot pin old contents under the new file's stamp.
-  registrySnapshot = registry ? { path, stamp, registry } : undefined;
+  registrySnapshot = registry ? { path: registryPath, stamp, registry } : undefined;
   return registry ?? emptyRegistry();
 }
 
