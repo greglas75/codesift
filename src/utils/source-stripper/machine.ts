@@ -12,14 +12,14 @@ export function runStripMachine(source: string): string {
   return context.out.join("");
 }
 
-export function stepStripMachine(context: StripContext): void {
+export function stepStripMachine(context: StripContext, mode: "strip" | "template-boundary" = "strip"): void {
   switch (context.state) {
-    case "code": handleCode(context); break;
+    case "code": handleCode(context, mode === "template-boundary"); break;
     case "lineComment": handleLineComment(context); break;
     case "blockComment": handleBlockComment(context); break;
     case "regex": handleRegex(context); break;
     case "single":
     case "double": handleString(context); break;
-    case "template": handleTemplate(context); break;
+    case "template": handleTemplate(context, mode === "template-boundary"); break;
   }
 }

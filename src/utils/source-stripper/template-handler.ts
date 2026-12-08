@@ -1,7 +1,7 @@
 import { flushIdentifier } from "./state.js";
 import { nextChar, type StripContext } from "./types.js";
 
-export function handleTemplate(context: StripContext): void {
+export function handleTemplate(context: StripContext, preserveTemplateOperand: boolean): void {
   const c = context.source[context.i]!;
   if (c === "\\" && nextChar(context)) {
     context.out.push(" ", " ");
@@ -19,8 +19,10 @@ export function handleTemplate(context: StripContext): void {
   }
   if (c === "`") {
     context.state = "code";
-    context.lastCodeChar = "`";
-    context.prevToken = "";
+    if (preserveTemplateOperand) {
+      context.lastCodeChar = "`";
+      context.prevToken = "";
+    }
     context.out.push(" ");
     context.i++;
     return;

@@ -7,13 +7,13 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "new", "void", "yield", "await", "do", "else",
 ]);
 
-export function handleCode(context: StripContext): void {
+export function handleCode(context: StripContext, preservePostfix: boolean): void {
   const c = context.source[context.i]!;
   const next = nextChar(context);
   if (c === "/" && next === "/") return startLineComment(context);
   if (c === "/" && next === "*") return startBlockComment(context);
   if (c === "/" && next !== "=" && isRegexContext(context)) return startRegex(context);
-  if ((c === "+" || c === "-") && next === c) {
+  if (preservePostfix && (c === "+" || c === "-") && next === c) {
     if (isRegexContext(context)) {
       context.lastCodeChar = c;
       flushNonIdentifier(context);
@@ -22,7 +22,7 @@ export function handleCode(context: StripContext): void {
     context.i += 2;
     return;
   }
-  if (c === "!" && next !== "=" && !isRegexContext(context)) {
+  if (preservePostfix && c === "!" && next !== "=" && !isRegexContext(context)) {
     // A TypeScript non-null assertion leaves the preceding operand in place.
     context.out.push(c);
     context.i++;

@@ -26,7 +26,7 @@ function scanTemplate(context: LexerContext, interpolation: boolean): number {
   const exitState = interpolation ? "template" : "code";
   let closed = false;
   while (scanner.i < context.length) {
-    stepStripMachine(scanner);
+    stepStripMachine(scanner, "template-boundary");
     if (scanner.state === exitState && scanner.templateStack.length === 0) {
       closed = true;
       break;
