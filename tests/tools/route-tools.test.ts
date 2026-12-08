@@ -908,9 +908,11 @@ export default app;`,
   it("uses Hono rather than Express for overlapping syntax in a Hono file only", async () => {
     const repo = await createIndexedFixture({
       "src/hono.ts": `import { Hono } from "hono";
+import type { Request } from "express";
+// Migrated from "express".
 const app = new Hono();
 app.get("/health", (c) => c.text("ok"));
-export function lookup(cache: Map<string, string>) { return cache.get("/health"); }
+export function lookup(cache: Map<string, string>, _req: Request) { return cache.get("/health"); }
 export default app;`,
       "src/express.ts": `import express from "express";
 export function register() {

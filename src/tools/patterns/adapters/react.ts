@@ -326,7 +326,7 @@ export const REACT_PATTERNS_AFTER_NEXTJS: Record<string, BuiltinPatternDefinitio
   "error-boundary-incomplete": {
     // This heuristic checks lifecycle presence, not whether a fallback renders or routes are wrapped.
     regex: /class\s+\w+\s+extends\s+(?:React\.)?(?:Component|PureComponent)\b[\s\S]{0,3000}?(?:componentDidCatch\s*\([\s\S]{0,2000}?\}(?![\s\S]{0,2000}?getDerivedStateFromError)|getDerivedStateFromError\s*\([\s\S]{0,2000}?\}(?![\s\S]{0,2000}?componentDidCatch))/,
-    description: "An error boundary appears to define only one error lifecycle. Prefer getDerivedStateFromError for fallback state and use componentDidCatch if you need error reporting. componentDidCatch can also call setState for fallback UI, though React deprecates that approach.",
+    description: "Review this error boundary's fallback UI and optional error reporting. Prefer getDerivedStateFromError to set fallback state. componentDidCatch can also call setState for fallback UI, though React deprecates that approach.",
     severity: "warning",
     fileIncludePattern: /\.(tsx|jsx)$/,
   },

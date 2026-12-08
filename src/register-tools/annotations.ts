@@ -69,6 +69,7 @@ const EXTERNAL_READ_TOOLS: ReadonlySet<string> = new Set<string>([
   "introspect_pg",
   "search_all_conversations",
   "search_conversations",
+  "search_text", // a zero-hit fallback can embed the query
   "semantic_search",
 ]);
 
@@ -106,7 +107,7 @@ const LOCAL_READ_TOOLS: ReadonlySet<string> = new Set<string>([
   "resolve_constant_value", "resolve_php_namespace", "resolve_php_service", "retros_analyze",
   "retros_list", "review_diff", "run_mypy", "run_pyright", "run_ruff", "scan_secrets",
   "scratchpad_list", "scratchpad_read", "search_columns",
-  "search_patterns", "search_symbols", "search_text",
+  "search_patterns", "search_symbols",
   "sql_audit", "suggest_queries", "taint_trace", "test_impact_analysis", "trace_call_chain",
   "trace_component_tree", "trace_compose_tree", "trace_context_flow", "trace_fastapi_depends",
   "trace_flow_chain", "trace_hilt_graph", "trace_middleware_chain", "trace_php_event",

@@ -98,13 +98,15 @@ export function fetch(url = DEFAULT_URL, retries = CONFIG.retries, enabled = fal
     const repo = await writeFixture({
       "tsconfig.json": '{"compilerOptions":{"paths":{"@config/*":["./src/*"]}}}',
       "src/settings/index.ts": 'export const RETRIES = 7;',
-      "src/use.ts": 'import { RETRIES } from "@config/settings"; export const LIMIT = RETRIES;',
+      "src/timeouts.ts": 'export const TIMEOUT = 30;',
+      "src/use.ts": `import { RETRIES } from "@config/settings";
+import { TIMEOUT } from "@config/timeouts.js";
+export const LIMIT = { retries: RETRIES, timeout: TIMEOUT };`,
     });
 
     const result = await resolveTypeScriptConstantValue(repo, "LIMIT");
 
-    expect(result.matches[0]).toMatchObject({ resolved: true, value: 7, value_kind: "integer" });
-    expect(result.matches[0]?.alias_chain.at(-1)).toMatchObject({ file: "src/settings/index.ts", name: "RETRIES" });
+    expect(result.matches[0]).toMatchObject({ resolved: true, value: { retries: 7, timeout: 30 } });
   });
 
   it("resolves TypeScript function default parameters through imports and object properties", async () => {
