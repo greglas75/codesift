@@ -5,10 +5,11 @@ import { defaultRepoResolver } from "./cross-repo-contract-resolver.js";
 import {
   MAX_GROUP_REPOS,
   type GroupContractResult,
-  type RepoContractData,
   type RepoResolver,
 } from "./cross-repo-contract-types.js";
 import type { OutboundCall } from "./cross-repo-outbound-calls.js";
+
+const REPO_RESOLVE_CONCURRENCY = 4;
 
 /** Collected producer + consumer data for a whole group (pre-match). */
 interface GroupData {
@@ -16,6 +17,7 @@ interface GroupData {
   consumers: Array<OutboundCall & { repo: string }>;
   warnings: string[];
   repos_processed: number;
+  truncated?: true;
   error?: string;
 }
 
@@ -44,34 +46,39 @@ async function collectGroupData(
   const resolver = opts?.resolver ?? defaultRepoResolver;
   const warnings: string[] = [];
 
-  let repos = group.repos;
-  if (repos.length > MAX_GROUP_REPOS) {
-    warnings.push(`group "${groupName}" has ${repos.length} repos; capped at ${MAX_GROUP_REPOS}`);
-    repos = repos.slice(0, MAX_GROUP_REPOS);
+  let truncated = group.repos.length > MAX_GROUP_REPOS;
+  if (truncated) {
+    warnings.push(`group "${groupName}" has ${group.repos.length} repos; capped at ${MAX_GROUP_REPOS}`);
   }
 
+  const repos = group.repos.slice(0, MAX_GROUP_REPOS);
   const producers: RepoEndpoint[] = [];
   const consumers: Array<OutboundCall & { repo: string }> = [];
   let processed = 0;
-  for (const repo of repos) {
-    let data: RepoContractData;
-    try {
-      data = await resolver(repo);
-    } catch (err: unknown) {
-      warnings.push(`repo "${repo}" failed to resolve: ${err instanceof Error ? err.message : String(err)}`);
-      continue;
+  for (let start = 0; start < repos.length; start += REPO_RESOLVE_CONCURRENCY) {
+    const batch = repos.slice(start, start + REPO_RESOLVE_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map(async (repo) => resolver(repo)));
+    for (const [index, result] of results.entries()) {
+      const repo = batch[index];
+      if (result.status === "rejected") {
+        const err: unknown = result.reason;
+        warnings.push(`repo "${repo}" failed to resolve: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      const data = result.value;
+      if (data.warnings) warnings.push(...data.warnings);
+      if (!data.indexed) {
+        warnings.push(`repo "${repo}" is not indexed — skipped`);
+        continue;
+      }
+      truncated ||= data.truncated === true;
+      producers.push(...data.producers);
+      consumers.push(...data.consumers);
+      processed++;
     }
-    if (data.warnings) warnings.push(...data.warnings);
-    if (!data.indexed) {
-      warnings.push(`repo "${repo}" is not indexed — skipped`);
-      continue;
-    }
-    producers.push(...data.producers);
-    consumers.push(...data.consumers);
-    processed++;
   }
 
-  return { producers, consumers, warnings, repos_processed: processed };
+  return { producers, consumers, warnings, repos_processed: processed, ...(truncated ? { truncated: true } : {}) };
 }
 
 export async function matchGroupContracts(
@@ -80,7 +87,12 @@ export async function matchGroupContracts(
 ): Promise<GroupContractResult> {
   const d = await collectGroupData(groupName, opts);
   if (d.error) return { matches: [], warnings: d.warnings, repos_processed: d.repos_processed, error: d.error };
-  return { matches: matchContracts(d.producers, d.consumers), warnings: d.warnings, repos_processed: d.repos_processed };
+  return {
+    matches: matchContracts(d.producers, d.consumers),
+    warnings: d.warnings,
+    repos_processed: d.repos_processed,
+    ...(d.truncated ? { truncated: true } : {}),
+  };
 }
 
 /**
@@ -119,6 +131,7 @@ export async function findEndpointConsumers(
     matches,
     warnings: d.warnings,
     repos_processed: d.repos_processed,
+    ...(d.truncated ? { truncated: true } : {}),
     consumers_of_path: consumersOfPath,
   };
 }

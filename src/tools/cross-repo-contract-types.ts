@@ -10,6 +10,8 @@ export interface RepoContractData {
   consumers: Array<OutboundCall & { repo: string }>;
   /** False when the repo is not indexed — caller emits a warning and skips it. */
   indexed: boolean;
+  /** True if the per-repo consumer scan hit its file cap. */
+  truncated?: true;
   /** Non-fatal per-repo notes (e.g. a producer extractor threw) surfaced to the caller. */
   warnings?: string[];
 }
@@ -21,6 +23,8 @@ export interface GroupContractResult {
   matches: ContractMatch[];
   warnings: string[];
   repos_processed: number;
+  /** True if a repo or consumer file cap made the results partial. */
+  truncated?: true;
   error?: string;
   /** Set by findEndpointConsumers: raw consumer calls hitting the queried path,
    * INCLUDING consumers of endpoints with no producer in the group (external

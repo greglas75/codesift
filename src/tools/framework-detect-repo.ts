@@ -10,7 +10,7 @@ import { findRepoSymbols, getIndexSummary, streamRepoSymbols } from "./index-too
  * `detectFrameworks` (file list + the first 200 symbols' source) and, for Hono, to find the first
  * symbol containing `new Hono(`. The summary carries `getCodeIndex`'s null semantics (unknown or
  * stale → null) and runs the freshness check once; the reads after it skip it. Rows come back in
- * rowid order, which is the old array order, so the 200-symbol sample is the same sample.
+ * rowid order. Cross-repo contract discovery opts into a producer search beyond the sample.
  */
 export interface RepoFrameworkScan {
   root: string;
@@ -18,7 +18,10 @@ export interface RepoFrameworkScan {
   frameworks: Set<Framework>;
 }
 
-export async function detectRepoFrameworks(repo: string): Promise<RepoFrameworkScan | null> {
+export async function detectRepoFrameworks(
+  repo: string,
+  opts?: { findLateProducers?: boolean },
+): Promise<RepoFrameworkScan | null> {
   const summary = await getIndexSummary(repo);
   if (!summary) return null;
   const sample = await findRepoSymbols(
@@ -26,11 +29,35 @@ export async function detectRepoFrameworks(repo: string): Promise<RepoFrameworkS
     { withSource: true, limit: FRAMEWORK_SOURCE_SAMPLE },
     { skipFreshness: true },
   );
-  return {
-    root: summary.root,
-    files: summary.files,
-    frameworks: detectFrameworks({ files: summary.files, symbols: sample }),
-  };
+  const frameworks = detectFrameworks({ files: summary.files, symbols: sample });
+  if (opts?.findLateProducers && summary.symbol_count > FRAMEWORK_SOURCE_SAMPLE) {
+    await detectLateProducers(repo, frameworks);
+  }
+  return { root: summary.root, files: summary.files, frameworks };
+}
+
+const PRODUCER_SOURCE_MARKERS = {
+  hono: ["Hono", "hono", "factory.createApp"],
+  nestjs: ["@nestjs/", "NestFactory"],
+} as const;
+
+async function detectLateProducers(repo: string, frameworks: Set<Framework>): Promise<void> {
+  const missing = (["hono", "nestjs"] as const).filter((framework) => !frameworks.has(framework));
+  if (missing.length === 0) return;
+  await streamRepoSymbols(
+    repo,
+    { withSource: true, sourceContainsAny: missing.flatMap((framework) => [...PRODUCER_SOURCE_MARKERS[framework]]) },
+    (batch) => {
+      for (let start = 0; start < batch.length; start += FRAMEWORK_SOURCE_SAMPLE) {
+        const symbols = batch.slice(start, start + FRAMEWORK_SOURCE_SAMPLE);
+        const detected = detectFrameworks({ files: [], symbols });
+        for (const framework of missing) if (detected.has(framework)) frameworks.add(framework);
+        if (missing.every((framework) => frameworks.has(framework))) return false;
+      }
+      return true;
+    },
+    { skipFreshness: true },
+  );
 }
 
 /**

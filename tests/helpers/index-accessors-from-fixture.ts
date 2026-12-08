@@ -40,6 +40,7 @@ interface FixtureQuery {
   kind?: string;
   parent?: string;
   ids?: readonly string[];
+  sourceContainsAny?: readonly string[];
   limit?: number;
 }
 
@@ -58,6 +59,7 @@ function filterFixtureSymbols(symbols: FixtureSymbol[], query: FixtureQuery): Fi
     if (query.kind !== undefined && symbol.kind !== query.kind) continue;
     if (query.parent !== undefined && symbol.parent !== query.parent) continue;
     if (ids !== null && !ids.has(symbol.id ?? "")) continue;
+    if (query.sourceContainsAny !== undefined && !query.sourceContainsAny.some((text) => symbol.source?.includes(text))) continue;
     if (query.withSource) {
       out.push(symbol);
     } else {

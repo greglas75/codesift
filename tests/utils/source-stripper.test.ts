@@ -82,6 +82,11 @@ describe("stripCommentsAndStrings — interaction edge cases", () => {
     expect(stripCommentsAndStrings(input)).toBe(input);
   });
 
+  it("does not treat a new statement's logical not as a TypeScript non-null assertion", () => {
+    const input = "operand\n!/`/.test(value);\nfetch('/after');";
+    expect(stripCommentsAndStrings(input)).toBe("operand\n!   .test(value);\nfetch(        );");
+  });
+
   it("strips regex immediately after a keyword", () => {
     const input = "const x = typeof/foo/.test(value); const y = 1;";
     const result = stripCommentsAndStrings(input);

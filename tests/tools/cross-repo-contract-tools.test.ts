@@ -1014,6 +1014,28 @@ describe("matchGroupContracts (T15 orchestration)", () => {
     return { indexed: true, producers: [], consumers: [] };
   };
 
+  it("resolves independent repos concurrently without exceeding four active resolutions", async () => {
+    await withRegistry(async (registryPath) => {
+      const repos = Array.from({ length: 9 }, (_, i) => `repo-${i}`);
+      await registerGroup(registryPath, { name: "parallel", repos });
+      let active = 0;
+      let peak = 0;
+      const result = await matchGroupContracts("parallel", {
+        registryPath,
+        resolver: async (repo) => {
+          peak = Math.max(peak, ++active);
+          await Promise.resolve();
+          active--;
+          return { indexed: true, producers: [], consumers: [], warnings: [repo] };
+        },
+      });
+
+      expect(peak).toBe(4);
+      expect(result.repos_processed).toBe(repos.length);
+      expect(result.warnings).toEqual(repos);
+    });
+  });
+
   it("T15-1: matches a producer endpoint to a cross-repo consumer end-to-end", async () => {
     await withRegistry(async (registryPath) => {
       await registerGroup(registryPath, { name: "tgm", repos: ["api", "web"] });

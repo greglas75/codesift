@@ -7,7 +7,7 @@
  * Spec: docs/specs/2026-04-10-hono-framework-intelligence-spec.md (Task 19)
  */
 
-import { detectRepoFrameworks, resolveRepoHonoEntryFile } from "./framework-detect-repo.js";
+import { detectRepoFrameworks, resolveRepoHonoEntryFile, type RepoFrameworkScan } from "./framework-detect-repo.js";
 import { honoCache } from "../cache/hono-cache.js";
 import { HonoExtractor } from "../parser/extractors/hono.js";
 
@@ -32,7 +32,15 @@ export async function extractApiContract(
 ): Promise<ApiContractResult> {
   const scan = await detectRepoFrameworks(repo);
   if (!scan) return { error: `Repository "${repo}" not found` };
+  return extractRepoHonoContract(repo, scan, entryFile, format);
+}
 
+export async function extractRepoHonoContract(
+  repo: string,
+  scan: RepoFrameworkScan,
+  entryFile: string | undefined,
+  format: ContractFormat,
+): Promise<ApiContractResult> {
   const frameworks = scan.frameworks;
   if (!frameworks.has("hono")) return { error: "No Hono app detected" };
 

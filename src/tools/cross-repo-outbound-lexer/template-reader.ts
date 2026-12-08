@@ -1,72 +1,40 @@
-import { LexerContext } from "./context.js";
+import { stepStripMachine } from "../../utils/source-stripper/machine.js";
+import { createContext } from "../../utils/source-stripper/state.js";
+import type { LexerContext } from "./context.js";
 
 export function readTemplateContent(context: LexerContext): string {
-  let raw = "";
-  let depth = 0;
-  let inExpression = false;
-  while (context.index < context.length) {
-    const char = context.current();
-    if (!inExpression) {
-      if (char === "\\") {
-        raw += readEscape(context);
-        continue;
-      }
-      if (char === "`") { context.index++; break; }
-      if (char === "$" && context.peek() === "{") {
-        raw += "${";
-        context.index += 2;
-        inExpression = true;
-        depth = 1;
-        continue;
-      }
-      if (char === "\n") context.line++;
-      raw += char;
-      context.index++;
-      continue;
-    }
-    if (char === "{") { depth++; raw += char; context.index++; continue; }
-    if (char === "}") {
-      depth--;
-      raw += char;
-      context.index++;
-      if (depth === 0) inExpression = false;
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      raw += readExpressionString(context, char);
-      continue;
-    }
-    if (char === "\n") context.line++;
-    raw += char;
-    context.index++;
-  }
-  return raw;
+  const start = context.index;
+  const end = scanTemplate(context, false);
+  return context.source.slice(start, end);
 }
 
-function readEscape(context: LexerContext): string {
-  let raw = context.current();
-  context.index++;
-  if (context.index < context.length) {
-    raw += context.current();
+/** Skip an interpolation starting immediately after its opening `${`. */
+export function skipTemplateInterpolation(context: LexerContext): void {
+  scanTemplate(context, true);
+}
+
+function scanTemplate(context: LexerContext, interpolation: boolean): number {
+  const scanner = createContext(context.source);
+  scanner.i = context.index;
+  if (interpolation) {
+    scanner.braceDepth = 1;
+    scanner.templateStack.push({ braceDepth: 1 });
+  } else {
+    scanner.state = "template";
+  }
+
+  const exitState = interpolation ? "template" : "code";
+  let closed = false;
+  while (scanner.i < context.length) {
+    stepStripMachine(scanner, "template-boundary");
+    if (scanner.state === exitState && scanner.templateStack.length === 0) {
+      closed = true;
+      break;
+    }
+  }
+  while (context.index < scanner.i) {
     if (context.current() === "\n") context.line++;
     context.index++;
   }
-  return raw;
-}
-
-function readExpressionString(context: LexerContext, quote: string): string {
-  let raw = quote;
-  context.index++;
-  while (context.index < context.length) {
-    const char = context.current();
-    raw += char;
-    context.index++;
-    if (char === "\\" && context.index < context.length) {
-      raw += context.current();
-      context.index++;
-      continue;
-    }
-    if (char === quote) break;
-  }
-  return raw;
+  return closed ? scanner.i - 1 : scanner.i;
 }
