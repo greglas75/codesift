@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { indexFolder } from "../../src/tools/index-tools.js";
 import { resetConfigCache } from "../../src/config.js";
 import { TOOL_DEFINITION_MAP } from "../../src/register-tools/discovery.js";
-import { resetShownSourceLedgerForTesting } from "../../src/server-helpers/shown-source.js";
+import { resetShownSourceLedgerForTesting, touchCompactionMarker } from "../../src/server-helpers/shown-source.js";
+import { resetSessionState, wrapTool } from "../../src/server-helpers.js";
 
 // Handler level: the ledger's contract is only as good as the order in which the tool handlers
 // check, render and commit — which the unit tests of shown-source.ts cannot see.
@@ -51,6 +52,18 @@ afterEach(async () => {
 });
 
 describe("shown-source dedup through the tool handlers", () => {
+  it("elides an exact repeat through the response wrapper and resends after compaction", async () => {
+    resetSessionState();
+    const args = { repo: REPO, symbol_id: "smallOne" };
+    const lookup = async () => (await wrapTool("get_symbol", { ...args }, () => call("get_symbol", args))()).content[0]?.text;
+    expect(await lookup()).toContain("return 42;");
+    const repeat = await lookup();
+    expect(repeat).toContain("source unchanged");
+    expect(repeat).not.toContain("return 42;");
+    touchCompactionMarker();
+    expect(await lookup()).toContain("return 42;");
+  });
+
   it("answers an unchanged repeat of get_symbol with a pointer, and full_source resends", async () => {
     expect(await call("get_symbol", { symbol_id: "smallOne" })).toContain("return 42;");
     const repeat = await call("get_symbol", { symbol_id: "smallOne" });
