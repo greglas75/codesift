@@ -107,8 +107,38 @@ export interface CachedHandler<A extends AnyArgs, R> {
   evict: (...args: A) => void;
 }
 
+const CACHE_TTL_MS = 5 * 60_000;
+const CACHE_SWEEP_INTERVAL_MS = 60_000;
+type Expiry = { expiresAt: number };
+
+// Use one timer for all caches, and don't keep request-scoped HTTP tool wrappers
+// alive just to sweep them. Pending work isn't a completed response and has no TTL.
+const expiringCaches = new Set<WeakRef<Map<string, Expiry>>>();
+let sweepTimer: ReturnType<typeof setInterval> | undefined;
+
+function pruneExpired(cache: Map<string, Expiry>, now: number): boolean {
+  let hasLiveResponse = false;
+  for (const [key, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(key);
+    else if (entry.expiresAt !== Infinity) hasLiveResponse = true;
+  }
+  return hasLiveResponse;
+}
+
+function sweepExpiredResponses(): void {
+  const now = performance.now();
+  for (const ref of expiringCaches) {
+    const cache = ref.deref();
+    if (!cache || !pruneExpired(cache, now)) expiringCaches.delete(ref);
+  }
+  if (expiringCaches.size === 0) {
+    clearInterval(sweepTimer);
+    sweepTimer = undefined;
+  }
+}
+
 /**
- * Bounded LRU cache keyed by `keyFn(...args)`. A HIT invokes the handler zero
+ * TTL-bounded LRU cache keyed by `keyFn(...args)`. A HIT invokes the handler zero
  * extra times; concurrent same-key calls share ONE in-flight promise (single
  * execution); rejections are NOT cached (entry removed on failure) so failures
  * are retryable, not sticky.
@@ -131,33 +161,49 @@ export function withCache<A extends AnyArgs, R>(
   maxEntries = 256,
   shouldCache?: (result: R) => boolean,
 ): CachedHandler<A, R> {
-  const cache = new Map<string, Promise<R>>();
+  const cache = new Map<string, Expiry & { pending: Promise<R> }>();
+  const cacheRef = new WeakRef(cache);
+  const getLiveEntry = (key: string) => {
+    const entry = cache.get(key);
+    if (entry && entry.expiresAt <= performance.now()) {
+      cache.delete(key);
+      return undefined;
+    }
+    return entry;
+  };
 
   const call = (...args: A): Promise<R> => {
     const key = keyFn(...args);
     if (key === null) return handler(...args); // uncacheable call — never memoized
-    const hit = cache.get(key);
+    const hit = getLiveEntry(key);
     if (hit !== undefined) {
       // Refresh recency (LRU): re-insert at the end of Map order.
       cache.delete(key);
       cache.set(key, hit);
-      return hit;
+      return hit.pending;
     }
     const pending = handler(...args);
-    cache.set(key, pending);
+    const entry = { pending, expiresAt: Infinity };
+    cache.set(key, entry);
     // Drop failed entries on rejection, AND drop resolved-but-uncacheable
     // results (shouldCache=false). The awaiter still sees the outcome via the
     // returned `pending`; this side chain only manages retention.
     pending.then(
       (value) => {
-        if (shouldCache && !shouldCache(value) && cache.get(key) === pending) {
+        if (cache.get(key) !== entry) return;
+        if (shouldCache && !shouldCache(value)) {
           cache.delete(key);
+          return;
         }
+        entry.expiresAt = performance.now() + CACHE_TTL_MS;
+        expiringCaches.add(cacheRef);
+        sweepTimer ??= setInterval(sweepExpiredResponses, CACHE_SWEEP_INTERVAL_MS).unref();
       },
       () => {
-        if (cache.get(key) === pending) cache.delete(key);
+        if (cache.get(key) === entry) cache.delete(key);
       },
     );
+    if (cache.size > maxEntries) pruneExpired(cache, performance.now());
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value; // evict oldest beyond cap
       if (oldest === undefined) break;
@@ -169,7 +215,7 @@ export function withCache<A extends AnyArgs, R>(
   return Object.assign(call, {
     has: (...args: A): boolean => {
       const key = keyFn(...args);
-      return key !== null && cache.has(key);
+      return key !== null && getLiveEntry(key) !== undefined;
     },
     evict: (...args: A): void => {
       const key = keyFn(...args);

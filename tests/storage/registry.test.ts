@@ -9,10 +9,16 @@ import {
 } from "../../src/storage/registry.js";
 import type { RepoMeta } from "../../src/types.js";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -303,6 +309,36 @@ describe("registry", () => {
   });
 
   describe("resolveRegisteredRepoMeta — bare-name fallback", () => {
+    it("reads an unchanged registry once and reloads it on mtime or size changes", async () => {
+      const name = "local/widget";
+      const write = async (root: string, mtime: number) => {
+        await writeFile(registryPath, JSON.stringify({ repos: { [name]: { ...makeMeta(name), root, updated_at: 1 } }, updated_at: 1 }));
+        await utimes(registryPath, mtime, mtime);
+      };
+      await write("/tmp/a", 1_700_000_000);
+      const reads = () => vi.mocked(readFile).mock.calls.filter(([path]) => path === registryPath).length;
+      const first = await resolveRegisteredRepoMeta(registryPath, name);
+      expect(first?.meta.root).toBe("/tmp/a");
+      first!.meta.root = "/tmp/caller-mutation";
+      expect((await resolveRegisteredRepoMeta(registryPath, name))?.meta.root).toBe("/tmp/a");
+      expect(reads()).toBe(1);
+
+      await write("/tmp/b", 1_700_000_001); // same size
+      expect((await resolveRegisteredRepoMeta(registryPath, name))?.meta.root).toBe("/tmp/b");
+      await write("/tmp/longer", 1_700_000_001); // same mtime
+      expect((await resolveRegisteredRepoMeta(registryPath, name))?.meta.root).toBe("/tmp/longer");
+      expect(reads()).toBe(3);
+
+      // A symlink followed by '..' must be resolved by the filesystem, not lexically.
+      const siblingDir = join(tmpDir, "other");
+      const linkTarget = join(siblingDir, "child");
+      await mkdir(linkTarget, { recursive: true });
+      const alias = join(tmpDir, "alias");
+      await symlink(linkTarget, alias, "dir");
+      await writeFile(join(siblingDir, "registry.json"), JSON.stringify({ repos: { [name]: makeMeta(name) }, updated_at: 1 }));
+      expect((await resolveRegisteredRepoMeta(`${alias}/../registry.json`, name))?.meta.root).toBe(`/tmp/${name}`);
+    });
+
     it("matches `<basename>` against registered `local/<basename>`", async () => {
       await registerRepo(registryPath, makeMeta("local/thepopebot"));
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -225,6 +225,27 @@ describeWithSqlite("incremental update", () => {
     const names = loaded!.symbols.map((s) => s.name).sort();
     expect(names).toEqual(["aRenamed", "bOne"]);
     expect(loaded!.symbol_count).toBe(2);
+  });
+
+  it("does not mutate index rows if the repo disappears before the write transaction begins", async () => {
+    const db = await openIndexDb(dbPath);
+    const exec = db.exec.bind(db);
+    // Put a committed change in the precise window between the old guard and BEGIN.
+    const begin = vi.spyOn(db, "exec").mockImplementation((sql) => {
+      if (sql.startsWith("BEGIN")) exec("DELETE FROM meta WHERE key = 'repo'");
+      exec(sql);
+    });
+    try {
+      await expect(saveIncrementalSqlite(dbPath, "a.ts", [])).rejects.toThrow(/index not found/i);
+      db.prepare("INSERT INTO meta(key, value) VALUES ('repo', 'test/repo')").run();
+      await removeFileFromIndexSqlite(dbPath, "a.ts");
+    } finally {
+      begin.mockRestore();
+    }
+    db.prepare("INSERT INTO meta(key, value) VALUES ('repo', 'test/repo')").run();
+    const loaded = await loadIndexSqlite(dbPath);
+    expect(loaded?.files.map((file) => file.path)).toEqual(["a.ts", "b.ts"]);
+    expect(loaded?.symbols.map((symbol) => symbol.name)).toEqual(["aOne", "aTwo", "bOne"]);
   });
 
   it("updates the file entry when one is supplied", async () => {

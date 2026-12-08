@@ -53,6 +53,14 @@ interface ShownEntry {
 const ledger = new Map<string, ShownEntry>();
 let enabled = false;
 
+const SHOWN_SOURCE_TOOLS = new Set([
+  "get_symbol", "get_symbols", "find_and_show", "get_context_bundle", "explore",
+]);
+
+export function usesShownSourceLedger(toolName: string): boolean {
+  return enabled && SHOWN_SOURCE_TOOLS.has(toolName);
+}
+
 function dataDir(): string {
   return process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
 }

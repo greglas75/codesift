@@ -8,6 +8,7 @@ import {
   writeMetaValue,
 } from "./connection.js";
 import { rethrowOperational } from "./errors.js";
+import { readTablePaged } from "./index-io.js";
 import { countIndexRows, insertFileSqlFor, isOverlayConnection } from "./overlay.js";
 import { readMetaExtras, type IndexSummary } from "./meta.js";
 import {
@@ -95,12 +96,7 @@ export async function loadIndexSummarySqlite(dbPath: string): Promise<IndexSumma
         return null; // genuinely empty — not a fault
       }
 
-      // ORDER BY rowid, matching `readTablePaged`'s keyset walk. Without it the two SQLite read
-      // paths could hand back the same files in different orders, so a caller comparing a summary
-      // against a full load would see a difference that is not in the data.
-      const files = (
-        snapshot.prepare("SELECT * FROM files ORDER BY rowid").all() as unknown as FileRow[]
-      ).map(rowToFileEntry);
+      const files = await readTablePaged<FileRow, FileEntry>(snapshot, "files", rowToFileEntry);
       const counted = { n: countIndexRows(snapshot, "symbols") };
 
       const summary: IndexSummary = {
@@ -143,6 +139,15 @@ export async function getFileEntrySqlite(
   });
 }
 
+/** Lock before reading meta so another connection cannot invalidate the guard or the snapshot. */
+function beginFileWrite(db: DatabaseSyncType, dbPath: string): void {
+  try {
+    db.exec("BEGIN IMMEDIATE");
+  } catch (err) {
+    rethrowOperational(err, dbPath);
+  }
+}
+
 /** Replace one file's symbols (and optionally its files[] entry) in a single transaction. */
 export async function saveIncrementalSqlite(
   dbPath: string,
@@ -152,12 +157,11 @@ export async function saveIncrementalSqlite(
 ): Promise<void> {
   const db = await openIndexDb(dbPath);
 
-  if (readMetaValue(db, "repo") === undefined) {
-    throw new Error(`Cannot incrementally update: index not found at ${dbPath}`);
-  }
-
-  db.exec("BEGIN");
+  beginFileWrite(db, dbPath);
   try {
+    if (readMetaValue(db, "repo") === undefined) {
+      throw new Error(`Cannot incrementally update: index not found at ${dbPath}`);
+    }
     db.prepare("DELETE FROM symbols WHERE file = ?").run(updatedFile);
 
     const insSym = db.prepare(INSERT_SYMBOL_SQL);
@@ -266,10 +270,12 @@ export async function removeFileFromIndexSqlite(
   deletedFile: string,
 ): Promise<void> {
   const db = await openIndexDb(dbPath);
-  if (readMetaValue(db, "repo") === undefined) return; // nothing to remove
-
-  db.exec("BEGIN");
+  beginFileWrite(db, dbPath);
   try {
+    if (readMetaValue(db, "repo") === undefined) {
+      db.exec("COMMIT");
+      return; // nothing to remove
+    }
     db.prepare("DELETE FROM symbols WHERE file = ?").run(deletedFile);
     db.prepare("DELETE FROM files WHERE path = ?").run(deletedFile);
     writeMetaValue(db, "updated_at", String(Date.now()));

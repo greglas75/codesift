@@ -337,9 +337,9 @@ export function nextPageRows(currentRows: number, elapsedMs: number): number {
   );
 }
 
-async function readTablePaged<T, R>(
+export async function readTablePaged<T, R>(
   db: DatabaseSyncType,
-  table: string,
+  table: "files" | "symbols",
   fn: (row: T) => R,
 ): Promise<R[]> {
   const stmt = db.prepare(

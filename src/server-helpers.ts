@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { markToolActivity } from "./tools/index-tools/state.js";
 import { resolveToolRepoArgs } from "./server-helpers/repo-resolution.js";
 import { buildResponseHint, resetHintState, trackSequentialCalls } from "./server-helpers/response-hints.js";
-import { SHOWN_SOURCE_POINTER_MARK } from "./server-helpers/shown-source.js";
+import { SHOWN_SOURCE_POINTER_MARK, usesShownSourceLedger } from "./server-helpers/shown-source.js";
 import { runWithFormattedDataSlot, type FormattedDataSlot } from "./server-helpers/formatted-data.js";
 import { currentAnalysisSignal } from "./server-helpers/request-context.js";
 import { CHARS_PER_TOKEN, resolveMaxResponseTokens, responseBodyCharBudget } from "./server-helpers/response-budget.js";
@@ -317,8 +317,10 @@ export function wrapTool<T>(
   // args-only cache also serve them would leak stale data after an
   // out-of-process re-index (the inner cache is invalidated only by an
   // in-session index_file).
-  const bypassCache = opts?.bypassCache === true;
   return () => {
+    // Source handlers must check what this conversation still has before rendering.
+    // Replaying text would skip both pointer elision and delivery after compaction.
+    const bypassCache = opts?.bypassCache === true || usesShownSourceLedger(toolName);
     // The only signal this process is still in use. Without it an idle server cannot tell
     // "nobody has called me in an hour" from "I am busy", and the caches stay resident forever.
     markToolActivity();

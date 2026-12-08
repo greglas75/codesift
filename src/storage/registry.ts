@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { readFileSync, existsSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Registry, RepoMeta } from "../types.js";
 import { atomicWriteFile } from "./_shared.js";
@@ -25,11 +25,15 @@ import { loadSqliteCtor } from "./sqlite/runtime.js";
  *   any other error   → THROW, so a read failure can never be mistaken for an empty machine
  */
 export async function loadRegistry(registryPath: string): Promise<Registry> {
+  return await readRegistry(registryPath) ?? emptyRegistry();
+}
+
+async function readRegistry(registryPath: string): Promise<Registry | null> {
   let raw: string;
   try {
     raw = await readFile(registryPath, "utf-8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyRegistry();
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
 
@@ -43,7 +47,7 @@ export async function loadRegistry(registryPath: string): Promise<Registry> {
       `[codesift] registry at ${registryPath} is not valid JSON — treating as empty. `
       + "Indexed repos will not be found until it is repaired or re-created.",
     );
-    return emptyRegistry();
+    return null;
   }
 
   if (isValidRegistry(parsed)) return parsed;
@@ -51,7 +55,34 @@ export async function loadRegistry(registryPath: string): Promise<Registry> {
   console.error(
     `[codesift] registry at ${registryPath} has an unexpected shape — treating as empty.`,
   );
-  return emptyRegistry();
+  return null;
+}
+
+// Keep one read-only snapshot for hot lookups. Writers (and callers of loadRegistry)
+// still get their own independent object, so no uncommitted edits can leak into it.
+let registrySnapshot: { path: string; stamp: Stats; registry: Registry } | undefined;
+
+async function loadRegistryForResolution(registryPath: string): Promise<Registry> {
+  let stamp: Stats;
+  try {
+    stamp = await stat(registryPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (registrySnapshot?.path === registryPath) registrySnapshot = undefined;
+    return emptyRegistry();
+  }
+  const cached = registrySnapshot;
+  if (cached?.path === registryPath
+    && cached.stamp.mtimeMs === stamp.mtimeMs && cached.stamp.size === stamp.size
+    && cached.stamp.dev === stamp.dev && cached.stamp.ino === stamp.ino
+    && cached.stamp.ctimeMs === stamp.ctimeMs) {
+    return cached.registry;
+  }
+  const registry = await readRegistry(registryPath);
+  // Use the stamp from BEFORE the read. A rename between stat and read can cause a
+  // redundant reload, but cannot pin old contents under the new file's stamp.
+  registrySnapshot = registry ? { path: registryPath, stamp, registry } : undefined;
+  return registry ?? emptyRegistry();
 }
 
 /**
@@ -353,10 +384,11 @@ export async function resolveRegisteredRepoMeta(
   if (!resolved) {
     resolved = getRepoName(process.cwd());
   }
-  let meta = await getRepo(registryPath, resolved);
+  const { repos } = await loadRegistryForResolution(registryPath);
+  let meta: RepoMeta | undefined = repos[resolved];
+  const allRepos = meta ? [] : Object.values(repos);
   if (!meta && !repoInput) {
     const cwd = process.cwd();
-    const allRepos = await listRepos(registryPath);
     const byRoot = allRepos.find((r) => r.root === cwd);
     if (byRoot) {
       resolved = byRoot.name;
@@ -367,7 +399,6 @@ export async function resolveRegisteredRepoMeta(
     }
   }
   if (!meta && repoInput) {
-    const allRepos = await listRepos(registryPath);
     const explicitMatches = resolveExplicitRepoInput(allRepos, repoInput);
     if (explicitMatches.length === 1) {
       meta = explicitMatches[0]!;
@@ -378,7 +409,6 @@ export async function resolveRegisteredRepoMeta(
     // Bare-name fallback: agent passed `thepopebot` but registry has `local/thepopebot`.
     // Collect every repo whose name ends in `/<input>` and decide on the union to avoid
     // silently picking `local/widget` when `team/widget` also exists.
-    const allRepos = await listRepos(registryPath);
     const suffixMatches = allRepos.filter((r) => r.name.endsWith(`/${repoInput}`));
     if (suffixMatches.length === 1) {
       resolved = suffixMatches[0]!.name;
@@ -392,7 +422,7 @@ export async function resolveRegisteredRepoMeta(
     }
   }
   if (!meta) return null;
-  return { resolvedName: resolved, meta };
+  return { resolvedName: resolved, meta: { ...meta } };
 }
 
 function resolveExplicitRepoInput(repos: RepoMeta[], repoInput: string): RepoMeta[] {
