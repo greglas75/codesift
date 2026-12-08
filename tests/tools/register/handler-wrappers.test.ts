@@ -63,6 +63,21 @@ describe("withTimeout", () => {
 });
 
 describe("withCache", () => {
+  it("sweeps completed responses even when no request touches the cache", async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    let generation = 0;
+    const cached = withCache(async () => ++generation, () => "same key");
+    await expect(cached()).resolves.toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(cached()).resolves.toBe(1);
+    await vi.advanceTimersByTimeAsync(300_000);
+    // Rewind to distinguish a background sweep from expiration only on lookup.
+    vi.setSystemTime(started);
+    await expect(cached()).resolves.toBe(2);
+    await vi.advanceTimersByTimeAsync(360_000); // let the shared sweep timer stop
+  });
+
   it("(b) caches by key; hit skips the underlying handler; changed key/version misses", async () => {
     const spy = vi.fn(async (args: { id: number }) => ({ value: args.id * 10 }));
     let indexVersion = 1;
