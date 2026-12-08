@@ -199,10 +199,13 @@ async function withIndexChildSlot<T>(work: () => Promise<T>): Promise<T> {
  */
 export function runIndexChild(
   request: IndexChildRequest,
-  hooks?: { onSpawn?: (outcome: Promise<IndexChildResponse>) => void },
+  hooks?: {
+    onSpawn?: (outcome: Promise<IndexChildResponse>) => void;
+    onProgress?: (message: string) => void;
+  },
 ): Promise<IndexChildResponse> {
   return withIndexChildSlot(() => {
-    const outcome = spawnIndexChild(request);
+    const outcome = spawnIndexChild(request, hooks?.onProgress);
     try {
       hooks?.onSpawn?.(outcome);
     } catch (err) {
@@ -213,13 +216,16 @@ export function runIndexChild(
   });
 }
 
-function spawnIndexChild(request: IndexChildRequest): Promise<IndexChildResponse> {
+function spawnIndexChild(
+  request: IndexChildRequest,
+  onProgress: ((message: string) => void) | undefined,
+): Promise<IndexChildResponse> {
   return new Promise<IndexChildResponse>((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [...heapFlags(), ...childEntryArgs("index-child"), JSON.stringify(request)],
       {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: childEnv({
           // No recursion: the child indexes in-process.
           CODESIFT_INDEX_OUT_OF_PROCESS: "0",
@@ -230,12 +236,13 @@ function spawnIndexChild(request: IndexChildRequest): Promise<IndexChildResponse
       },
     );
 
+    child.on("message", (message) => {
+      if (typeof message === "string") onProgress?.(message);
+    });
     let stdout = "";
     let stderrTail = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       process.stderr.write(chunk);
       stderrTail = (stderrTail + chunk).slice(-2_000);
     });

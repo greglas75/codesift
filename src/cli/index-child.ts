@@ -46,6 +46,10 @@ async function main(): Promise<number> {
       // The watcher belongs to the long-lived parent; one here would die with this process.
       watch: false,
       report,
+      // IPC is informational; the result/error markers on stdout still decide the outcome.
+      onProgress: (message) => {
+        if (process.connected) process.send?.(message, () => undefined);
+      },
     });
     await writeLine(`${INDEX_CHILD_RESULT_MARKER}${JSON.stringify({ result, report })}`);
     return 0;

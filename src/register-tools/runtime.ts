@@ -1,7 +1,7 @@
 import { statSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { annotationConfig } from "./annotations.js";
 import { currentCwd } from "../server-helpers/request-context.js";
 import {
@@ -16,9 +16,10 @@ import { withTimeout, withCache, stableStringify, type CachedHandler, type Timeo
 import { trackUsage, trackToolCall, getSessionId, getLocalHostTag, type UsageEntry } from "../storage/usage-tracker.js";
 import { recordCacheHit, scheduleSidecarFlush } from "../storage/session-state.js";
 import type { ProjectLanguages } from "../utils/language-detect.js";
-import type { ToolDefinition } from "../register-tool-groups/shared.js";
+import type { ToolDefinition, ToolProgress } from "../register-tool-groups/shared.js";
 import { TOOL_DEFINITION_MAP } from "./discovery.js";
 import { sqlitePathFor } from "../storage/index-store.js";
+import { shouldIndexOutOfProcess } from "../tools/index-tools/out-of-process.js";
 
 // ---------------------------------------------------------------------------
 // Registered tool handles — populated by registerTools(), used by describe_tools reveal
@@ -475,6 +476,39 @@ function logToolTimeout(toolName: string, args: Record<string, unknown>, timeout
   }
 }
 
+function openToolProgress(request: ServerContext["mcpReq"] | undefined) {
+  const progressToken = request?._meta?.progressToken;
+  if (!request || progressToken === undefined) return undefined;
+
+  let closed = false;
+  let progress = 0;
+  let stage: string | undefined;
+  const started = performance.now();
+  const send: ToolProgress = (message) => {
+    if (closed || request.signal.aborted) return;
+    // Broken/closed streams must not turn successful work into a tool error.
+    void request.notify({
+      method: "notifications/progress",
+      params: { progressToken, progress: ++progress, message },
+    }).catch(() => undefined);
+  };
+  // A single analysis gate can run longer than the client's idle budget. Report elapsed
+  // time beside the last real milestone, with no fabricated total or percentage.
+  const heartbeat = setInterval(() => {
+    if (stage) send(`${stage} (${Math.floor((performance.now() - started) / 1000)}s elapsed)`);
+  }, 30_000).unref();
+  return {
+    report(message: string) {
+      stage = message;
+      send(message);
+    },
+    close() {
+      closed = true;
+      clearInterval(heartbeat);
+    },
+  };
+}
+
 export function registerToolDefinition(
   server: Pick<McpServer, "registerTool">,
   tool: ToolDefinition,
@@ -492,12 +526,14 @@ export function registerToolDefinition(
   // invalidated only by an IN-SESSION index_file; letting it also serve cacheable
   // tools would return stale data after an OUT-OF-PROCESS re-index (watcher / another
   // session / another machine) whose change the outer index-version key already saw.
-  const base = (args: Record<string, unknown>): Promise<ToolResponse> =>
+  const base = (args: Record<string, unknown>, progress?: ToolProgress): Promise<ToolResponse> =>
     wrapTool(
       tool.name,
       args,
-      () => tool.handler(args),
-      tool.cacheable === true ? { bypassCache: true } : undefined,
+      () => tool.handler(args, progress),
+      tool.cacheable === true || (tool.name === "index_folder" && shouldIndexOutOfProcess())
+        ? { bypassCache: true }
+        : undefined,
     )();
 
   // Opt-in memoization INSIDE the timeout: a timeout marker is never cached, and
@@ -518,8 +554,11 @@ export function registerToolDefinition(
 
   // A cache HIT skips the base handler entirely — so the hit is what records the
   // telemetry (and marks the response) that the base would have recorded.
-  const cacheableBase: (args: Record<string, unknown>) => Promise<ToolResponse> = cached
-    ? async (args) => {
+  const cacheableBase: typeof base = cached
+    ? async (args, progress) => {
+        // A progress-requesting caller must own its stream rather than joining another request
+        // whose in-flight notifications are routed to a different progress token.
+        if (progress) return base(args, progress);
         const wasHit = cached.has(args);
         const res = await cached(args);
         if (!wasHit) return res;
@@ -529,7 +568,7 @@ export function registerToolDefinition(
     : base;
 
   // Universal timeout except the long-op allowlist.
-  const timed: (args: Record<string, unknown>) => Promise<ToolResponse | TimeoutResult> =
+  const timed =
     TIMEOUT_EXEMPT_TOOLS.has(tool.name)
       ? cacheableBase
       : withTimeout(cacheableBase, timeoutMs, tool.name, allowPartial);
@@ -539,7 +578,7 @@ export function registerToolDefinition(
   const handle = server.registerTool(
     tool.name,
     { description: tool.description, inputSchema: tool.schema, ...annotationConfig(tool.name) },
-    async (args): Promise<ToolResponse> => {
+    async (args, ctx): Promise<ToolResponse> => {
       const callArgs = args as Record<string, unknown>;
       // Snapshot the args BEFORE the call: wrapTool's resolveRepo MUTATES this
       // object (it fills in `repo` when the client omitted it), and the cache key is
@@ -547,8 +586,9 @@ export function registerToolDefinition(
       // object would compute a DIFFERENT key than the one the entry was inserted
       // under, so the eviction below would silently miss on exactly the calls that
       // omit `repo` — the common case.
-      const keyArgs: Record<string, unknown> | null = cached ? { ...callArgs } : null;
-      const res = await timed(callArgs);
+      const progress = tool.reportsProgress ? openToolProgress(ctx?.mcpReq) : undefined;
+      const keyArgs: Record<string, unknown> | null = cached && !progress ? { ...callArgs } : null;
+      const res = await timed(callArgs, progress?.report).finally(() => progress?.close());
       if (isTimeoutResult(res)) {
         // The abandoned call's promise is still sitting in the cache under its key.
         // If that handler NEVER settles, every later identical call would join the

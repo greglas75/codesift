@@ -75,11 +75,14 @@ export type ToolCategory =
   | "meta"
   | "discovery";
 
+export type ToolProgress = (message: string) => void;
+
 export interface ToolDefinition {
   name: string;
   description: string;
   schema: Record<string, z.ZodTypeAny>;
-  handler: (args: Record<string, unknown>) => Promise<unknown>;
+  handler: (args: Record<string, unknown>, progress?: ToolProgress) => Promise<unknown>;
+  reportsProgress?: boolean;
   /** Category for tool discovery grouping */
   category?: ToolCategory;
   /** Keywords for discover_tools search — helps LLM find the right tool */
