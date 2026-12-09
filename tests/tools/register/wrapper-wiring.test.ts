@@ -15,6 +15,7 @@ import {
 } from "../../../src/register-tools/runtime.js";
 import { TOOL_DEFINITION_MAP } from "../../../src/register-tools/discovery.js";
 import { resetSessionState } from "../../../src/server-helpers.js";
+import { runWithRequestContext } from "../../../src/server-helpers/request-context.js";
 import { getCallCount } from "../../../src/storage/session-state.js";
 import {
   indexFolder,
@@ -513,6 +514,21 @@ describe("register wrapper wiring", () => {
     }
   });
 
+  it("logs missing working directory failures before the handler runs", async () => {
+    const name = "__fake_missing_cwd__";
+    const call = bind(fakeDef(name, async () => "ok"));
+
+    await expect(runWithRequestContext({ cwd: "/" }, async () => call({})))
+      .rejects.toThrow("CodeSift daemon does not know your working directory");
+
+    const usagePath = join(dataDir, "usage.jsonl");
+    await expect.poll(async () => {
+      const raw = await readFile(usagePath, "utf-8").catch(() => "");
+      return raw.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        .find((entry) => entry.tool === name);
+    }, { timeout: 2000 }).toMatchObject({ error: true, error_class: "missing_request_cwd" });
+  });
+
   // (3) tool_timeout telemetry is written to the usage log on a timeout.
   it("classifies the tool_timeout usage event as an error instead of a success", async () => {
     const handler: Handler = async () => { await sleep(60); return "late"; };
@@ -541,7 +557,12 @@ describe("register wrapper wiring", () => {
     expect(found?.["repo"]).toBe(repoName);
     expect((found?.["args_summary"] as { timeout_ms?: number })?.timeout_ms).toBe(15);
     await sleep(80);
-    expect(found).toMatchObject({ error: true, error_class: "timeout" });
+    expect(found).toMatchObject({
+      error: true,
+      error_class: "timeout",
+      codesift_ver: expect.any(String),
+      machine: expect.any(String),
+    });
   });
 });
 

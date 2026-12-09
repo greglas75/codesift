@@ -324,8 +324,16 @@ export function wrapTool<T>(
     // The only signal this process is still in use. Without it an idle server cannot tell
     // "nobody has called me in an hour" from "I am busy", and the caches stay resident forever.
     markToolActivity();
-    resolveToolRepoArgs(toolName, args);
-    const cacheKey = getCacheKey(toolName, args);
+    const setupStart = performance.now();
+    let cacheKey: string;
+    try {
+      resolveToolRepoArgs(toolName, args);
+      cacheKey = getCacheKey(toolName, args);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      trackToolCall(toolName, args, message, undefined, performance.now() - setupStart, { error: true });
+      throw err;
+    }
 
     if (!bypassCache) {
       // 1. Return completed cache hit

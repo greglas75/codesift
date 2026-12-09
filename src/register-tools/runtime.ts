@@ -13,7 +13,7 @@ import {
   type ToolResponse,
 } from "../server-helpers.js";
 import { withTimeout, withCache, stableStringify, type CachedHandler, type TimeoutResult } from "../register-tool-groups/handler-wrappers.js";
-import { trackUsage, trackToolCall, getSessionId, getLocalHostTag } from "../storage/usage-tracker.js";
+import { trackUsage, trackToolCall, getSessionId } from "../storage/usage-tracker.js";
 import { recordCacheHit, scheduleSidecarFlush } from "../storage/session-state.js";
 import type { ProjectLanguages } from "../utils/language-detect.js";
 import type { ToolDefinition } from "../register-tool-groups/shared.js";
@@ -469,7 +469,6 @@ function logToolTimeout(toolName: string, args: Record<string, unknown>, timeout
       result_tokens: 0,
       result_chunks: 0,
       session_id: getSessionId(),
-      host: getLocalHostTag(),
     }).catch(() => {});
   } catch {
     // Telemetry must never affect the tool path.

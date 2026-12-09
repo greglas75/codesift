@@ -159,9 +159,10 @@ export type ErrorClass =
   | "missing_request_cwd"   // a relative path arrived without a client working directory
   | "file_missing"          // ENOENT — deleted or renamed between edit and index
   | "permission_denied"
-  | "storage_busy"          // SQLite lock contention; a retry may work
+  | "storage_busy"          // storage lock contention; a retry may work
   | "storage_failed"        // unreadable index for reasons other than contention
   | "worker_failed"         // child or worker exited without a usable response
+  | "daemon_overloaded"     // the daemon refused to load another index
   | "parse_failed"
   | "symbol_not_found"
   | "ambiguous_symbol_id"
@@ -180,17 +181,24 @@ export type ErrorClass =
  */
 export function classifyError(message: string): ErrorClass {
   const m = message;
-  if (/^index child for .+ killed after \d+ ms without a result/.test(m)) return "timeout";
+  if (m.startsWith("CodeSift is busy:")) return "daemon_overloaded";
+  if (/^index child for .+ killed after \d+ ms without a result/s.test(m)) return "timeout";
   if (
-    /^index child for .+ (?:exited \([^)]+\) without a result|returned a malformed result)/.test(m) ||
+    /^index child for .+ (?:exited \([^)]+\) without a result|returned a malformed result)/s.test(m) ||
     /^Regex search worker exited before replying/.test(m)
   ) return "worker_failed";
   // Match the reported storage code, not the retry advice (which also mentions SQLITE_BUSY).
-  const storageCode = /^(?:\[codesift\] index for|index storage at) .+? is unreadable \(([A-Z0-9_]+)\):/.exec(m)?.[1];
-  if (storageCode === "SQLITE_BUSY" || storageCode?.startsWith("SQLITE_BUSY_")) return "storage_busy";
+  const storageCode = /^(?:\[codesift\] index for|index storage at) .+? is unreadable \(([A-Z0-9_]+)\):/s.exec(m)?.[1];
+  const code = storageCode ?? /^([A-Z][A-Z0-9_]+):/.exec(m)?.[1];
+  if (code === "EACCES" || code === "EPERM" || code === "SQLITE_PERM") return "permission_denied";
+  if (code === "EBUSY" || (code && /^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(code))) return "storage_busy";
   if (storageCode) return "storage_failed";
-  if (/^(?:EACCES|EPERM):/.test(m)) return "permission_denied";
-  if (/^Cannot resolve relative path .*: this connection carries no working directory/.test(m)) {
+  if (/^database (?:table )?is locked\b/i.test(m)) return "storage_busy";
+  if (/^(?:Invalid regex pattern|Regex pattern rejected):/i.test(m)) return "invalid_args";
+  if (
+    m.startsWith("CodeSift daemon does not know your working directory.") ||
+    /^Cannot resolve relative path .*: this connection carries no working directory/s.test(m)
+  ) {
     return "missing_request_cwd";
   }
   if (/^ENOENT|no such file or directory/i.test(m)) return "file_missing";
@@ -205,7 +213,7 @@ export function classifyError(message: string): ErrorClass {
     return "repo_not_indexed";
   }
   if (/timed? ?out|ETIMEDOUT|aborted due to timeout/i.test(m)) return "timeout";
-  if (/^Regex pattern rejected:|is required|Invalid |must be |Expected /i.test(m)) return "invalid_args";
+  if (/is required|Invalid |must be |Expected /i.test(m)) return "invalid_args";
   return "other";
 }
 
@@ -249,10 +257,7 @@ export interface UsageEntry {
    * Coarse CLASS of that failure. The message itself is deliberately NOT stored: it carries
    * absolute paths, repo names and symbol names. The class carries none of that and is the one
    * thing that made every past error investigation expensive — `error: true` says a call failed
-   * and nothing else, so diagnosing one meant reconstructing the cause from `repo`,
-   * `args_summary` and `elapsed_ms`, none of which name it. Local file only: the L1 telemetry
-   * payload is built by naming each field explicitly in `telemetry/aggregator.ts`, so this cannot
-   * reach the collector without a deliberate change there (and to the first-run notice).
+   * and nothing else. The Level-1 payload carries only aggregate counts of allowlisted classes.
    */
   error_class?: ErrorClass;
   /** True when served from the response cache — excluded from latency/error/empty
@@ -511,7 +516,7 @@ export async function trackUsage(entry: NewUsageEntry): Promise<void> {
       dirEnsured = true;
     }
 
-    const line = JSON.stringify(entry) + "\n";
+    const line = JSON.stringify({ ...entry, host: HOST, machine: MACHINE, codesift_ver: VERSION }) + "\n";
     await appendFile(usagePath, line, "utf-8");
   } catch (err: unknown) {
     // Never throw — tracking is best-effort
@@ -600,9 +605,6 @@ export function trackToolCall(
     result_tokens: resultTokens,
     result_chunks: extractResultChunks(resultData),
     session_id: SESSION_ID,
-    host: HOST,
-    machine: MACHINE,
-    codesift_ver: VERSION,
     ...(sentTokens !== undefined && sentTokens !== resultTokens ? { result_tokens_sent: sentTokens } : {}),
     ...(extra?.error ? { error: true, error_class: classifyError(resultText) } : {}),
     ...(extra?.cacheHit ? { cache_hit: true } : {}),
