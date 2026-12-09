@@ -70,14 +70,19 @@ const REACT_AUDIT_PATTERNS = [
 export async function auditScan(
   repo: string,
   options?: AuditScanOptions,
+  progress?: (message: string) => void,
 ): Promise<AuditScanResult> {
   const checks = new Set(options?.checks ?? Object.keys(AUDIT_GATES));
   const selected = Object.entries(AUDIT_GATES).filter(([gate]) => checks.has(gate));
-  const results = await Promise.all(selected.map(([gate, run]) => {
+  if (selected.length) progress?.(`Running audit gates: ${selected.map(([gate]) => gate).join(", ")}`);
+  const results = await Promise.all(selected.map(async ([gate, run]) => {
     const task = () => run(repo, options?.file_pattern, options?.include_tests ?? false);
-    // Pattern gates return their own progress, including a pattern in flight.
-    if (gate === "CQ8" || gate === "CQ17" || gate === "REACT") return task();
-    return beforeAnalysisDeadline<AuditGateResult | undefined>(task, () => undefined);
+    // Pattern gates return their own partial findings, including a pattern in flight.
+    const result = gate === "CQ8" || gate === "CQ17" || gate === "REACT"
+      ? await task()
+      : await beforeAnalysisDeadline<AuditGateResult | undefined>(task, () => undefined);
+    progress?.(`${gate} ${!result || result.incomplete ? "incomplete" : "finished"}`);
+    return result;
   }));
   const gates = results.filter((gate) => gate !== undefined);
   const incomplete = selected.filter((_, i) => !results[i] || results[i]?.incomplete)
