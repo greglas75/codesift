@@ -560,7 +560,7 @@ export function registerToolDefinition(
         // Joined callers get their own keep-alive while the owner reports the live stages.
         if (wasHit) progress?.("Reusing an identical analysis");
         const res = await cached(args, progress);
-        if (!wasHit) return res;
+        if (!wasHit || res.isError === true) return res;
         recordOuterCacheHit(tool.name, args, res);
         return withCachedMarker(res);
       }

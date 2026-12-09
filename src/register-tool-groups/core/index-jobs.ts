@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { trackToolCall } from "../../storage/usage-tracker.js";
 import { notifyIndexProgress } from "../../tools/index-tools/out-of-process.js";
 import type { IndexFolderResult } from "../../tools/index-tools/types.js";
 import type { ToolProgress } from "../shared.js";
@@ -17,6 +18,7 @@ interface Job {
   state: JobStatus;
   expiresAt: number;
   exposed: boolean;
+  inlineWaiters: number;
   finished: Promise<IndexFolderResult>;
   listeners: Set<ToolProgress>;
 }
@@ -49,6 +51,7 @@ function makeRoom(): void {
 function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFolderResult>): Job {
   makeRoom();
   const id = randomUUID();
+  const started = performance.now();
   const listeners = new Set<ToolProgress>();
   const complete = (state: JobStatus) => {
     job.state = state;
@@ -66,7 +69,12 @@ function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFol
       return result;
     },
     (err: unknown) => {
-      complete({ job_id: id, status: "failed", error: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      complete({ job_id: id, status: "failed", error: message });
+      // Track background failures here when no caller is still waiting in wrapTool.
+      if (job.exposed && job.inlineWaiters === 0) {
+        trackToolCall("index_folder_job_failed", {}, message, undefined, performance.now() - started, { error: true });
+      }
       throw err;
     },
   );
@@ -77,7 +85,7 @@ function startJob(key: string, run: (progress: ToolProgress) => Promise<IndexFol
       job_id: id, status: "running", stage: "Waiting for an index worker",
       hint: "Poll index_folder with this job_id and no path.",
     },
-    expiresAt: Infinity, exposed: false, finished, listeners,
+    expiresAt: Infinity, exposed: false, inlineWaiters: 0, finished, listeners,
   };
   jobs.set(id, job);
   running.set(key, job);
@@ -99,6 +107,7 @@ export async function runIndexJob(
   if (background) return exposeJob(job);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  job.inlineWaiters += 1;
   try {
     if (progress && job.state.status === "running") {
       job.listeners.add(progress);
@@ -111,6 +120,7 @@ export async function runIndexJob(
       }),
     ]);
   } finally {
+    job.inlineWaiters -= 1;
     if (progress) job.listeners.delete(progress);
     clearTimeout(timer);
   }

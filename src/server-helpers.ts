@@ -330,8 +330,12 @@ export function wrapTool<T>(
       resolveToolRepoArgs(toolName, args);
       cacheKey = getCacheKey(toolName, args);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      trackToolCall(toolName, args, message, undefined, performance.now() - setupStart, { error: true });
+      try {
+        const message = err instanceof Error ? err.message : String(err);
+        trackToolCall(toolName, args, message, undefined, performance.now() - setupStart, { error: true });
+      } catch {
+        // Args that failed setup can also fail telemetry summarization.
+      }
       throw err;
     }
 

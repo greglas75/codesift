@@ -160,7 +160,7 @@ export type ErrorClass =
   | "file_missing"          // ENOENT — deleted or renamed between edit and index
   | "permission_denied"
   | "storage_busy"          // storage lock contention; a retry may work
-  | "storage_failed"        // unreadable index for reasons other than contention
+  | "storage_failed"        // storage failed for reasons other than contention
   | "worker_failed"         // child or worker exited without a usable response
   | "daemon_overloaded"     // the daemon refused to load another index
   | "parse_failed"
@@ -182,17 +182,15 @@ export type ErrorClass =
 export function classifyError(message: string): ErrorClass {
   const m = message;
   if (m.startsWith("CodeSift is busy:")) return "daemon_overloaded";
-  if (/^index child for .+ killed after \d+ ms without a result/s.test(m)) return "timeout";
-  if (
-    /^index child for .+ (?:exited \([^)]+\) without a result|returned a malformed result)/s.test(m) ||
-    /^Regex search worker exited before replying/.test(m)
-  ) return "worker_failed";
+  const childStatus = /^index child for .+? (killed after \d+ ms without a result|exited \([^)]+\) without a result|returned a malformed result)(?:$| — last stderr:)/s.exec(m)?.[1];
+  if (childStatus) return childStatus.startsWith("killed") ? "timeout" : "worker_failed";
+  if (m.startsWith("Regex search worker exited before replying")) return "worker_failed";
   // Match the reported storage code, not the retry advice (which also mentions SQLITE_BUSY).
   const storageCode = /^(?:\[codesift\] index for|index storage at) .+? is unreadable \(([A-Z0-9_]+)\):/s.exec(m)?.[1];
   const code = storageCode ?? /^([A-Z][A-Z0-9_]+):/.exec(m)?.[1];
   if (code === "EACCES" || code === "EPERM" || code === "SQLITE_PERM") return "permission_denied";
   if (code === "EBUSY" || (code && /^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(code))) return "storage_busy";
-  if (storageCode) return "storage_failed";
+  if (storageCode || code?.startsWith("SQLITE_")) return "storage_failed";
   if (/^database (?:table )?is locked\b/i.test(m)) return "storage_busy";
   if (/^(?:Invalid regex pattern|Regex pattern rejected):/i.test(m)) return "invalid_args";
   if (
@@ -251,7 +249,7 @@ export interface UsageEntry {
    * cascade + response hints. Present only when it differs from
    * result_tokens — so cascade effectiveness is measurable. */
   result_tokens_sent?: number;
-  /** True when the handler threw or the tool runtime timed out. */
+  /** True when a call or a background job failed, including setup and timeout failures. */
   error?: boolean;
   /**
    * Coarse CLASS of that failure. The message itself is deliberately NOT stored: it carries
@@ -516,7 +514,12 @@ export async function trackUsage(entry: NewUsageEntry): Promise<void> {
       dirEnsured = true;
     }
 
-    const line = JSON.stringify({ ...entry, host: HOST, machine: MACHINE, codesift_ver: VERSION }) + "\n";
+    const line = JSON.stringify({
+      ...entry,
+      host: entry.host ?? HOST,
+      machine: entry.machine ?? MACHINE,
+      codesift_ver: entry.codesift_ver ?? VERSION,
+    }) + "\n";
     await appendFile(usagePath, line, "utf-8");
   } catch (err: unknown) {
     // Never throw — tracking is best-effort
@@ -573,7 +576,7 @@ export function trackToolCall(
   extra?: {
     /** Char length of the response actually sent (post-cascade, with hints). */
     sentChars?: number;
-    /** The handler threw — resultText is the error message. */
+    /** The call failed — resultText is used to classify the error. */
     error?: boolean;
     /** Served from the response cache (excluded from latency/error/empty stats). */
     cacheHit?: boolean;
