@@ -1,4 +1,5 @@
 import { getIndexSummary, streamRepoSymbols } from "./index-tools.js";
+import { KotlinResultLimit, type KotlinResultOptions } from "./kotlin-result-limit.js";
 import type { IndexSummary } from "../storage/sqlite-index-store.js";
 import type { CodeSymbol } from "../types.js";
 
@@ -27,6 +28,7 @@ export interface KmpAnalysisResult {
   matched: KmpMatchedDeclaration[];
   missing_actuals: KmpMissingDeclaration[];
   orphan_actuals: KmpOrphanDeclaration[];
+  truncated: boolean;
 }
 
 interface GroupedDeclarations {
@@ -72,8 +74,10 @@ async function groupDeclarations(repo: string): Promise<Map<string, GroupedDecla
 function appendOrphans(
   group: GroupedDeclarations,
   orphanActuals: KmpOrphanDeclaration[],
+  limit: KotlinResultLimit,
 ): void {
   for (const { sym, sourceSet } of group.actuals) {
+    if (!limit.hasRoom(orphanActuals)) break;
     orphanActuals.push({ name: sym.name, kind: sym.kind, source_set: sourceSet, file: sym.file });
   }
 }
@@ -82,25 +86,27 @@ function appendExpectedResults(
   group: GroupedDeclarations,
   platformSourceSets: string[],
   result: KmpAnalysisResult,
+  limit: KotlinResultLimit,
 ): void {
+  const actualSets = group.actuals.map((actual) => actual.sourceSet);
+  const actualSetNames = new Set(actualSets);
+  const missingFrom = platformSourceSets.filter((sourceSet) => !actualSetNames.has(sourceSet));
+  if (missingFrom.length === 0 && actualSets.length > 0) result.fully_matched += group.expects.length;
   for (const expected of group.expects) {
-    const actualSets = group.actuals.map((actual) => actual.sourceSet);
-    const missingFrom = platformSourceSets.filter((sourceSet) => !actualSets.includes(sourceSet));
-    if (missingFrom.length === 0 && actualSets.length > 0) result.fully_matched++;
-    if (actualSets.length > 0) {
+    if (actualSets.length > 0 && limit.hasRoom(result.matched)) {
       result.matched.push({
         name: expected.sym.name,
         kind: expected.sym.kind,
         expect_source_set: expected.sourceSet,
-        actual_source_sets: actualSets,
+        actual_source_sets: limit.take(actualSets),
       });
     }
-    if (missingFrom.length > 0) {
+    if (missingFrom.length > 0 && limit.hasRoom(result.missing_actuals)) {
       result.missing_actuals.push({
         name: expected.sym.name,
         kind: expected.sym.kind,
         source_set: expected.sourceSet,
-        missing_from: missingFrom,
+        missing_from: limit.take(missingFrom),
       });
     }
   }
@@ -109,26 +115,30 @@ function appendExpectedResults(
 function buildAnalysis(
   groups: Map<string, GroupedDeclarations>,
   sourceSets: Set<string>,
+  limit: KotlinResultLimit,
 ): KmpAnalysisResult {
   const result: KmpAnalysisResult = {
     total_expects: [...groups.values()].reduce((count, group) => count + group.expects.length, 0),
     fully_matched: 0,
-    source_sets_detected: [...sourceSets].sort(),
+    source_sets_detected: limit.take([...sourceSets].sort()),
     matched: [],
     missing_actuals: [],
     orphan_actuals: [],
+    truncated: false,
   };
   const platformSourceSets = [...sourceSets].filter((sourceSet) => sourceSet !== "commonMain");
   for (const group of groups.values()) {
-    if (group.expects.length === 0) appendOrphans(group, result.orphan_actuals);
-    else appendExpectedResults(group, platformSourceSets, result);
+    if (group.expects.length === 0) appendOrphans(group, result.orphan_actuals, limit);
+    else appendExpectedResults(group, platformSourceSets, result, limit);
   }
+  result.truncated = limit.truncated;
   return result;
 }
 
 /** Match Kotlin Multiplatform expect/actual declarations across source sets. */
-export async function analyzeKmpDeclarations(repo: string): Promise<KmpAnalysisResult> {
+export async function analyzeKmpDeclarations(repo: string, options?: KotlinResultOptions): Promise<KmpAnalysisResult> {
+  const limit = new KotlinResultLimit(options?.max_results);
   const index = await getIndexSummary(repo);
   if (!index) throw new Error(`Repository "${repo}" not found. Index it first with index_folder.`);
-  return buildAnalysis(await groupDeclarations(repo), collectSourceSets(index));
+  return buildAnalysis(await groupDeclarations(repo), collectSourceSets(index), limit);
 }

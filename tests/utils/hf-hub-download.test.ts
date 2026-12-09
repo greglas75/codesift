@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -39,23 +40,17 @@ function makeErrorStream(firstChunk: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
+function sha256Etag(bytes: Uint8Array): string {
+  return `"${createHash("sha256").update(bytes).digest("hex")}"`;
+}
+
 function mockOkResponse(bytes: Uint8Array, headers: Record<string, string> = {}): Response {
-  return {
-    ok: true,
-    status: 200,
-    statusText: "OK",
-    headers: {
-      get(name: string): string | null {
-        return headers[name.toLowerCase()] ?? null;
-      },
-    } as unknown as Headers,
-    body: makeStream(bytes),
-  } as unknown as Response;
+  return mockOkResponseWithStream(makeStream(bytes), { etag: sha256Etag(bytes), ...headers });
 }
 
 function mockOkResponseWithStream(
   stream: ReadableStream<Uint8Array>,
-  headers: Record<string, string> = {},
+  headers: Record<string, string> = { etag: `"${"0".repeat(64)}"` },
 ): Response {
   return {
     ok: true,
@@ -199,11 +194,25 @@ describe("ensureModelFile", () => {
   // -------------------------------------------------------------------------
 
   describe("download", () => {
-    it("downloads file to correct path and returns absolute path with matching content", async () => {
+    it("rejects a same-length model download whose SHA-256 disagrees with the Hub ETag", async () => {
+      const expected = new Uint8Array([0xaa, 0xbb]);
+      vi.mocked(fetch).mockResolvedValueOnce(mockOkResponse(new Uint8Array([0xaa, 0xbc]), {
+        etag: sha256Etag(expected), "content-length": "2",
+      }));
+
+      await expect(ensureModelFile("org/model", "model.safetensors", cacheDir))
+        .rejects.toThrow(/checksum mismatch/i);
+      expect(await readdir(join(cacheDir, "org%2Fmodel"))).toEqual([]);
+    });
+
+    it("accepts a matching Hub SHA-256 across a CDN redirect with a different ETag", async () => {
       const mockBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
-      (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
-        mockOkResponse(mockBytes),
-      );
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(new Response(null, { status: 302, headers: {
+          location: "https://cdn.example.com/model.safetensors",
+          "x-linked-etag": sha256Etag(mockBytes),
+        } }))
+        .mockResolvedValueOnce(mockOkResponse(mockBytes, { etag: '"opaque-cdn-etag"' }));
 
       const result = await ensureModelFile(
         "minishlab/potion-code-16M",
@@ -216,6 +225,30 @@ describe("ensureModelFile", () => {
 
       const written = await readFile(result);
       expect(new Uint8Array(written)).toEqual(mockBytes);
+    });
+
+    it("verifies a regular Git file using its weak blob ETag across a relative redirect", async () => {
+      const tokenizer = Buffer.from("{}\n");
+      // git hash-object --stdin for the three tokenizer bytes above.
+      const responses = new Map([
+        ["https://huggingface.co/org/model/resolve/main/tokenizer.json", new Response(null, { status: 307, headers: {
+          location: "/api/resolve-cache/org/model/tokenizer.json",
+          "x-linked-etag": 'W/"0967ef424bce6791893e9a57bb952f80fd536e93"',
+        } })],
+        ["https://huggingface.co/api/resolve-cache/org/model/tokenizer.json", mockOkResponse(tokenizer, { etag: '"opaque"' })],
+      ]);
+      vi.mocked(fetch).mockImplementation(async (request) => responses.get(String(request)) ?? Response.error());
+
+      const result = await ensureModelFile("org/model", "tokenizer.json", cacheDir);
+      expect(await readFile(result)).toEqual(tokenizer);
+    });
+
+    it("refuses to publish bytes when the Hub supplies only an opaque ETag", async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x42]), { etag: '"opaque"' }));
+
+      await expect(ensureModelFile("org/model", "model.safetensors", cacheDir))
+        .rejects.toThrow(/missing verifiable Hugging Face ETag/);
+      expect(await readdir(join(cacheDir, "org%2Fmodel"))).toEqual([]);
     });
 
     it("slugifies multi-segment modelId (org/sub/model) to org%2Fsub%2Fmodel", async () => {
@@ -539,7 +572,7 @@ describe("ensureModelFile", () => {
       });
 
       (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
-        mockOkResponseWithStream(slowBodyStream),
+        mockOkResponseWithStream(slowBodyStream, { etag: sha256Etag(new Uint8Array(12).fill(0x42)) }),
       );
 
       // timeoutMs=50 is shorter than first chunk delay (60ms) — would kill the
@@ -692,7 +725,7 @@ describe("ensureModelFile", () => {
       });
 
       const fetchMock = (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
-        mockOkResponseWithStream(deferredStream),
+        mockOkResponseWithStream(deferredStream, { etag: sha256Etag(mockBytes) }),
       );
 
       // Start both calls concurrently before resolving the stream

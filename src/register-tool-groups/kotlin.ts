@@ -1,5 +1,9 @@
 import { z, lazySchema, type ToolDefinitionEntry } from "./shared.js";
+import { DEFAULT_KOTLIN_MAX_RESULTS, MAX_KOTLIN_RESULTS, type KotlinResultOptions } from "../tools/kotlin-result-limit.js";
 import { findExtensionFunctions, analyzeSealedHierarchy, traceSuspendChain, analyzeKmpDeclarations, traceFlowChain, traceHiltGraph, traceComposeTree, analyzeComposeRecomposition, traceRoomSchema, extractKotlinSerializationContract } from "./deps.js";
+
+const maxResultsSchema = () => z.number().int().min(1).max(MAX_KOTLIN_RESULTS).optional()
+  .describe(`Maximum entries per result array (default: ${DEFAULT_KOTLIN_MAX_RESULTS}). The truncated flag signals omissions. Totals describe the full analysis.`);
 
 export const KOTLIN_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // --- Kotlin tools (discoverable via discover_tools(query="kotlin")) ---
@@ -8,14 +12,16 @@ export const KOTLIN_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     category: "analysis",
     requiresLanguage: "kotlin",
     searchHint: "kotlin extension function receiver type method discovery",
-    description: "Find all Kotlin extension functions for a given receiver type. Scans indexed symbols for signatures matching 'ReceiverType.' prefix.",
+    description: "Find Kotlin extension functions for a given receiver type. Scans indexed symbols for signatures matching 'ReceiverType.' prefix.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
       receiver_type: z.string().describe("Receiver type name, e.g. 'String', 'List', 'User'"),
       file_pattern: z.string().optional().describe("Filter by file path substring"),
+      max_results: maxResultsSchema(),
     })),
     handler: async (args) => {
-      const opts: { file_pattern?: string } = {};
+      const opts: KotlinResultOptions & { file_pattern?: string } = {};
+      if (typeof args.max_results === "number") opts.max_results = args.max_results;
       if (typeof args.file_pattern === "string") opts.file_pattern = args.file_pattern;
       return await findExtensionFunctions(args.repo as string, args.receiver_type as string, opts);
     },
@@ -25,13 +31,16 @@ export const KOTLIN_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     category: "analysis",
     requiresLanguage: "kotlin",
     searchHint: "kotlin sealed class interface subtype when exhaustive branch missing hierarchy",
-    description: "Analyze a Kotlin sealed class/interface: find all subtypes and check when() blocks for exhaustiveness (missing branches).",
+    description: "Analyze a Kotlin sealed class/interface: report subtypes and check when() blocks for exhaustiveness (missing branches).",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
       sealed_class: z.string().describe("Name of the sealed class or interface to analyze"),
+      max_results: maxResultsSchema(),
     })),
     handler: async (args) => {
-      return await analyzeSealedHierarchy(args.repo as string, args.sealed_class as string);
+      return await analyzeSealedHierarchy(args.repo as string, args.sealed_class as string, {
+        ...(typeof args.max_results === "number" && { max_results: args.max_results }),
+      });
     },
   } },
   { order: 2585, definition: {
@@ -73,9 +82,12 @@ export const KOTLIN_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     description: "Validate Kotlin Multiplatform expect/actual declarations across source sets. For each `expect` in commonMain, check every platform source set (androidMain/iosMain/jvmMain/jsMain/etc. discovered from the repo layout) for a matching `actual`. Reports fully matched pairs, expects missing on a platform, and orphan actuals with no corresponding expect.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
+      max_results: maxResultsSchema(),
     })),
     handler: async (args) => {
-      return await analyzeKmpDeclarations(args.repo as string);
+      return await analyzeKmpDeclarations(args.repo as string, {
+        ...(typeof args.max_results === "number" && { max_results: args.max_results }),
+      });
     },
   } },
   // --- Kotlin Wave 3 tools ---
