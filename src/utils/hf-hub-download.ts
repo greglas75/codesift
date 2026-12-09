@@ -7,6 +7,7 @@ import { mkdir, rename, unlink } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pumpToFile } from "./hf-download-stream.js";
+import { fetchModelResponse, verifyModelDigest } from "./hf-download-integrity.js";
 
 export const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -85,13 +86,8 @@ async function downloadToCache(
     timeoutMs,
   );
 
-  let response: Response;
-  try {
-    response = await fetch(url, { signal: ctrl.signal });
-  } finally {
-    // Headers received (or fetch rejected) — connect phase is done, cancel timer.
-    clearTimeout(connectTimer);
-  }
+  const { response, digest } = await fetchModelResponse(url, ctrl.signal)
+    .finally(() => clearTimeout(connectTimer));
 
   if (!response.ok) {
     throw new Error(
@@ -123,6 +119,10 @@ async function downloadToCache(
 
   const body = response.body;
   if (!body) throw new Error(`ensureModelFile: response body is null for ${url}`);
+  if (digest === undefined) {
+    await body.cancel();
+    throw new Error(`ensureModelFile: missing verifiable Hugging Face ETag — ${url}`);
+  }
 
   // CRITICAL-1 fix: unique tmp path using pid + monotonic sequence
   const tmpPath = `${finalPath}.tmp.${process.pid}.${++tmpSeq}`;
@@ -139,6 +139,7 @@ async function downloadToCache(
     if (bytesWritten === 0) {
       throw new Error(`ensureModelFile: empty download (0 bytes) — ${url}`);
     }
+    await verifyModelDigest(tmpPath, bytesWritten, digest, url);
     await rename(tmpPath, finalPath);
   } catch (err: unknown) {
     // Clean up partial / tmp file before rethrowing
