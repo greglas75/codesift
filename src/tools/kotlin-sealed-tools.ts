@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findRepoSymbols, getIndexSummary, streamRepoSymbols } from "./index-tools.js";
+import { KotlinResultLimit, type KotlinResultOptions } from "./kotlin-result-limit.js";
 import type { IndexSummary } from "../storage/sqlite-index-store.js";
 import type { CodeSymbol } from "../types.js";
 
@@ -21,7 +22,10 @@ export interface SealedHierarchyResult {
   total_subtypes: number;
   total_when_blocks: number;
   all_exhaustive: boolean;
+  truncated: boolean;
 }
+
+type WhenBlock = SealedHierarchyResult["when_blocks"][number];
 
 /** The first class/interface of that name whose body says `sealed` — a `WHERE name = ?` read. */
 async function findSealedSymbol(repo: string, sealedClassName: string): Promise<CodeSymbol | undefined> {
@@ -43,12 +47,15 @@ async function findSealedSymbol(repo: string, sealedClassName: string): Promise<
 async function collectSubtypes(
   repo: string,
   sealedClassName: string,
-): Promise<SealedHierarchyResult["subtypes"]> {
+  limit: KotlinResultLimit,
+) {
   const escapedClassName = escapeRegExp(sealedClassName);
   const subtypePattern = new RegExp(
     `:\\s*(?:[\\w<>,\\s]+,\\s*)?${escapedClassName}\\s*[({,)]|:\\s*${escapedClassName}\\s*$`,
   );
   const subtypes: SealedHierarchyResult["subtypes"] = [];
+  const subtypeNames = new Set<string>();
+  let totalSubtypes = 0;
   await streamRepoSymbols(repo, { withSource: true, kinds: ["class", "interface"] }, (batch) => {
     for (const symbol of batch) {
       const isCandidate = (symbol.kind === "class" || symbol.kind === "interface")
@@ -56,11 +63,15 @@ async function collectSubtypes(
         && symbol.source !== undefined
         && subtypePattern.test(symbol.source);
       if (isCandidate) {
-        subtypes.push({ name: symbol.name, file: symbol.file, start_line: symbol.start_line, kind: symbol.kind });
+        totalSubtypes++;
+        subtypeNames.add(symbol.name);
+        if (limit.hasRoom(subtypes)) {
+          subtypes.push({ name: symbol.name, file: symbol.file, start_line: symbol.start_line, kind: symbol.kind });
+        }
       }
     }
   }, { skipFreshness: true });
-  return subtypes;
+  return { subtypes, subtypeNames, totalSubtypes };
 }
 
 function findClosingBrace(source: string, blockStart: number): number {
@@ -97,40 +108,54 @@ function findClosingBrace(source: string, blockStart: number): number {
   return blockEnd;
 }
 
-function analyzeWhenSource(
+function* analyzeWhenSource(
   source: string,
   file: string,
-  subtypeNames: Set<string>,
-): SealedHierarchyResult["when_blocks"] {
-  const whenBlocks: SealedHierarchyResult["when_blocks"] = [];
+  subtypePatterns: ReadonlyMap<string, RegExp>,
+  maxBranches: number,
+): Generator<{ block: WhenBlock; truncated: boolean }> {
   const whenPattern = /\bwhen\s*\([^)]*\)\s*\{/g;
   let match: RegExpExecArray | null;
   while ((match = whenPattern.exec(source)) !== null) {
     const blockEnd = findClosingBrace(source, match.index + match[0].length);
     const blockContent = source.slice(match.index, blockEnd + 1);
-    const branchesFound = [...subtypeNames].filter((subtypeName) =>
-      new RegExp(`\\b(?:is\\s+)?${escapeRegExp(subtypeName)}\\b`).test(blockContent));
-    if (branchesFound.length === 0) continue;
-    const branchesMissing = [...subtypeNames].filter(
-      (subtypeName) => !branchesFound.includes(subtypeName),
-    );
-    whenBlocks.push({
-      file,
-      line: source.slice(0, match.index).split("\n").length,
-      branches_found: branchesFound.sort(),
-      branches_missing: branchesMissing.sort(),
-      is_exhaustive: branchesMissing.length === 0,
-    });
+    const branchesFound: string[] = [];
+    const branchesMissing: string[] = [];
+    let foundCount = 0;
+    for (const [name, pattern] of subtypePatterns) {
+      const found = pattern.test(blockContent);
+      if (found) foundCount++;
+      const branches = found ? branchesFound : branchesMissing;
+      if (branches.length < maxBranches) branches.push(name);
+    }
+    if (foundCount === 0) continue;
+    const missingCount = subtypePatterns.size - foundCount;
+    yield {
+      block: {
+        file,
+        line: source.slice(0, match.index).split("\n").length,
+        branches_found: branchesFound,
+        branches_missing: branchesMissing,
+        is_exhaustive: missingCount === 0,
+      },
+      truncated: foundCount > maxBranches || missingCount > maxBranches,
+    };
   }
-  return whenBlocks;
 }
 
 async function collectWhenBlocks(
   index: IndexSummary,
   subtypeNames: Set<string>,
-): Promise<SealedHierarchyResult["when_blocks"]> {
-  const kotlinFiles = index.files.filter((entry) => /\.kts?$/.test(entry.path));
-  const blocksByFile = await Promise.all(kotlinFiles.map(async (file) => {
+  limit: KotlinResultLimit,
+) {
+  const subtypePatterns = new Map([...subtypeNames].sort().map((name) => [
+    name, new RegExp(`\\b(?:is\\s+)?${escapeRegExp(name)}\\b`),
+  ] as const));
+  const whenBlocks: WhenBlock[] = [];
+  let totalWhenBlocks = 0;
+  let hasMissingBranch = false;
+  for (const file of index.files) {
+    if (!/\.kts?$/.test(file.path)) continue;
     let source: string;
     try {
       source = await readFile(join(index.root, file.path), "utf-8");
@@ -138,16 +163,25 @@ async function collectWhenBlocks(
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to read indexed Kotlin file "${file.path}": ${message}`);
     }
-    return analyzeWhenSource(source, file.path, subtypeNames);
-  }));
-  return blocksByFile.flat();
+    for (const { block, truncated } of analyzeWhenSource(source, file.path, subtypePatterns, limit.max)) {
+      totalWhenBlocks++;
+      hasMissingBranch ||= !block.is_exhaustive;
+      if (limit.hasRoom(whenBlocks)) {
+        limit.truncated ||= truncated;
+        whenBlocks.push(block);
+      }
+    }
+  }
+  return { whenBlocks, totalWhenBlocks, allExhaustive: totalWhenBlocks > 0 && !hasMissingBranch };
 }
 
 /** Analyze a sealed class/interface hierarchy and its when blocks. */
 export async function analyzeSealedHierarchy(
   repo: string,
   sealedClassName: string,
+  options?: KotlinResultOptions,
 ): Promise<SealedHierarchyResult> {
+  const limit = new KotlinResultLimit(options?.max_results);
   const index = await getIndexSummary(repo);
   if (!index) throw new Error(`Repository "${repo}" not found. Index it first with index_folder.`);
   const sealedSymbol = await findSealedSymbol(repo, sealedClassName);
@@ -156,8 +190,8 @@ export async function analyzeSealedHierarchy(
       `Sealed class/interface "${sealedClassName}" not found. Ensure the file is indexed.`,
     );
   }
-  const subtypes = await collectSubtypes(repo, sealedClassName);
-  const whenBlocks = await collectWhenBlocks(index, new Set(subtypes.map((subtype) => subtype.name)));
+  const { subtypes, subtypeNames, totalSubtypes } = await collectSubtypes(repo, sealedClassName, limit);
+  const { whenBlocks, totalWhenBlocks, allExhaustive } = await collectWhenBlocks(index, subtypeNames, limit);
   return {
     sealed_class: {
       name: sealedSymbol.name,
@@ -167,8 +201,9 @@ export async function analyzeSealedHierarchy(
     },
     subtypes,
     when_blocks: whenBlocks,
-    total_subtypes: subtypes.length,
-    total_when_blocks: whenBlocks.length,
-    all_exhaustive: whenBlocks.length > 0 && whenBlocks.every((block) => block.is_exhaustive),
+    total_subtypes: totalSubtypes,
+    total_when_blocks: totalWhenBlocks,
+    all_exhaustive: allExhaustive,
+    truncated: limit.truncated,
   };
 }

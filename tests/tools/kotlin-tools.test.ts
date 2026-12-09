@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { KOTLIN_TOOL_ENTRIES } from "../../src/register-tool-groups/kotlin.js";
+import { z } from "zod";
 import { findExtensionFunctions, analyzeSealedHierarchy, traceSuspendChain, analyzeKmpDeclarations, traceFlowChain } from "../../src/tools/kotlin-tools.js";
 import type { CodeIndex, CodeSymbol } from "../../src/types.js";
 
@@ -45,6 +47,12 @@ function makeIndex(
   };
 }
 
+function callKotlinTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  const tool = KOTLIN_TOOL_ENTRIES.find(({ definition }) => definition.name === name)?.definition;
+  if (!tool) throw new Error(`Unknown Kotlin tool: ${name}`);
+  return tool.handler(z.object(tool.schema).parse({ repo: "test", ...args }));
+}
+
 // ---------------------------------------------------------------------------
 // find_extension_functions
 // ---------------------------------------------------------------------------
@@ -52,6 +60,19 @@ function makeIndex(
 describe("findExtensionFunctions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("caps a large extension result after sorting and retains the full count", async () => {
+    const symbols = Array.from({ length: 250 }, (_, i) => makeSymbol({
+      name: `extension${250 - i}`, signature: "String.()", start_line: 250 - i,
+    }));
+    vi.mocked(getCodeIndex).mockResolvedValue(makeIndex(symbols));
+
+    const result = await callKotlinTool("find_extension_functions", { receiver_type: "String", max_results: 2 });
+
+    expect(result).toMatchObject({
+      extensions: [{ name: "extension1" }, { name: "extension2" }], total: 250, truncated: true,
+    });
   });
 
   it("finds extension functions matching receiver type", async () => {
@@ -139,6 +160,29 @@ describe("findExtensionFunctions", () => {
 describe("analyzeSealedHierarchy", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("caps subtype and when results without hiding a missing branch in an omitted block", async () => {
+    const root = mkdtempSync(join(tmpdir(), "kotlin-sealed-"));
+    try {
+      const subtypes = Array.from({ length: 120 }, (_, i) => makeSymbol({
+        name: `Variant${i}`, kind: "class", source: `class Variant${i} : Result()`,
+      }));
+      const branches = subtypes.map(({ name }) => `is ${name} -> 1`).join("\n");
+      writeFileSync(join(root, "usage.kt"), `when (value) {\n${branches}\n}\nwhen (value) { is Variant0 -> 1 }`);
+      vi.mocked(getCodeIndex).mockResolvedValue(makeIndex([
+        makeSymbol({ name: "Result", kind: "class", source: "sealed class Result" }), ...subtypes,
+      ], [{ path: "usage.kt" }], root));
+
+      const result = await callKotlinTool("analyze_sealed_hierarchy", { sealed_class: "Result", max_results: 1 });
+
+      expect(result).toMatchObject({
+        subtypes: [{ name: "Variant0" }], when_blocks: [{ branches_found: ["Variant0"], is_exhaustive: true }],
+        total_subtypes: 120, total_when_blocks: 2, all_exhaustive: false, truncated: true,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reports an exhaustive when block from a Kotlin file", async () => {
@@ -661,6 +705,23 @@ describe("traceSuspendChain", () => {
 describe("analyzeKmpDeclarations", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("caps each KMP result category without undercounting fully matched declarations", async () => {
+    const symbols = Array.from({ length: 150 }, (_, i) => [
+      makeSymbol({ name: `Matched${i}`, file: "src/commonMain/kotlin/Expect.kt", meta: { kmp_modifier: "expect" } }),
+      makeSymbol({ name: `Matched${i}`, file: "src/jvmMain/kotlin/Actual.kt", meta: { kmp_modifier: "actual" } }),
+      makeSymbol({ name: `Missing${i}`, file: "src/commonMain/kotlin/Expect.kt", meta: { kmp_modifier: "expect" } }),
+      makeSymbol({ name: `Orphan${i}`, file: "src/jvmMain/kotlin/Actual.kt", meta: { kmp_modifier: "actual" } }),
+    ]).flat();
+    vi.mocked(getCodeIndex).mockResolvedValue(makeIndex(symbols));
+
+    const result = await callKotlinTool("analyze_kmp_declarations", {});
+
+    expect(result).toMatchObject({ total_expects: 300, fully_matched: 150, truncated: true });
+    expect(result).toHaveProperty("matched.length", 100);
+    expect(result).toHaveProperty("missing_actuals.length", 100);
+    expect(result).toHaveProperty("orphan_actuals.length", 100);
   });
 
   it("matches a commonMain expect with an androidMain actual", async () => {
