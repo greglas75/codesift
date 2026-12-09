@@ -13,7 +13,7 @@ import {
   type ToolResponse,
 } from "../server-helpers.js";
 import { withTimeout, withCache, stableStringify, type CachedHandler, type TimeoutResult } from "../register-tool-groups/handler-wrappers.js";
-import { trackUsage, trackToolCall, getSessionId, getLocalHostTag, type UsageEntry } from "../storage/usage-tracker.js";
+import { trackUsage, trackToolCall, getSessionId } from "../storage/usage-tracker.js";
 import { recordCacheHit, scheduleSidecarFlush } from "../storage/session-state.js";
 import type { ProjectLanguages } from "../utils/language-detect.js";
 import type { ToolDefinition, ToolProgress } from "../register-tool-groups/shared.js";
@@ -455,9 +455,11 @@ function recordOuterCacheHit(
 /** Record a tool_timeout event on the usage log (reuses the usage-tracker append). */
 function logToolTimeout(toolName: string, args: Record<string, unknown>, timeoutMs: number): void {
   try {
-    const entry: UsageEntry = {
+    void trackUsage({
       ts: Date.now(),
       tool: "tool_timeout",
+      error: true,
+      error_class: "timeout",
       repo: typeof args["repo"] === "string" ? (args["repo"] as string) : "",
       args_summary: {
         tool: toolName,
@@ -468,9 +470,7 @@ function logToolTimeout(toolName: string, args: Record<string, unknown>, timeout
       result_tokens: 0,
       result_chunks: 0,
       session_id: getSessionId(),
-      host: getLocalHostTag(),
-    };
-    void trackUsage(entry).catch(() => {});
+    }).catch(() => {});
   } catch {
     // Telemetry must never affect the tool path.
   }
@@ -560,7 +560,7 @@ export function registerToolDefinition(
         // Joined callers get their own keep-alive while the owner reports the live stages.
         if (wasHit) progress?.("Reusing an identical analysis");
         const res = await cached(args, progress);
-        if (!wasHit) return res;
+        if (!wasHit || res.isError === true) return res;
         recordOuterCacheHit(tool.name, args, res);
         return withCachedMarker(res);
       }

@@ -58,6 +58,7 @@ const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 /** The closed set the payload may carry. Anything else becomes "other". */
 const KNOWN_ERROR_CLASSES: ReadonlySet<ErrorClass> = new Set<ErrorClass>([
   "repo_not_indexed", "path_outside_repos", "file_missing", "parse_failed", "symbol_not_found",
+  "missing_request_cwd", "permission_denied", "storage_busy", "storage_failed", "worker_failed", "daemon_overloaded",
   "ambiguous_symbol_id", "git_failed", "plan_not_found", "timeout", "invalid_args", "other",
 ]);
 

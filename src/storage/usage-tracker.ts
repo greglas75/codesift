@@ -156,7 +156,13 @@ const VERSION = getCodesiftVersion();
 export type ErrorClass =
   | "repo_not_indexed"      // the repo name/path resolved to nothing indexed
   | "path_outside_repos"    // an absolute path under no registered root (index_file's common case)
+  | "missing_request_cwd"   // a relative path arrived without a client working directory
   | "file_missing"          // ENOENT — deleted or renamed between edit and index
+  | "permission_denied"
+  | "storage_busy"          // storage lock contention; a retry may work
+  | "storage_failed"        // storage failed for reasons other than contention
+  | "worker_failed"         // child or worker exited without a usable response
+  | "daemon_overloaded"     // the daemon refused to load another index
   | "parse_failed"
   | "symbol_not_found"
   | "ambiguous_symbol_id"
@@ -175,6 +181,24 @@ export type ErrorClass =
  */
 export function classifyError(message: string): ErrorClass {
   const m = message;
+  if (m.startsWith("CodeSift is busy:")) return "daemon_overloaded";
+  const childStatus = /^index child for .+? (killed after \d+ ms without a result|exited \([^)]+\) without a result|returned a malformed result)(?:$| — last stderr:)/s.exec(m)?.[1];
+  if (childStatus) return childStatus.startsWith("killed") ? "timeout" : "worker_failed";
+  if (m.startsWith("Regex search worker exited before replying")) return "worker_failed";
+  // Match the reported storage code, not the retry advice (which also mentions SQLITE_BUSY).
+  const storageCode = /^(?:\[codesift\] index for|index storage at) .+? is unreadable \(([A-Z0-9_]+)\):/s.exec(m)?.[1];
+  const code = storageCode ?? /^([A-Z][A-Z0-9_]+):/.exec(m)?.[1];
+  if (code === "EACCES" || code === "EPERM" || code === "SQLITE_PERM") return "permission_denied";
+  if (code === "EBUSY" || (code && /^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(code))) return "storage_busy";
+  if (storageCode || code?.startsWith("SQLITE_")) return "storage_failed";
+  if (/^database (?:table )?is locked\b/i.test(m)) return "storage_busy";
+  if (/^(?:Invalid regex pattern|Regex pattern rejected):/i.test(m)) return "invalid_args";
+  if (
+    m.startsWith("CodeSift daemon does not know your working directory.") ||
+    /^Cannot resolve relative path .*: this connection carries no working directory/s.test(m)
+  ) {
+    return "missing_request_cwd";
+  }
   if (/^ENOENT|no such file or directory/i.test(m)) return "file_missing";
   if (/No indexed repo contains/i.test(m)) return "path_outside_repos";
   if (/Plan "[^"]*" not found/i.test(m)) return "plan_not_found";
@@ -225,16 +249,13 @@ export interface UsageEntry {
    * cascade + response hints. Present only when it differs from
    * result_tokens — so cascade effectiveness is measurable. */
   result_tokens_sent?: number;
-  /** True when the handler threw — the logged result is the error message. */
+  /** True when a call or a background job failed, including setup and timeout failures. */
   error?: boolean;
   /**
    * Coarse CLASS of that failure. The message itself is deliberately NOT stored: it carries
    * absolute paths, repo names and symbol names. The class carries none of that and is the one
    * thing that made every past error investigation expensive — `error: true` says a call failed
-   * and nothing else, so diagnosing one meant reconstructing the cause from `repo`,
-   * `args_summary` and `elapsed_ms`, none of which name it. Local file only: the L1 telemetry
-   * payload is built by naming each field explicitly in `telemetry/aggregator.ts`, so this cannot
-   * reach the collector without a deliberate change there (and to the first-run notice).
+   * and nothing else. The Level-1 payload carries only aggregate counts of allowlisted classes.
    */
   error_class?: ErrorClass;
   /** True when served from the response cache — excluded from latency/error/empty
@@ -247,6 +268,9 @@ export interface UsageEntry {
    *  (was a recommended tool actually used next?). Names only. */
   recommended_tools?: string[];
 }
+
+// Historical log rows may lack a class. New writes must classify failures.
+type NewUsageEntry = UsageEntry & ({ error?: false } | { error: true; error_class: ErrorClass });
 
 // ---------------------------------------------------------------------------
 // Path
@@ -480,7 +504,7 @@ let dirEnsured = false;
  * Log a usage entry to ~/.codesift/usage.jsonl.
  * Non-blocking: errors are silently caught and logged to stderr.
  */
-export async function trackUsage(entry: UsageEntry): Promise<void> {
+export async function trackUsage(entry: NewUsageEntry): Promise<void> {
   try {
     const usagePath = getUsagePath();
 
@@ -490,7 +514,12 @@ export async function trackUsage(entry: UsageEntry): Promise<void> {
       dirEnsured = true;
     }
 
-    const line = JSON.stringify(entry) + "\n";
+    const line = JSON.stringify({
+      ...entry,
+      host: entry.host ?? HOST,
+      machine: entry.machine ?? MACHINE,
+      codesift_ver: entry.codesift_ver ?? VERSION,
+    }) + "\n";
     await appendFile(usagePath, line, "utf-8");
   } catch (err: unknown) {
     // Never throw — tracking is best-effort
@@ -547,7 +576,7 @@ export function trackToolCall(
   extra?: {
     /** Char length of the response actually sent (post-cascade, with hints). */
     sentChars?: number;
-    /** The handler threw — resultText is the error message. */
+    /** The call failed — resultText is used to classify the error. */
     error?: boolean;
     /** Served from the response cache (excluded from latency/error/empty stats). */
     cacheHit?: boolean;
@@ -566,7 +595,7 @@ export function trackToolCall(
           return stashed.length ? stashed : extractRecommendedTools(resultData);
         })()
       : [];
-  const entry: UsageEntry = {
+  const entry: NewUsageEntry = {
     ts: Date.now(),
     tool,
     // Prefer the caller's repo; fall back to the one the handler actually resolved. Tools that
@@ -579,9 +608,6 @@ export function trackToolCall(
     result_tokens: resultTokens,
     result_chunks: extractResultChunks(resultData),
     session_id: SESSION_ID,
-    host: HOST,
-    machine: MACHINE,
-    codesift_ver: VERSION,
     ...(sentTokens !== undefined && sentTokens !== resultTokens ? { result_tokens_sent: sentTokens } : {}),
     ...(extra?.error ? { error: true, error_class: classifyError(resultText) } : {}),
     ...(extra?.cacheHit ? { cache_hit: true } : {}),

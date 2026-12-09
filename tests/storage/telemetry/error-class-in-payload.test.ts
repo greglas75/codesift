@@ -81,6 +81,7 @@ describe("error classes in the payload", () => {
     const allowed = new Set([
       "repo_not_indexed", "path_outside_repos", "file_missing", "parse_failed",
       "symbol_not_found", "ambiguous_symbol_id", "git_failed", "plan_not_found",
+      "missing_request_cwd", "permission_denied", "storage_busy", "storage_failed", "worker_failed", "daemon_overloaded",
       "timeout", "invalid_args", "other",
     ]);
     for (const key of Object.keys(row?.error_classes ?? {})) {
@@ -119,6 +120,13 @@ describe("the sanitizer re-picks classes rather than passing them through", () =
 
   it("emits the classes it recognises", () => {
     expect(payloadFor({ plan_not_found: 2 }).error_classes).toEqual({ plan_not_found: 2 });
+  });
+
+  it("does not drop or collapse the new failure classes before sending counts", () => {
+    const classes = ["missing_request_cwd", "permission_denied", "storage_busy", "storage_failed", "worker_failed", "daemon_overloaded"] as const;
+    const row = rowFor(classes.map((error_class) => entry({ error: true, error_class })));
+    expect(payloadFor(row?.error_classes).error_classes)
+      .toEqual(Object.fromEntries(classes.map((cls) => [cls, 1])));
   });
 
   it("drops a class the aggregate invented, instead of forwarding it", () => {

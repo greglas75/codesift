@@ -14,8 +14,11 @@ import {
   TIMEOUT_EXEMPT_TOOLS,
 } from "../../../src/register-tools/runtime.js";
 import { TOOL_DEFINITION_MAP } from "../../../src/register-tools/discovery.js";
+import { runIndexJob } from "../../../src/register-tool-groups/core/index-jobs.js";
 import { resetSessionState } from "../../../src/server-helpers.js";
+import { runWithRequestContext } from "../../../src/server-helpers/request-context.js";
 import { getCallCount } from "../../../src/storage/session-state.js";
+import type { UsageEntry } from "../../../src/storage/usage-tracker.js";
 import {
   indexFolder,
   indexFile,
@@ -94,6 +97,11 @@ let repoRoot: string;
 let filePath: string;
 let repoName: string;
 let symCounter = 1;
+
+async function readUsageEntries(): Promise<UsageEntry[]> {
+  const raw = await readFile(join(dataDir, "usage.jsonl"), "utf-8").catch(() => "");
+  return raw.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as UsageEntry);
+}
 
 const origDataDir = process.env["CODESIFT_DATA_DIR"];
 const origDisableEmb = process.env["CODESIFT_DISABLE_LOCAL_EMBEDDINGS"];
@@ -286,6 +294,22 @@ describe("register wrapper wiring", () => {
     expect(calls).toBe(2); // RE-INVOKED — never memoized under an unversioned key
     expect(second.content?.[0]?.text ?? "").toContain("r2");
     expect(second.content?.[0]?.text ?? "").not.toContain("⚡ cached");
+  });
+
+  it("records one classified failure for coalesced requests instead of a successful cache hit", async () => {
+    const { promise, reject } = Promise.withResolvers<unknown>();
+    const name = "__fake_coalesced_error__";
+    const call = bind(fakeDef(name, () => promise, { cacheable: true }));
+    const first = call({ repo: repoName });
+    const joined = call({ repo: repoName });
+    reject(new Error("database is locked"));
+
+    const failure = await first;
+    expect(failure).toMatchObject({ isError: true });
+    await expect(joined).resolves.toEqual(failure);
+    await expect.poll(async () => {
+      return (await readUsageEntries()).filter((entry) => entry.tool === name);
+    }, { timeout: 2000 }).toEqual([expect.objectContaining({ error: true, error_class: "storage_busy" })]);
   });
 
   // (a-hit-telemetry) FIX 6: on a HIT the base (wrapTool) never runs, so the hit
@@ -513,8 +537,47 @@ describe("register wrapper wiring", () => {
     }
   });
 
+  it("logs missing working directory failures before the handler runs", async () => {
+    const name = "__fake_missing_cwd__";
+    const call = bind(fakeDef(name, async () => "ok"));
+
+    await expect(runWithRequestContext({ cwd: "/" }, async () => call({})))
+      .rejects.toThrow("CodeSift daemon does not know your working directory");
+
+    await expect.poll(async () => {
+      return (await readUsageEntries()).find((entry) => entry.tool === name);
+    }, { timeout: 2000 }).toMatchObject({ error: true, error_class: "missing_request_cwd" });
+  });
+
+  it("logs an exposed indexing job's failure even when nobody polls it", async () => {
+    const message = "index child for /private/repo exited (SIGKILL) without a result";
+    const started = await runIndexJob("failing-background-job", () => Promise.reject(new Error(message)), true, undefined);
+    expect(started).toMatchObject({ status: "running" });
+
+    await expect.poll(async () => {
+      return (await readUsageEntries()).filter((entry) => entry.tool === "index_folder_job_failed");
+    }, { timeout: 2000 }).toEqual([expect.objectContaining({ error: true, error_class: "worker_failed" })]);
+  });
+
+  it("uses the inline caller's failure row when it is still waiting for an exposed job", async () => {
+    const { promise, reject } = Promise.withResolvers<never>();
+    const key = "failing-exposed-job-with-waiter";
+    const name = "__fake_inline_index_job__";
+    const call = bind(fakeDef(name, () => runIndexJob(key, () => promise, false, undefined)));
+    const countBefore = (await readUsageEntries()).filter((entry) => entry.tool === "index_folder_job_failed").length;
+    await runIndexJob(key, () => promise, true, undefined);
+    const inline = call({ repo: repoName });
+    reject(new Error("index child for /repo exited (SIGKILL) without a result"));
+
+    await expect(inline).resolves.toMatchObject({ isError: true });
+    await expect.poll(async () => {
+      return (await readUsageEntries()).find((entry) => entry.tool === name);
+    }, { timeout: 2000 }).toMatchObject({ error: true, error_class: "worker_failed" });
+    expect((await readUsageEntries()).filter((entry) => entry.tool === "index_folder_job_failed")).toHaveLength(countBefore);
+  });
+
   // (3) tool_timeout telemetry is written to the usage log on a timeout.
-  it("logs a tool_timeout usage event when a timeout fires", async () => {
+  it("classifies the tool_timeout usage event as an error instead of a success", async () => {
     const handler: Handler = async () => { await sleep(60); return "late"; };
     const call = bind(fakeDef("__fake_telemetry_slow__", handler, { timeoutMs: 15 }));
 
@@ -541,6 +604,12 @@ describe("register wrapper wiring", () => {
     expect(found?.["repo"]).toBe(repoName);
     expect((found?.["args_summary"] as { timeout_ms?: number })?.timeout_ms).toBe(15);
     await sleep(80);
+    expect(found).toMatchObject({
+      error: true,
+      error_class: "timeout",
+      codesift_ver: expect.any(String),
+      machine: expect.any(String),
+    });
   });
 });
 
