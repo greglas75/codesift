@@ -14,7 +14,7 @@ export interface ExtensionFunctionResult {
   truncated: boolean;
 }
 
-/** Find all extension functions defined for a given receiver type. */
+/** Return a capped list of extensions for the receiver type and their full match count. */
 export async function findExtensionFunctions(
   repo: string,
   receiverType: string,

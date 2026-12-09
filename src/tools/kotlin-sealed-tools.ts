@@ -26,6 +26,7 @@ export interface SealedHierarchyResult {
 }
 
 type WhenBlock = SealedHierarchyResult["when_blocks"][number];
+const KOTLIN_READ_BATCH_SIZE = 16;
 
 /** The first class/interface of that name whose body says `sealed` — a `WHERE name = ?` read. */
 async function findSealedSymbol(repo: string, sealedClassName: string): Promise<CodeSymbol | undefined> {
@@ -143,6 +144,21 @@ function* analyzeWhenSource(
   }
 }
 
+async function* readKotlinSources(index: IndexSummary) {
+  const files = index.files.filter(({ path }) => /\.kts?$/.test(path));
+  for (let start = 0; start < files.length; start += KOTLIN_READ_BATCH_SIZE) {
+    const batch = files.slice(start, start + KOTLIN_READ_BATCH_SIZE);
+    yield* await Promise.all(batch.map(async ({ path }) => {
+      try {
+        return { file: path, source: await readFile(join(index.root, path), "utf-8") };
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Failed to read indexed Kotlin file "${path}": ${message}`);
+      }
+    }));
+  }
+}
+
 async function collectWhenBlocks(
   index: IndexSummary,
   subtypeNames: Set<string>,
@@ -154,16 +170,8 @@ async function collectWhenBlocks(
   const whenBlocks: WhenBlock[] = [];
   let totalWhenBlocks = 0;
   let hasMissingBranch = false;
-  for (const file of index.files) {
-    if (!/\.kts?$/.test(file.path)) continue;
-    let source: string;
-    try {
-      source = await readFile(join(index.root, file.path), "utf-8");
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to read indexed Kotlin file "${file.path}": ${message}`);
-    }
-    for (const { block, truncated } of analyzeWhenSource(source, file.path, subtypePatterns, limit.max)) {
+  for await (const { file, source } of readKotlinSources(index)) {
+    for (const { block, truncated } of analyzeWhenSource(source, file, subtypePatterns, limit.max)) {
       totalWhenBlocks++;
       hasMissingBranch ||= !block.is_exhaustive;
       if (limit.hasRoom(whenBlocks)) {

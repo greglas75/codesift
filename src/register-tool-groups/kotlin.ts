@@ -3,7 +3,7 @@ import { DEFAULT_KOTLIN_MAX_RESULTS, MAX_KOTLIN_RESULTS, type KotlinResultOption
 import { findExtensionFunctions, analyzeSealedHierarchy, traceSuspendChain, analyzeKmpDeclarations, traceFlowChain, traceHiltGraph, traceComposeTree, analyzeComposeRecomposition, traceRoomSchema, extractKotlinSerializationContract } from "./deps.js";
 
 const maxResultsSchema = () => z.number().int().min(1).max(MAX_KOTLIN_RESULTS).optional()
-  .describe(`Maximum entries per result array (default: ${DEFAULT_KOTLIN_MAX_RESULTS}). The response flags truncation and retains full summary counts.`);
+  .describe(`Maximum entries per result array (default: ${DEFAULT_KOTLIN_MAX_RESULTS}). The truncated flag signals omissions. Totals describe the full analysis.`);
 
 export const KOTLIN_TOOL_ENTRIES: ToolDefinitionEntry[] = [
   // --- Kotlin tools (discoverable via discover_tools(query="kotlin")) ---

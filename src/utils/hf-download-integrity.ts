@@ -13,11 +13,14 @@ export async function fetchModelResponse(
   const { origin } = target;
   let digest: string | undefined;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    if (target.protocol !== "https:") {
+      throw new Error(`ensureModelFile: model download must use HTTPS — ${url}`);
+    }
     const response = await fetch(target.href, { signal, redirect: "manual" });
     const redirect = REDIRECT_STATUSES.has(response.status);
     if (digest === undefined && target.origin === origin && (response.ok || redirect)) {
       const etag = response.headers.get("x-linked-etag") ?? (response.ok ? response.headers.get("etag") : null);
-      digest = /^("?)([\da-f]{40}|[\da-f]{64})\1$/i.exec(etag ?? "")?.[2]?.toLowerCase();
+      digest = /^(?:W\/)?("?)([\da-f]{40}|[\da-f]{64})\1$/i.exec(etag ?? "")?.[2]?.toLowerCase();
     }
 
     if (!redirect) return { response, digest };
@@ -28,9 +31,6 @@ export async function fetchModelResponse(
       throw new Error(`ensureModelFile: invalid model redirect location — ${url}`);
     }
     target = new URL(location, target);
-    if (target.protocol !== "https:") {
-      throw new Error(`ensureModelFile: model redirect must use HTTPS — ${url}`);
-    }
     if (target.origin !== origin && digest === undefined) {
       throw new Error(`ensureModelFile: missing verifiable Hugging Face ETag — ${url}`);
     }

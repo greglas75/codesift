@@ -722,6 +722,12 @@ describe("analyzeKmpDeclarations", () => {
     expect(result).toHaveProperty("matched.length", 100);
     expect(result).toHaveProperty("missing_actuals.length", 100);
     expect(result).toHaveProperty("orphan_actuals.length", 100);
+
+    const requested = await callKotlinTool("analyze_kmp_declarations", { max_results: 1 });
+    expect(requested).toMatchObject({
+      matched: [{ name: "Matched0" }], missing_actuals: [{ name: "Missing0" }],
+      orphan_actuals: [{ name: "Orphan0" }], total_expects: 300, fully_matched: 150, truncated: true,
+    });
   });
 
   it("matches a commonMain expect with an androidMain actual", async () => {

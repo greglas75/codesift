@@ -227,15 +227,17 @@ describe("ensureModelFile", () => {
       expect(new Uint8Array(written)).toEqual(mockBytes);
     });
 
-    it("verifies a regular Git file using its blob hash across a relative redirect", async () => {
+    it("verifies a regular Git file using its weak blob ETag across a relative redirect", async () => {
       const tokenizer = Buffer.from("{}\n");
       // git hash-object --stdin for the three tokenizer bytes above.
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(new Response(null, { status: 307, headers: {
+      const responses = new Map([
+        ["https://huggingface.co/org/model/resolve/main/tokenizer.json", new Response(null, { status: 307, headers: {
           location: "/api/resolve-cache/org/model/tokenizer.json",
-          "x-linked-etag": '"0967ef424bce6791893e9a57bb952f80fd536e93"',
-        } }))
-        .mockResolvedValueOnce(mockOkResponse(tokenizer));
+          "x-linked-etag": 'W/"0967ef424bce6791893e9a57bb952f80fd536e93"',
+        } })],
+        ["https://huggingface.co/api/resolve-cache/org/model/tokenizer.json", mockOkResponse(tokenizer, { etag: '"opaque"' })],
+      ]);
+      vi.mocked(fetch).mockImplementation(async (request) => responses.get(String(request)) ?? Response.error());
 
       const result = await ensureModelFile("org/model", "tokenizer.json", cacheDir);
       expect(await readFile(result)).toEqual(tokenizer);

@@ -78,7 +78,7 @@ async function downloadToCache(
   // Use a manual AbortController so we can cancel ONLY the connect phase (headers).
   // AbortSignal.timeout() would bound the entire response consumption including body
   // streaming, which breaks large-but-active downloads that take >timeoutMs total.
-  // Instead: fire the timer before fetch(), clear it immediately after headers arrive,
+  // Instead: start the timer before fetch(), clear it after the final response headers arrive,
   // and rely on pumpToFile's per-chunk inactivity logic for the body phase.
   const ctrl = new AbortController();
   const connectTimer = setTimeout(
