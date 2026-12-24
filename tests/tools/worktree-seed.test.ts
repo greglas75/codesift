@@ -261,7 +261,8 @@ describe("seedWorktreeIndexFromParent", () => {
   // status names them, so the catch-up never removed them: 75% of an rdesigner worktree's index
   // described files that were not on its disk (2026-12-24).
   itWithOverlay("drops donor files this tree neither has nor tracks, from the base and from a sibling's own rows", async () => {
-    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["scratch/copy.ts", "copy"]]);
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["scratch/copy.ts", "copy"], ["scratch/dir.ts", "dir"]]);
+    mkdirSync(join(worktreeRoot, "scratch", "dir.ts"), { recursive: true });
     registry({
       [PARENT_NAME]: {
         name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
@@ -271,7 +272,7 @@ describe("seedWorktreeIndexFromParent", () => {
 
     const first = await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX());
 
-    expect(first).toMatchObject({ seeded: true, files: 1, symbols: 1, pruned: 1 });
+    expect(first).toMatchObject({ seeded: true, files: 1, symbols: 1, pruned: 2 });
     expect(await viewRows("SELECT file FROM symbols")).toEqual([{ file: "src/a.ts" }]);
 
     // A commit of its own makes the first worktree the second one's donor.
@@ -311,6 +312,23 @@ describe("seedWorktreeIndexFromParent", () => {
     rmSync(git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktreeRoot).trim());
 
     expect(await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX())).toMatchObject({ seeded: true, files: 1 });
+  });
+
+  // Bug it catches: a failed listing read as "nothing is tracked", which would drop every file not on disk.
+  itWithOverlay("drops nothing when git cannot list the tracked files", async () => {
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["scratch/copy.ts", "copy"]]);
+    registry({
+      [PARENT_NAME]: {
+        name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
+        last_git_commit: git(["rev-parse", "HEAD"], parentRoot).trim(),
+      },
+    });
+    writeFileSync(git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktreeRoot).trim(), "not an index");
+
+    const result = await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX());
+
+    expect(result).toMatchObject({ seeded: true, files: 2 });
+    expect(result.pruned).toBeUndefined();
   });
 
   itWithOverlay("records the PARENT's commit, not the worktree's HEAD", async () => {

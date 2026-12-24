@@ -93,7 +93,7 @@ try {
   const step = Math.max(1, Math.floor(full.files.length / touch));
   const targets = full.files.filter((_, i) => i % step === 0).slice(0, touch);
   const writes = async (db: string) => {
-    // Every file's own mtime, as a seed records them (worktree-overlay.ts observeWorktreeMtimes).
+    // Every file's own mtime, as a seed records them (worktree-overlay.ts observeWorktreeFiles).
     await setFileMtimesSqlite(db, full.files.map((f) => [f.path, (f.mtime_ms ?? 0) + 1] as const));
     for (const [i, f] of targets.entries()) {
       if (i % 3 === 2) { await removeFileFromIndexSqlite(db, f.path); continue; }

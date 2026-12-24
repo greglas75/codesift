@@ -318,7 +318,11 @@ async function observeWorktreeFiles(
   for (let i = 0; i < rows.length; i += STAT_BATCH) {
     const batch = rows.slice(i, i + STAT_BATCH);
     const mtimes = await Promise.all(batch.map((r) => stat(join(root, r.path)).then(
-      (s) => Math.round(s.mtimeMs),
+      (s) => {
+        if (s.isFile()) return Math.round(s.mtimeMs);
+        missing.push(r.path); // A directory now stands where the donor had a file.
+        return null;
+      },
       (err: NodeJS.ErrnoException) => {
         // Only "not there" counts as missing; EMFILE or EACCES says nothing about the file.
         if (err.code === "ENOENT" || err.code === "ENOTDIR") missing.push(r.path);
