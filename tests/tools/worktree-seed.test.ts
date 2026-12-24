@@ -307,6 +307,8 @@ describe("seedWorktreeIndexFromParent", () => {
       },
     });
     rmSync(join(worktreeRoot, "src", "a.ts"));
+    // git publishes the new worktree's index only once the checkout is done.
+    rmSync(git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktreeRoot).trim());
 
     expect(await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX())).toMatchObject({ seeded: true, files: 1 });
   });

@@ -342,14 +342,28 @@ async function observeWorktreeFiles(
  * of them not on disk.
  *
  * A tracked file that is missing stays for the catch-up: it is either deleted (`git status` says so) or
- * not checked out yet, when the index is built during `git worktree add`. If git cannot list the tracked
- * files, nothing is dropped.
+ * not checked out yet, when the index is built during `git worktree add`. HEAD is asked as well as git's
+ * index, because git publishes the index only after the checkout and lists nothing until then. If git
+ * cannot answer, nothing is dropped.
  */
 async function pruneFilesNotInWorktree(db: DatabaseSyncType, root: string, missing: readonly string[]): Promise<number> {
   if (missing.length === 0) return 0;
-  const listed = await runGit(["ls-files", "-z"], { cwd: root, timeout: 15_000 }).catch(() => null);
-  if (listed === null) return 0;
-  const tracked = new Set(listed.split("\0"));
+  // Not runGit's default 1 MB: the list of a 55k-file repository is several times that.
+  const options = { cwd: root, timeout: 15_000, maxBuffer: 256 * 1024 * 1024 };
+  let tracked: Set<string>;
+  try {
+    const listed = await Promise.all([
+      runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], options),
+      runGit(["ls-files", "-z"], options),
+    ]);
+    tracked = new Set(listed.flatMap((out) => out.split("\0")));
+  } catch (err) {
+    console.error(
+      `[codesift] ${root}: kept ${missing.length} seeded files that are not on disk, git could not list the tracked ones ` +
+      `(${err instanceof Error ? err.message.slice(0, 200) : String(err)})`,
+    );
+    return 0;
+  }
   const gone = missing.filter((path) => !tracked.has(path));
   if (gone.length === 0) return 0;
   db.exec("CREATE TEMP TABLE seed_gone (path TEXT PRIMARY KEY)");
