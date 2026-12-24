@@ -132,6 +132,7 @@ describe("seedWorktreeIndexFromParent", () => {
   // Bug it catches: the seed copying the donor's whole database again, or an overlay whose reads miss
   // the shared rows.
   itWithOverlay("seeds an overlay that reads the parent's rows through a shared base", async () => {
+    writeFileSync(join(worktreeRoot, "src", "PARENT_NAME_MARKER-helpers.ts"), "export function helper() {}\n");
     makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [
       ["src/a.ts", "a"],
       ["src/PARENT_NAME_MARKER-helpers.ts", "helper"],
@@ -254,6 +255,60 @@ describe("seedWorktreeIndexFromParent", () => {
       try { git(["worktree", "remove", "--force", second], parentRoot); } catch { /* already gone */ }
       rmSync(second, { recursive: true, force: true });
     }
+  });
+
+  // Bug it catches: a donor's gitignored files reaching every worktree seeded from it. No git diff or
+  // status names them, so the catch-up never removed them: 75% of an rdesigner worktree's index
+  // described files that were not on its disk (2026-12-24).
+  itWithOverlay("drops donor files this tree neither has nor tracks, from the base and from a sibling's own rows", async () => {
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["scratch/copy.ts", "copy"]]);
+    registry({
+      [PARENT_NAME]: {
+        name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
+        last_git_commit: git(["rev-parse", "HEAD"], parentRoot).trim(),
+      },
+    });
+
+    const first = await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX());
+
+    expect(first).toMatchObject({ seeded: true, files: 1, symbols: 1, pruned: 1 });
+    expect(await viewRows("SELECT file FROM symbols")).toEqual([{ file: "src/a.ts" }]);
+
+    // A commit of its own makes the first worktree the second one's donor.
+    // Its own file name: indexFile remembers path + content per process, and other tests here reuse the path.
+    writeFileSync(join(worktreeRoot, "src", "kept.ts"), "export function kept() {}\n");
+    git(["add", "-A"], worktreeRoot);
+    git(["commit", "-q", "-m", "kept"], worktreeRoot);
+    // Untracked, so the catch-up indexes it into this worktree's own rows.
+    writeFileSync(join(worktreeRoot, "src", "own.ts"), "export function own() {}\n");
+    const { catchUpSeededWorktree } = await import("../../src/tools/index-tools/worktree-seed.js");
+    await catchUpSeededWorktree(worktreeRoot, WT_NAME, first.seeded_at_commit ?? null, first.files, first.donor_root, first.revisit);
+    const second = join(parentRoot, "..", `codesift-seed-wt5-${process.pid}`);
+    git(["worktree", "add", "-q", "-b", "task5", second, "task"], parentRoot);
+    try {
+      const result = await seedWorktreeIndexFromParent(second, getRepoName(second), join(dataDir, "abababababab.index.json"));
+      expect(result).toMatchObject({ seeded: true, parent_repo: WT_NAME, files: 2, pruned: 1 });
+      expect(await viewRows("SELECT DISTINCT file FROM symbols ORDER BY file", "abababababab.index.db"))
+        .toEqual([{ file: "src/a.ts" }, { file: "src/kept.ts" }]);
+    } finally {
+      try { git(["worktree", "remove", "--force", second], parentRoot); } catch { /* already gone */ }
+      rmSync(second, { recursive: true, force: true });
+    }
+  });
+
+  // Bug it catches: an index built during `git worktree add` losing every file not checked out yet; no
+  // later diff would bring them back.
+  itWithOverlay("keeps a tracked file that is not on disk yet", async () => {
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"]]);
+    registry({
+      [PARENT_NAME]: {
+        name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
+        last_git_commit: git(["rev-parse", "HEAD"], parentRoot).trim(),
+      },
+    });
+    rmSync(join(worktreeRoot, "src", "a.ts"));
+
+    expect(await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX())).toMatchObject({ seeded: true, files: 1 });
   });
 
   itWithOverlay("records the PARENT's commit, not the worktree's HEAD", async () => {

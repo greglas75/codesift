@@ -54,8 +54,10 @@ export interface SeedResult {
   /** Paths the catch-up must re-read: the base's donor had them uncommitted when it was taken. */
   revisit?: string[];
   /** This tree's mtimes where the donor's rows differ, observed before the catch-up; it writes the
-   *  ones it did not re-read (worktree-overlay.ts `observeWorktreeMtimes`). */
+   *  ones it did not re-read (worktree-overlay.ts `observeWorktreeFiles`). */
   worktree_mtimes?: Map<string, number>;
+  /** Donor files dropped because this tree neither has nor tracks them. */
+  pruned?: number;
   /** Symbol vectors cloned from the donor, or why none were. */
   embeddings?: { vectors: number } | { skipped: string };
   elapsed_ms?: number;
@@ -322,6 +324,7 @@ export async function seedWorktreeIndexFromParent(
   const tempDb = `${targetDb}.seeding.${process.pid}`;
   let files = 0;
   let symbols = 0;
+  let pruned = 0;
   let revisit: string[] = [];
   let worktreeMtimes = new Map<string, number>();
   let vectorPrefixName = worktreeName;
@@ -332,7 +335,7 @@ export async function seedWorktreeIndexFromParent(
     }
     const { baseForDonor, writeOverlayIndex, removeIndexDatabase } = await import("./worktree-overlay.js");
     const picked = await baseForDonor(parentDb, donor, parentName, config.dataDir);
-    ({ files, symbols, mtimes: worktreeMtimes } = await writeOverlayIndex(tempDb, {
+    ({ files, symbols, mtimes: worktreeMtimes, pruned } = await writeOverlayIndex(tempDb, {
       donorDb: parentDb,
       donorName: donor.name,
       donorIsOverlay: picked.donorIsOverlay,
@@ -401,6 +404,7 @@ export async function seedWorktreeIndexFromParent(
       symbols,
       seeded_at_commit: donor.commit,
       donor_root: donor.root,
+      ...(pruned > 0 ? { pruned } : {}),
       ...(revisit.length > 0 ? { revisit } : {}),
       ...(worktreeMtimes.size > 0 ? { worktree_mtimes: worktreeMtimes } : {}),
       ...(donor.distance !== undefined ? { donor_distance: donor.distance } : {}),
