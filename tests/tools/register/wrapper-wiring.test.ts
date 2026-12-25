@@ -7,12 +7,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   registerToolDefinition,
   resetToolRegistrationContext,
-  getRepoIndexVersion,
-  getRepoGitVersion,
-  getRepoVersionToken,
   toolTimeoutMs,
   TIMEOUT_EXEMPT_TOOLS,
 } from "../../../src/register-tools/runtime.js";
+import {
+  getRepoIndexVersion,
+  getRepoGitVersion,
+  getRepoVersionToken,
+} from "../../../src/register-tools/repo-version.js";
 import { TOOL_DEFINITION_MAP } from "../../../src/register-tools/discovery.js";
 import { runIndexJob } from "../../../src/register-tool-groups/core/index-jobs.js";
 import { resetSessionState } from "../../../src/server-helpers.js";

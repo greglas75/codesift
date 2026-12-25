@@ -226,6 +226,16 @@ describe("withCache", () => {
     expect(calls).toBe(2);
     expect(cached.has({ id: 1 })).toBe(true); // the good result is memoized
   });
+
+  // Catches an unbounded cache (daemon memory) and FIFO eviction, which would drop the hottest entry.
+  it("(h) beyond maxEntries evicts the least recently USED entry, not the oldest inserted", async () => {
+    const cached = withCache(async (key: string) => key, (key) => key, 2);
+    await cached("a");
+    await cached("b");
+    await cached("a"); // refreshes a, so b is now the least recently used
+    await cached("c");
+    expect(["a", "b", "c"].filter((key) => cached.has(key))).toEqual(["a", "c"]);
+  });
 });
 
 describe("stableStringify", () => {

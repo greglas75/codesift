@@ -140,6 +140,39 @@ export function indexCacheMemBudgetBytes(): number {
   return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
 }
 
+// 90 s cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX: the default is
+// what bounds a stuck call; whole-repo analyses get LONG_ANALYSIS_TIMEOUT_MS (the cap) per tool.
+const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
+
+/**
+ * Upper bound on any timeout budget (10 min). setTimeout's delay is a SIGNED
+ * 32-bit int: anything above 2_147_483_647 overflows and Node fires the timer
+ * after ~1ms (with a TimeoutOverflowWarning) — i.e. an unclamped
+ * CODESIFT_TOOL_TIMEOUT_MS=2147483648 (or a fat-fingered per-tool timeoutMs)
+ * would make EVERY non-exempt tool return `timed_out` instantly. Clamping both
+ * inputs makes that unrepresentable.
+ */
+const MAX_TOOL_TIMEOUT_MS = 600_000;
+
+/** Client-facing timeout budget: the tool's own `timeoutMs`, else CODESIFT_TOOL_TIMEOUT_MS, else 300 s. */
+export function toolTimeoutBudgetMs(perToolMs?: number): number {
+  if (perToolMs !== undefined && perToolMs > 0) return Math.min(perToolMs, MAX_TOOL_TIMEOUT_MS);
+  const env = Number(process.env["CODESIFT_TOOL_TIMEOUT_MS"]);
+  return Number.isFinite(env) && env > 0 ? Math.min(env, MAX_TOOL_TIMEOUT_MS) : DEFAULT_TOOL_TIMEOUT_MS;
+}
+
+function dataDirFromEnv(): string {
+  return process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
+}
+
+/**
+ * `loadConfig().registryPath` without the config cache, for the synchronous hot paths that must
+ * follow CODESIFT_DATA_DIR even when it is set after the first loadConfig().
+ */
+export function registryPathFromEnv(): string {
+  return join(dataDirFromEnv(), "registry.json");
+}
+
 export interface Config {
   // Storage
   dataDir: string;          // ~/.codesift by default
@@ -191,7 +224,7 @@ let cachedConfig: Config | null = null;
 
 export function loadConfig(): Config {
   if (cachedConfig) return cachedConfig;
-  const dataDir = process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
+  const dataDir = dataDirFromEnv();
 
   const voyageApiKey = process.env["CODESIFT_VOYAGE_API_KEY"] ?? null;
   const openaiApiKey = process.env["CODESIFT_OPENAI_API_KEY"] ?? null;
@@ -218,7 +251,7 @@ export function loadConfig(): Config {
 
   cachedConfig = {
     dataDir,
-    registryPath: join(dataDir, "registry.json"),
+    registryPath: registryPathFromEnv(),
 
     watchDebounceMs: parseIntEnv("CODESIFT_WATCH_DEBOUNCE_MS", 500),
 
