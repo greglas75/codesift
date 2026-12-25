@@ -67,7 +67,9 @@ export async function nestGraphQLMap(
       if (!method || method.start >= owner.end) continue;
 
       // Extract return type from decorator arg: () => Article → Article
-      const returnTypeMatch = /\(\s*\)\s*=>\s*(?:\[\s*)?(\w+)/.exec(call.args);
+      // `() => X`, `returns => X`, `(of) => [X]` — first argument, or second after a field name.
+      // Anchoring on start/comma keeps `{ complexity: (o) => 1 }` out.
+      const returnTypeMatch = /(?:^|,)\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*(?:\[\s*)?([A-Za-z_]\w*)/.exec(call.args);
       const entry: NestGraphQLEntry = {
         resolver_class: owner.name,
         file: file.path,

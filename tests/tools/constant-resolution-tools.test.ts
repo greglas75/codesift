@@ -345,3 +345,21 @@ export const C = b.B
     });
   });
 });
+
+// Bug caught: type-only wrappers and comments inside literals made everyday constants "unresolved".
+describe("resolveConstantValue — TypeScript syntax that does not change the value", () => {
+  it.each<[string, string, unknown]>([
+    ["as const", `["a", "b"] as const`, ["a", "b"]],
+    ["satisfies", `{ port: 1 } satisfies Config`, { port: 1 }],
+    ["non-null assertion", `"a"!`, "a"],
+    ["a comment between array elements", `[\n  // first\n  "a",\n  /* second */ "b",\n]`, ["a", "b"]],
+    ["comments in an object", `{\n  // port\n  port: /* http */ 80,\n}`, { port: 80 }],
+    ["comments inside parentheses and unary minus", `(/* a */ -/* b */ 5)`, -5],
+  ])("resolves a value written with %s", async (_case, expression, value) => {
+    const repo = await writeFixture({ "src/a.ts": `export const TARGET = ${expression};\n` });
+
+    const result = await resolveTypeScriptConstantValue(repo, "TARGET");
+
+    expect(result.matches[0]).toMatchObject({ resolved: true, value });
+  });
+});

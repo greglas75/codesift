@@ -4,9 +4,13 @@ import {
   findDecoratorCalls,
   findNestClassRanges,
   findNestMethodAfter,
+  findTopLevelStringProperty,
+  firstNestDecoratorArgument,
   isNodeModulesPath,
+  maskNestSource,
   readNestSource,
   requireNestCodeIndex,
+  stripLeadingNestComments,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -69,7 +73,7 @@ export async function nestQueueMap(
         break candidateFilesLoop;
       }
 
-      const queueName = /^\s*['"`]([^'"`]+)['"`]/.exec(call.args)?.[1] ?? "default";
+      const queueName = queueOrJobName(call.args) ?? "default";
       const handlers: NestQueueProcessor["handlers"] = [];
       const handlerDecorators = [
         "Process", "OnQueueActive", "OnQueueCompleted", "OnQueueFailed",
@@ -80,10 +84,7 @@ export async function nestQueueMap(
           if (handlerCall.start < owner.bodyStart || handlerCall.start >= owner.end) continue;
           const method = findNestMethodAfter(source, handlerCall.end);
           if (!method || method.start >= owner.end) continue;
-          const objectArgs = /^\s*\{([\s\S]*)\}\s*$/.exec(handlerCall.args)?.[1] ?? "";
-        const jobName =
-            /^\s*['"`]([^'"`]+)['"`]/.exec(handlerCall.args)?.[1] ??
-            /\bname:\s*['"`]([^'"`]+)['"`]/.exec(objectArgs)?.[1];
+          const jobName = queueOrJobName(handlerCall.args);
           handlers.push({
             decorator: `@${decorator}`,
             handler: method.name,
@@ -112,7 +113,7 @@ export async function nestQueueMap(
 
     for (const call of findDecoratorCalls(source, "InjectQueue")) {
       if (producers.length >= maxProducers) { truncated = true; break; }
-      const queueName = /^\s*['"`]([^'"`]+)['"`]/.exec(call.args)?.[1];
+      const queueName = queueOrJobName(call.args);
       if (!queueName) continue;
       const owner = findClassAtPosition(classRanges, call.start);
       producers.push({
@@ -129,4 +130,19 @@ export async function nestQueueMap(
     ...(errors.length > 0 ? { errors } : {}),
     ...(truncated ? { truncated } : {}),
   };
+}
+
+/**
+ * Name carried by `@Processor` / `@Process` / `@InjectQueue`: a string literal, the `name` of an
+ * options object, or — for a constant such as `QUEUES.EMAIL` — the expression as written, so it is
+ * not reported as the "default" queue or dropped.
+ */
+function queueOrJobName(args: string): string | undefined {
+  const first = stripLeadingNestComments(firstNestDecoratorArgument(args));
+  if (!first) return undefined;
+  const literal = /^['"`]([^'"`]+)['"`]/.exec(first)?.[1];
+  if (literal) return literal;
+  if (!first.startsWith("{")) return first;
+  return findTopLevelStringProperty(first, "name")
+    ?? /[{,]\s*name\s*:\s*([A-Za-z_$][\w$.]*)/.exec(maskNestSource(first))?.[1];
 }

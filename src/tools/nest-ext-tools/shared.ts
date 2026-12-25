@@ -98,11 +98,11 @@ export function findNestClassRanges(source: string): NestClassRange[] {
   return ranges;
 }
 
-export function findNestMethodAfter(
-  source: string,
-  position: number,
-): NestMethodMatch | undefined {
-  const masked = maskNestSource(source);
+/**
+ * Offset of the first code after `position` that is not a decorator, on a MASKED source (comments
+ * are blanks there, so they are skipped too). Undefined when a decorator's arguments never close.
+ */
+export function skipNestDecorators(masked: string, position: number): number | undefined {
   let cursor = position;
   const skipWhitespace = (): void => {
     while (cursor < masked.length && /\s/.test(masked[cursor]!)) cursor++;
@@ -125,6 +125,19 @@ export function findNestMethodAfter(
     }
     skipWhitespace();
   }
+  return cursor;
+}
+
+export function findNestMethodAfter(
+  source: string,
+  position: number,
+): NestMethodMatch | undefined {
+  const masked = maskNestSource(source);
+  let cursor = skipNestDecorators(masked, position);
+  if (cursor === undefined) return undefined;
+  const skipWhitespace = (): void => {
+    while (cursor! < masked.length && /\s/.test(masked[cursor!]!)) cursor!++;
+  };
 
   const method = /^(?:(?:public|private|protected|static|abstract|readonly|override)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*/.exec(
     masked.slice(cursor),

@@ -798,7 +798,16 @@ describe("context_tools", () => {
       const result = await assembleContext(repo, "user", 5000, "L1");
 
       expect(result.level).toBe("L1");
-      expect(result.compact_symbols?.length).toBeGreaterThan(0);
+      expect(result.compact_symbols?.map((s) => `${s.file}:${s.name}`).sort()).toEqual([
+        "src/types.ts:User",
+        "src/types.ts:UserRole",
+        "src/user-service.ts:UserService",
+        "src/user-service.ts:createUser",
+        "src/user-service.ts:deleteUser",
+        "src/user-service.ts:findAll",
+        "src/user-service.ts:getUserById",
+        "src/user-service.ts:user",
+      ]);
       expect(result.symbols).toBeUndefined();
       expect(result.compact_symbols?.every((symbol) => !("source" in symbol))).toBe(true);
     });
@@ -808,9 +817,11 @@ describe("context_tools", () => {
       const result = await assembleContext(repo, "user", 5000, "L2");
 
       expect(result.level).toBe("L2");
-      expect(result.file_summaries?.length).toBeGreaterThan(0);
-      expect(result.file_summaries?.some((summary) => summary.language !== "unknown")).toBe(true);
-      expect(result.file_summaries?.every((summary) => summary.exports.length > 0)).toBe(true);
+      expect(result.file_summaries?.map((f) => [f.path, f.language, f.symbol_count])).toEqual([
+        ["src/user-service.ts", "typescript", 6],
+        ["src/types.ts", "typescript", 2],
+      ]);
+      expect(result.file_summaries?.[1]?.exports).toEqual(["User(interface)", "UserRole(type)"]);
     });
 
     it("returns symbol-ranked directory overviews for L3", async () => {
@@ -818,10 +829,9 @@ describe("context_tools", () => {
       const result = await assembleContext(repo, "user", 5000, "L3");
 
       expect(result.level).toBe("L3");
-      expect(result.directory_overview?.length).toBeGreaterThan(0);
-      const counts = result.directory_overview?.map((directory) => directory.symbol_count) ?? [];
-      expect(counts).toEqual([...counts].sort((a, b) => b - a));
-      expect(result.directory_overview?.every((directory) => directory.top_files.length <= 3)).toBe(true);
+      expect(result.directory_overview).toEqual([
+        { path: "src", file_count: 2, symbol_count: 8, top_files: ["src/user-service.ts", "src/types.ts"] },
+      ]);
     });
   });
 });

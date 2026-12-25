@@ -1,6 +1,6 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
-import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter } from "../nest-ext-tools/shared.js";
+import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter, findTopLevelStringProperty } from "../nest-ext-tools/shared.js";
 import { asRouteIndex, type RouteIndex, type RouteIndexInput } from "./route-index.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
@@ -47,7 +47,8 @@ async function scanNestFile(
   const classes = findNestClassRanges(source);
   const controllers = new Map(findDecoratorCalls(source, "Controller").flatMap((call) => {
     const owner = findDecoratedClass(classes, call);
-    return owner ? [[owner, literalPath(call.args) ?? ""]] as const : [];
+    const prefix = literalPath(call.args) ?? findTopLevelStringProperty(call.args, "path") ?? "";
+    return owner ? [[owner, prefix]] as const : [];
   }));
 
   const handlers: RouteHandler[] = [];

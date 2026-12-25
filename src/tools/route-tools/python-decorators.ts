@@ -74,7 +74,7 @@ async function findDecoratedPythonHandlers(
 /** Find Flask @app.route and @bp.route decorators. */
 export function findFlaskHandlers(index: RouteIndexInput, searchPath: string): Promise<RouteHandler[]> {
   return findDecoratedPythonHandlers(index, searchPath, (decorator) => {
-    const match = /@\w+\.route\s*\(\s*['"]([^'"]*)['"]/.exec(decorator);
+    const match = /@\w+\.route\s*\(\s*(?:rule\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
     return match ? { routePath: match[1] ?? "", handler: { framework: "flask" } } : null;
   });
 }
@@ -82,7 +82,7 @@ export function findFlaskHandlers(index: RouteIndexInput, searchPath: string): P
 /** Find FastAPI verb decorators on app and router instances. */
 export function findFastAPIHandlers(index: RouteIndexInput, searchPath: string): Promise<RouteHandler[]> {
   return findDecoratedPythonHandlers(index, searchPath, (decorator) => {
-    const match = /@\w+\.(get|post|put|delete|patch|options|head)\s*\(\s*['"]([^'"]*)['"]/.exec(decorator);
+    const match = /@\w+\.(get|post|put|delete|patch|options|head)\s*\(\s*(?:path\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
     return match
       ? {
           routePath: match[2] ?? "",
