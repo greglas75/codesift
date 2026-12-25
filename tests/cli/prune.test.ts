@@ -11,8 +11,9 @@ const LIVE = "aaaaaaaaaaaa";   // hash present in registry
 const ORPH = "bbbbbbbbbbbb";   // hash NOT in registry
 const INDETERMINATE = "cccccccccccc";
 // A pid that is certainly gone. Pid 2 is `kthreadd` on Linux and answers `kill(pid, 0)`, so a
-// hardcoded low number passes on macOS and fails on the farm.
-const DEAD_PID = spawnSync(process.execPath, ["-e", ""]).pid as number;
+// hardcoded low number passes on macOS and fails on the farm. Taken per use: the OS may hand the pid
+// to a new process while the file runs.
+const deadPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid as number;
 
 function writeIndexDb(path: string, repo: string, root: string): void {
   const db = new DatabaseSync(path);
@@ -77,7 +78,7 @@ describe("codesift prune", () => {
     // arm so these could be reclaimed, and the live-hash check above it made that arm unreachable
     // for any repo still on disk — which was 1,507 of 1,511 registry entries. A temp file is never
     // live data: readers open the target name, never the tail.
-    const orphan = join(dir, `${LIVE}.bm25.ndjson.tmp.${DEAD_PID}`);
+    const orphan = join(dir, `${LIVE}.bm25.ndjson.tmp.${deadPid()}`);
     writeFileSync(orphan, "z".repeat(1000));
     const twoHours = new Date(Date.now() - 2 * 60 * 60 * 1000);
     utimesSync(orphan, twoHours, twoHours);
@@ -101,8 +102,9 @@ describe("codesift prune", () => {
   // abandoned write — 68 of 70 chunk manifests here pointed at files prune had deleted.
   it("keeps the chunk generation a manifest points at, and collects a superseded one", async () => {
     const twoHours = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    const live = `${LIVE}.chunk-embeddings.ndjson.generation.${DEAD_PID}.live`;
-    const superseded = `${LIVE}.chunk-embeddings.ndjson.generation.${DEAD_PID}.old`;
+    const pid = deadPid();
+    const live = `${LIVE}.chunk-embeddings.ndjson.generation.${pid}.live`;
+    const superseded = `${LIVE}.chunk-embeddings.ndjson.generation.${pid}.old`;
     for (const name of [live, superseded]) {
       writeFileSync(join(dir, name), "v\n");
       utimesSync(join(dir, name), twoHours, twoHours);
@@ -117,7 +119,7 @@ describe("codesift prune", () => {
 
   it("gives a temp half the sweeper's hour, not the 5-minute artifact grace", async () => {
     // Ten minutes is past the artifact grace and well inside the hour a large write can take.
-    const recent = join(dir, `${LIVE}.bm25.ndjson.tmp.${DEAD_PID}`);
+    const recent = join(dir, `${LIVE}.bm25.ndjson.tmp.${deadPid()}`);
     writeFileSync(recent, "z".repeat(1000));
     const tenMin = new Date(Date.now() - 10 * 60 * 1000);
     utimesSync(recent, tenMin, tenMin);

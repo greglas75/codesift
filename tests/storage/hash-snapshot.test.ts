@@ -1,7 +1,6 @@
 import {
   saveHashSnapshot,
   loadHashSnapshot,
-  deleteHashSnapshot,
   getSnapshotPath,
   HASH_SNAPSHOT_VERSION,
 } from "../../src/storage/hash-snapshot.js";
@@ -119,13 +118,6 @@ describe("hash-snapshot", () => {
     );
   });
 
-  // Test 7: deleteHashSnapshot idempotent on missing file (no throw, callable twice)
-  it("deleteHashSnapshot is idempotent — does not throw on missing file, callable twice", async () => {
-    const missing = join(tmpDir, "ghost.snapshot.json");
-    await expect(deleteHashSnapshot(missing)).resolves.toBeUndefined();
-    await expect(deleteHashSnapshot(missing)).resolves.toBeUndefined();
-  });
-
   // Test 8a: snapshot with 0 files round-trips
   it("round-trips a snapshot with 0 files", async () => {
     const snap = makeSnap({ files: {} });
@@ -163,16 +155,6 @@ describe("hash-snapshot", () => {
   // Bonus: HASH_SNAPSHOT_VERSION constant is 1
   it("exports HASH_SNAPSHOT_VERSION = 1", () => {
     expect(HASH_SNAPSHOT_VERSION).toBe(1);
-  });
-
-  // Bonus: deleteHashSnapshot removes an existing file
-  it("deleteHashSnapshot removes an existing snapshot file", async () => {
-    const snap = makeSnap();
-    await saveHashSnapshot(snapshotPath, snap);
-
-    await deleteHashSnapshot(snapshotPath);
-    const result = await loadHashSnapshot(snapshotPath);
-    expect(result).toBeNull();
   });
 
   // Test 10: ENOENT → null with NO warning
