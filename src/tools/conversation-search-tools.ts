@@ -1,145 +1,12 @@
-import { basename } from "node:path";
-import { loadIndex, getIndexPath } from "../storage/index-store.js";
-import { buildBM25IndexYielding, nativeBM25Enabled, searchBM25, applyCutoff, type BM25Index } from "../search/bm25.js";
-import { loadBM25Index, saveBM25Index } from "../search/bm25-store.js";
+import { searchBM25, applyCutoff } from "../search/bm25.js";
 import { loadConfig } from "../config.js";
+import { loadConversationEmbeddingsCached } from "./conversation-cache.js";
+import { loadConversationIndex } from "./conversation-index-loader.js";
+import { resolveConversationProjectPath } from "./conversation-paths.js";
 import {
-  getConversationBM25Index,
-  hasConversationBM25Index,
-  loadConversationEmbeddingsCached,
-  setConversationBM25Index,
-} from "./conversation-cache.js";
-import {
-  getClaudeConversationProjectPath,
-  resolveConversationProjectPath,
-} from "./conversation-paths.js";
-import type { CodeIndex, CodeSymbol } from "../types.js";
-
-export interface ConversationSearchResult {
-  session_id: string;
-  timestamp: string;
-  git_branch: string;
-  user_question: string;
-  assistant_answer: string;
-  score: number;
-  file: string;
-  turn_index: number;
-  project?: string;
-}
-
-export interface SearchConversationsResult {
-  results: ConversationSearchResult[];
-  total_matches: number;
-}
-
-/**
- * Map a SearchResult to a ConversationSearchResult with metadata extraction.
- */
-function toConversationResult(r: { symbol: CodeSymbol; score: number }, repoName?: string): ConversationSearchResult {
-  const sym = r.symbol;
-  const source = sym.source ?? "";
-  const sepIdx = source.indexOf("\n---\n");
-  const assistantAnswer = sepIdx >= 0 ? source.slice(sepIdx + 5, sepIdx + 505) : "";
-  const turnMatch = sym.id.match(/:turn_(\d+):/);
-  const turnIndex = turnMatch ? parseInt(turnMatch[1]!, 10) : 0;
-
-  // Parse signature for metadata: "timestamp\nuser_text" or "timestamp | branch\nuser_text"
-  const sig = sym.signature ?? "";
-  const firstNewline = sig.indexOf("\n");
-  const metaLine = firstNewline >= 0 ? sig.slice(0, firstNewline) : "";
-  const metaParts = metaLine.split(" | ");
-  // Check if first part looks like a timestamp (starts with 20)
-  const timestamp = metaParts[0]?.startsWith("20") ? metaParts[0] : "";
-  const gitBranch = timestamp ? (metaParts[1] ?? "") : "";
-
-  return {
-    session_id: sym.parent ?? "",
-    timestamp,
-    git_branch: gitBranch,
-    user_question: sym.name,
-    assistant_answer: assistantAnswer,
-    score: r.score,
-    file: sym.file,
-    turn_index: turnIndex,
-    ...(repoName ? { project: repoName } : {}),
-  };
-}
-
-/**
- * Load BM25 index + symbol map for a conversation repo (from cache or disk).
- */
-async function loadConversationIndex(rootPath: string): Promise<{
-  bm25: BM25Index;
-  repoName: string;
-  indexPath: string;
-  symbols: Map<string, CodeSymbol>;
-} | null> {
-  const repoName = `conversations/${basename(rootPath)}`;
-  const config = loadConfig();
-  const indexPath = getIndexPath(config.dataDir, rootPath);
-
-  // Ask the index when it last changed BEFORE trusting a cached build. Without this the first search
-  // in a process froze the answer for that process's life — 27 hours in the daemon, during which no
-  // conversation recorded since the first call could be found.
-  //
-  // Only asked when there IS something cached to invalidate. `loadIndexSummary` reads the file table
-  // and measures 3.1 ms on a cold connection against 0.6 ms for `loadIndex` itself on an empty
-  // conversation repo — so asking unconditionally added ~3.9 s across 1,258 repos to exactly the pass
-  // where every one of them misses.
-  let indexUpdatedAt = 0;
-  if (hasConversationBM25Index(repoName)) {
-    try {
-      const { loadIndexSummary } = await import("../storage/index-store.js");
-      indexUpdatedAt = (await loadIndexSummary(indexPath))?.updated_at ?? 0;
-    } catch {
-      // Unknown freshness keeps whatever is cached — the conservative direction.
-    }
-  }
-
-  let bm25 = getConversationBM25Index(repoName, indexUpdatedAt);
-  let codeIndex: CodeIndex | null = null;
-
-  if (!bm25) {
-    try {
-      codeIndex = await loadIndex(indexPath);
-      if (codeIndex && codeIndex.symbols.length > 0) {
-        // Prefer the persisted index. `loadBM25Index` validates its own header against this exact
-        // code index and returns null on any disagreement, so a stale file costs one line of parsing
-        // rather than a wrong answer. Measured on the three largest conversation directories here:
-        // 4.3x, 20.3x and 12.1x faster than rebuilding.
-        bm25 = nativeBM25Enabled() ? null : await loadBM25Index(indexPath, codeIndex);
-        if (!bm25) {
-          bm25 = await buildBM25IndexYielding(codeIndex.symbols);
-          // Written here as well as at index time, because every conversation repo on this machine
-          // was already indexed by a build that did not persist one — without this they would only
-          // ever get a file on their next re-index.
-          //
-          // This comment used to claim "a duplicate concurrent write is safe: the writer is
-          // temp-then-rename". That was wrong, and the behaviour audit of this release said so:
-          // temp-then-rename makes ONE writer atomic, while two writers sharing a temp NAME collide
-          // on one inode. The writer's temp name now carries a per-call nonce, which is what actually
-          // makes a duplicate concurrent write safe — the rename is last-wins between two COMPLETE
-          // files rather than between two halves of an interleaved one.
-          try {
-            await saveBM25Index(indexPath, bm25, codeIndex);
-          } catch {
-            // A cache that cannot be written is still a correct search.
-          }
-        }
-        setConversationBM25Index(repoName, bm25, codeIndex.updated_at ?? codeIndex.created_at ?? Date.now());
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  if (!bm25) return null;
-
-  // Build symbol map from BM25 index or loaded index
-  const symbols = bm25.symbols;
-
-  return { bm25, repoName, indexPath, symbols };
-}
+  fuseConversationResults, toConversationResult, type ConversationSearchResult, type SearchConversationsResult,
+} from "./conversation-search-results.js";
+import type { CodeSymbol } from "../types.js";
 
 /**
  * Search indexed conversation turns using hybrid BM25 + semantic search.
@@ -201,42 +68,6 @@ export async function searchConversations(
   return { results, total_matches: results.length };
 }
 
-function fuseConversationResults(
-  bm25Results: Array<{ symbol: CodeSymbol; score: number }>,
-  semanticResults: Array<{ symbol: CodeSymbol; score: number }>,
-  topK: number,
-): Array<{ symbol: CodeSymbol; score: number }> {
-  if (semanticResults.length > 0) {
-    const semanticMap = new Map<string, number>();
-    for (const r of semanticResults) {
-      semanticMap.set(r.symbol.id, r.score);
-    }
-
-    // Add semantic similarity as a bonus to BM25 score (scaled to ~20% of BM25 range)
-    const maxBm25 = bm25Results.length > 0 ? bm25Results[0]!.score : 1;
-    const boosted = bm25Results.map((r) => {
-      const semScore = semanticMap.get(r.symbol.id) ?? 0;
-      return { symbol: r.symbol, score: r.score + semScore * maxBm25 * 0.2 };
-    });
-
-    // Also add semantic-only results not in BM25 (with lower base score)
-    for (const r of semanticResults) {
-      if (!bm25Results.some((b) => b.symbol.id === r.symbol.id)) {
-        boosted.push({ symbol: r.symbol, score: r.score * maxBm25 * 0.15 });
-      }
-    }
-
-    boosted.sort((a, b) => b.score - a.score);
-    return boosted.slice(0, topK);
-  }
-  return bm25Results.slice(0, topK);
-}
-
-/**
- * Search ALL indexed conversation projects at once.
- * Iterates over all `conversations/*` repos in the registry,
- * searches each, merges and re-ranks results.
- */
 /**
  * Conversation repos searched at once.
  *
@@ -250,6 +81,11 @@ const CONVERSATION_SEARCH_CONCURRENCY = (() => {
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 4;
 })();
 
+/**
+ * Search ALL indexed conversation projects at once.
+ * Iterates over all `conversations/*` repos in the registry,
+ * searches each, merges and re-ranks results.
+ */
 export async function searchAllConversations(
   query: string,
   limit?: number,
@@ -320,70 +156,5 @@ export async function searchAllConversations(
     results: trimmed,
     total_matches: trimmed.length,
     projects_searched: conversationRepos.length,
-  };
-}
-
-export interface FindConversationsForSymbolResult {
-  symbol: { name: string; file: string; kind: string };
-  conversations: ConversationSearchResult[];
-  session_count: number;
-}
-
-/**
- * Find conversation turns that mention a given symbol name.
- *
- * Resolves the symbol in the code repo first, then searches the matching
- * Claude Code conversation directory for discussions of that symbol.
- */
-export async function findConversationsForSymbol(
-  symbolName: string,
-  repo: string,
-  limit?: number,
-): Promise<FindConversationsForSymbolResult> {
-  let resolvedSymbol = { name: symbolName, file: "", kind: "" };
-  let projectPath: string | undefined;
-
-  try {
-    const { searchSymbols } = await import("./search-tools.js");
-    const symbolResults = await searchSymbols(repo, symbolName, {
-      include_source: false,
-      detail_level: "compact",
-      top_k: 10,
-    });
-    const bestMatch =
-      symbolResults.find((r) => r.symbol.name === symbolName) ??
-      symbolResults.find((r) => r.symbol.name.toLowerCase() === symbolName.toLowerCase()) ??
-      symbolResults[0];
-
-    if (bestMatch) {
-      resolvedSymbol = {
-        name: bestMatch.symbol.name,
-        file: bestMatch.symbol.file,
-        kind: bestMatch.symbol.kind,
-      };
-    }
-  } catch {
-    // Fall back to plain-text search using the provided symbol name.
-  }
-
-  try {
-    const { getRepo } = await import("../storage/registry.js");
-    const config = loadConfig();
-    const repoMeta = await getRepo(config.registryPath, repo);
-    if (repoMeta) {
-      projectPath = getClaudeConversationProjectPath(repoMeta.root);
-    }
-  } catch {
-    // Fall back to the current project's conversations if repo lookup fails.
-  }
-
-  const { results } = await searchConversations(resolvedSymbol.name, projectPath, limit ?? 5);
-
-  const uniqueSessions = new Set(results.map((r) => r.session_id));
-
-  return {
-    symbol: resolvedSymbol,
-    conversations: results,
-    session_count: uniqueSessions.size,
   };
 }
