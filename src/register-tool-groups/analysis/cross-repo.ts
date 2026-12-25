@@ -78,7 +78,7 @@ export const CROSS_REPO_CONTRACT_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "match_group_contracts",
     category: "architecture" as ToolCategory,
     searchHint: "cross-repo contract match who calls endpoint producer consumer fetch axios downstream break group",
-    description: "Match producer HTTP endpoints to cross-repo consumer calls (fetch/axios/got) across every indexed repo in a group. Returns ContractMatch[] (exact + partial), plus warnings for unindexed/failed repos. Answers 'who calls this endpoint' across services.",
+    description: "Match producer HTTP endpoints to cross-repo consumer calls (fetch/axios/got/ky) across every indexed repo in a group. Returns ContractMatch[] (exact + partial), plus warnings for unindexed/failed repos. Answers 'who calls this endpoint' across services.",
     schema: lazySchema(() => ({
       group: z.string().describe("Repo group name (created via repo_group)"),
     })),

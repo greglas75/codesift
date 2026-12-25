@@ -34,40 +34,47 @@ function readCall(
   if (context.source[openingParen] !== "(") return null;
   emitThrough(context, openingParen);
   context.emit("(");
+  context.parenDepth++;
   const urlLiteral = tryReadUrlArgument(context);
   if (!urlLiteral) return null;
   const urlEnd = context.index;
-  return {
+  const call: LexerOutboundCall = {
     callee,
     ...(method ? { method } : {}),
     urlLiteral,
     urlEnd,
     nextCodeToken: peekNextCodeToken(context),
+    argumentsEnd: null,
     line,
   };
+  context.openCalls.push({ depth: context.parenDepth, call });
+  return call;
 }
 
-function detectFetch(context: LexerContext): LexerOutboundCall | undefined {
+/** `fetch(url)` and `ky(url)`: the verb, if any, is in the options argument. */
+function detectBareCall(context: LexerContext, callee: "fetch" | "ky"): LexerOutboundCall | undefined {
   const start = context.index;
-  if (context.current() !== "f" || context.source.slice(start, start + 5) !== "fetch") return undefined;
+  const end = start + callee.length;
+  if (context.source.slice(start, end) !== callee) return undefined;
   if (start > 0 && isIdentifierCharacter(context.source[start - 1]!)) return undefined;
+  if (context.source[context.skipWhitespace(end)] !== "(") return undefined;
   const line = context.line;
-  emitThrough(context, start + 5);
-  return readCall(context, "fetch", line) ?? undefined;
+  emitThrough(context, end);
+  return readCall(context, callee, line) ?? undefined;
 }
 
 function detectMethodCall(
   context: LexerContext,
-  callee: "axios" | "got",
+  callee: "axios" | "got" | "ky",
 ): LexerOutboundCall | undefined {
   const start = context.index;
   const nameLength = callee.length;
   if (context.source.slice(start, start + nameLength) !== callee) return undefined;
   if (start > 0 && isIdentifierCharacter(context.source[start - 1]!)) return undefined;
-  if (callee === "got" && isIdentifierCharacter(context.source[start + nameLength] ?? "")) return undefined;
+  if (callee !== "axios" && isIdentifierCharacter(context.source[start + nameLength] ?? "")) return undefined;
   const line = context.line;
   emitThrough(context, start + nameLength);
-  const dot = callee === "got" ? context.skipWhitespace() : context.index;
+  const dot = callee !== "axios" ? context.skipWhitespace() : context.index;
   if (context.source[dot] !== ".") return undefined;
   emitThrough(context, dot);
   context.emit(".");
@@ -78,7 +85,9 @@ function detectMethodCall(
 }
 
 export function detectOutboundCall(context: LexerContext): LexerOutboundCall | undefined {
-  return detectFetch(context)
+  return detectBareCall(context, "fetch")
+    ?? detectBareCall(context, "ky")
     ?? detectMethodCall(context, "axios")
-    ?? detectMethodCall(context, "got");
+    ?? detectMethodCall(context, "got")
+    ?? detectMethodCall(context, "ky");
 }
