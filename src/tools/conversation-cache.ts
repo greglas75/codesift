@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { bm25CacheBudgetBytes, bm25FootprintBytes, type BM25Index } from "../search/bm25.js";
+import { evictOverBudget } from "../utils/cache-budget.js";
 
 /**
  * BM25 indexes for conversation repos.
@@ -88,15 +89,11 @@ export function setConversationBM25Index(repoName: string, index: BM25Index, bui
   bm25Indexes.delete(repoName);
   bm25Indexes.set(repoName, index);
   indexedAt.set(repoName, builtAtMs);
-  evictOverBudget(repoName);
+  for (const dropped of evictOverBudget(bm25Indexes, bm25FootprintBytes, conversationBudgetBytes())) {
+    indexedAt.delete(dropped);
+  }
 }
 
-/**
- * Drop least-recently-used entries until the cache fits its budget.
- *
- * The repo being served is never evicted, even alone over budget: otherwise a single large
- * conversation corpus would rebuild and discard its own index on every call.
- */
 /**
  * Share of the BM25 budget this cache may hold.
  *
@@ -116,20 +113,6 @@ function conversationBudgetBytes(): number {
     if (Number.isFinite(parsed) && parsed > 0) return parsed * 1024 * 1024;
   }
   return Math.floor(bm25CacheBudgetBytes() / 4);
-}
-
-function evictOverBudget(pinned: string): void {
-  const budget = conversationBudgetBytes();
-  let total = 0;
-  for (const index of bm25Indexes.values()) total += bm25FootprintBytes(index);
-  if (total <= budget) return;
-  for (const [name, index] of bm25Indexes) {
-    if (total <= budget) break;
-    if (name === pinned) continue;
-    total -= bm25FootprintBytes(index);
-    bm25Indexes.delete(name);
-    indexedAt.delete(name);
-  }
 }
 
 /** Entry count and priced bytes, for the cache report on /health. */
