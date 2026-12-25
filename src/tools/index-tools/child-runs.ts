@@ -109,7 +109,7 @@ export function indexFolderInChild(
         throw err;
       }
       reportProgress("Adopting index in daemon");
-      await adoptChildIndex(response.result, response.report, wants.watch);
+      await adoptChildIndex(response.result, response.report, wants);
       return response.result;
     });
   const record: ChildRun = { promise: run, wants, progress };
@@ -144,7 +144,7 @@ function dropResidentCaches(repoName: string): void {
 async function adoptChildIndex(
   result: IndexFolderResult,
   report: IndexFolderReport,
-  watch: boolean,
+  wants: ChildRun["wants"],
 ): Promise<void> {
   const repoName = result.repo;
   const rootPath = result.root;
@@ -173,11 +173,12 @@ async function adoptChildIndex(
     });
   }
 
-  if (watch) await setupWatcher(rootPath, repoName, indexPath);
   try {
     await enableReportedFrameworks(report.frameworks ?? [], repoName);
   } catch {
     // Non-fatal, as in-process.
   }
+  // Last, and read here: a caller may still join and ask for a watcher while the lines above wait.
+  if (wants.watch) await setupWatcher(rootPath, repoName, indexPath);
   lastFullIndexAt.set(rootPath, Date.now());
 }

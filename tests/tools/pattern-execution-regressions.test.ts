@@ -52,7 +52,8 @@ describe("pattern execution regression guards", () => {
     // The only possible hit is this symbol's source, so a file indexed without symbols fails here, by
     // name, and not as a wrong exclusion below (flaked once: overlapping parser starts).
     const index = await getCodeIndex(repo);
-    expect(index!.symbols.find((sym) => sym.file === "src/only.test.ts")?.source).toContain("test-only");
+    const marker = index!.symbols.find((sym) => sym.file === "src/only.test.ts");
+    expect(marker?.source ?? "", "src/only.test.ts was indexed without its symbol").toContain("test-only");
 
     const productionOnly = await searchPatterns(repo, "__regression-test-exclusion");
     const withTests = await searchPatterns(repo, "__regression-test-exclusion", { include_tests: true });
