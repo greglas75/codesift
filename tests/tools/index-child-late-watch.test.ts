@@ -36,9 +36,9 @@ it("watches the folder for a caller that joined while the index was being adopte
   let joined: ReturnType<typeof indexFolder> | undefined;
   adoption.whileEnabling = () => { joined ??= indexFolder(root, { force: true }); };
 
-  const { repo } = await indexFolder(root, { watch: false });
+  const first = await indexFolder(root, { watch: false });
 
-  expect(joined, "the second request never joined").toBeDefined();
-  await joined;
-  expect(activeWatchers.has(repo)).toBe(true);
+  // The same object: the second request shared this run, and did not start one with its own watcher.
+  expect(await joined).toBe(first);
+  expect(activeWatchers.has(first.repo)).toBe(true);
 }, 90_000);
