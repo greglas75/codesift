@@ -12,8 +12,12 @@ often than calls without it (19.1% vs 23.8%) — the opposite of a wrong-tree an
 wrong too: `index_folder(path=<cwd>)` names the caller's tree, not the one it asked about.
 
 A `@` suffix now suppresses it (`callerNamedThisWorktree`), and the warning is emitted **once per
-repo per session** (`SessionState.h19EmittedFor`, capped at 200 names because the daemon outlives
-every session). One 26-hour session had collected **932 copies**, all after its own first
+caller tree and repo per session** (`SessionState.h19EmittedFor`, an LRU of 200 pairs because the
+daemon outlives every session). The caller's tree joined the key on 2026-12-25: the daemon has one
+session state for all its clients, so a mute keyed by repo alone let the first worktree's warning
+silence every other worktree of that repo. The cap itself never mattered: over 60 days the busiest
+of the 152 processes that emitted H19 warned about 18 repos. Two conversations in the SAME worktree
+still share one warning; the daemon has no conversation id to tell them apart. One 26-hour session had collected **932 copies**, all after its own first
 `index_folder` — it was working across several trees of one repo on purpose. What still warns, and
 is the whole point: a **bare** name resolving to the main checkout while the CWD is a linked
 worktree, and an absolute path binding to a registered ancestor.
@@ -199,3 +203,32 @@ source and direct callers/callees (adjacency cached per loaded index via `callNe
 the other matches. It is NOT in `CORE_TOOL_NAMES` (3e1ec6c: growing the default list cut adoption);
 `CODESIFT_TOOL_SURFACE=single` exposes `explore`+`search_text`+`index_file` for the A/B in
 `docs/specs/2026-09-23-three-arm-benchmark-plan.md`.
+
+## Who acts on the MCP tool annotations (checked 2026-12-25)
+
+`src/register-tools/annotations.ts` sends `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+`openWorldHint` for every tool. Both main clients act on them, so a wrong class changes behaviour.
+
+**Claude Code, documented** (code.claude.com/docs: `mcp`, `agent-sdk/custom-tools`, `agent-sdk/typescript`):
+- `readOnlyHint: true`: calls run in parallel with other read-only calls.
+- `readOnlyHint` or `idempotentHint`: a call that was pending when an HTTP connection closed may be
+  repeated once on a new connection. A non-repeatable tool marked idempotent could therefore run twice.
+- `destructiveHint: true`: for a tool with the SDK's `always_ask` policy, auto mode's classifier does
+  not approve the call in place of the callback. The docs name no effect on ordinary permission
+  prompts: those follow allow/deny rules and the permission mode. `openWorldHint` has no documented effect.
+
+**Codex, read from the source** at `rust-v0.180.0` (commit `cc8ab2ea`), the version installed here:
+- Parallel calls: `readOnlyHint: true`, or `supports_parallel_tool_calls` on the server
+  (`core/src/tools/handlers/mcp.rs`, `supports_parallel_tool_calls`).
+- Approval in the `auto` tool mode (`core/src/mcp_tool_call.rs`, `requires_mcp_tool_approval`): read-only
+  never asks; otherwise it asks when `destructiveHint` or `openWorldHint` is true, and a MISSING hint
+  counts as true. Mode `writes` asks for everything not read-only, `prompt` always, `approve` never.
+  The session's approval policy and permission profile can waive the prompt before this check.
+- So in `auto` mode the external writers (`index_folder`, `index_repo`, `index_conversations`,
+  `plan_turn`) and the destructive tools (`rename_symbol`, `invalidate_cache`) are eligible for a
+  prompt, while search tools and `index_file` are not. `idempotentHint` is not used for approval.
+- The published docs (developers.openai.com/codex/agent-approvals-security) confirm only that a
+  destructive annotation requires approval and that a read-only one takes priority.
+
+**Not measured:** nobody has watched a live prompt or timed parallel calls in either client; that
+needs an interactive session with a changed permission configuration.
