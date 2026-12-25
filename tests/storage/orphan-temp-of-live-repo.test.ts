@@ -25,11 +25,12 @@ import { cleanupOrphanTempFiles, writerPidIsAlive } from "../../src/storage/_sha
  *
  * A hardcoded low number is not free — pid 2 is `kthreadd` on Linux and answers `kill(pid, 0)`, so
  * the first draft of these tests failed on the farm and passed on the Mac.
+ *
+ * Taken per use, not once per module: the OS may hand the pid to a new process while the file runs.
  */
-const DEAD_PID = (() => {
-  const done = spawnSync(process.execPath, ["-e", ""]);
-  return done.pid as number;
-})();
+function deadPid(): number {
+  return spawnSync(process.execPath, ["-e", ""]).pid as number;
+}
 
 const TWO_HOURS_AGO = new Date(Date.now() - 2 * 60 * 60 * 1000);
 
@@ -72,13 +73,13 @@ describe("writerPidIsAlive", () => {
   });
 
   it("treats a pid that has exited as dead", () => {
-    expect(writerPidIsAlive(`a.bm25.ndjson.tmp.${DEAD_PID}`)).toBe(false);
+    expect(writerPidIsAlive(`a.bm25.ndjson.tmp.${deadPid()}`)).toBe(false);
   });
 });
 
 describe("cleanupOrphanTempFiles", () => {
   it("collects an hour-old `.tmp.<pid>` whose writer is gone", async () => {
-    const orphan = aged(`a.bm25.ndjson.tmp.${DEAD_PID}`);
+    const orphan = aged(`a.bm25.ndjson.tmp.${deadPid()}`);
     expect(await cleanupOrphanTempFiles(join(dir, "a.bm25.ndjson"))).toBe(1);
     expect(existsSync(orphan)).toBe(false);
   });
@@ -105,7 +106,7 @@ describe("cleanupOrphanTempFiles", () => {
 
   it("never touches the target itself or another artifact's temp", async () => {
     const target = aged("a.bm25.ndjson");
-    const other = aged(`b.bm25.ndjson.tmp.${DEAD_PID}`);
+    const other = aged(`b.bm25.ndjson.tmp.${deadPid()}`);
     await cleanupOrphanTempFiles(join(dir, "a.bm25.ndjson"));
     expect(existsSync(target)).toBe(true);
     expect(existsSync(other)).toBe(true);
