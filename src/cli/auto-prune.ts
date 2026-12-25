@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -144,6 +144,19 @@ export async function runAutoPruneOnce(options: AutoPruneOptions): Promise<
 }
 
 /**
+ * Record a sweep that failed before its child existed. The log otherwise holds only the CHILD's
+ * output, so such a failure looked exactly like a sweep that was not due.
+ */
+async function logFailedSweep(dataDir: string, error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error);
+  try {
+    await appendFile(pruneLogPath(dataDir), JSON.stringify({ at: Date.now(), error: message }) + "\n", "utf-8");
+  } catch {
+    // The log is as unavailable as the sweep was; nothing here may reach the daemon.
+  }
+}
+
+/**
  * Schedule the sweep after the daemon is serving, and KEEP asking. Never awaited, never blocks a
  * request.
  *
@@ -164,9 +177,8 @@ export function scheduleAutoPrune(
     if (inFlight) return;
     inFlight = true;
     void runAutoPruneOnce(options)
-      .catch(() => {
-        // Maintenance is best-effort by construction: the next tick tries again.
-      })
+      // Maintenance is best-effort by construction: the next tick tries again.
+      .catch((error: unknown) => logFailedSweep(options.dataDir, error))
       .finally(() => {
         inFlight = false;
       });
