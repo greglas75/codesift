@@ -10,7 +10,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { machineId, _resetMachineIdForTests } from "../../src/storage/usage-tracker.js";
+import { machineId, resetMachineIdForTesting } from "../../src/storage/usage-tracker.js";
 
 let dir: string;
 let previous: string | undefined;
@@ -19,13 +19,13 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "codesift-machine-"));
   previous = process.env["CODESIFT_DATA_DIR"];
   process.env["CODESIFT_DATA_DIR"] = dir;
-  _resetMachineIdForTests();
+  resetMachineIdForTesting();
 });
 
 afterEach(() => {
   if (previous === undefined) delete process.env["CODESIFT_DATA_DIR"];
   else process.env["CODESIFT_DATA_DIR"] = previous;
-  _resetMachineIdForTests();
+  resetMachineIdForTesting();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -39,7 +39,7 @@ describe("machineId", () => {
 
   it("is identical across calls and across processes", () => {
     const first = machineId();
-    _resetMachineIdForTests();          // a fresh process reads the file, not the hardware
+    resetMachineIdForTesting();          // a fresh process reads the file, not the hardware
     expect(machineId()).toBe(first);
   });
 
@@ -60,9 +60,9 @@ describe("machineId", () => {
     // Falling back to a random value is fine; falling back to something that changes is not, which
     // is exactly how `hostname()` failed.
     writeFileSync(join(dir, "machine-id"), "", "utf-8");   // empty => not usable, must re-derive
-    _resetMachineIdForTests();
+    resetMachineIdForTesting();
     const a = machineId();
-    _resetMachineIdForTests();
+    resetMachineIdForTesting();
     expect(machineId()).toBe(a);
   });
 });
