@@ -14,6 +14,9 @@ import {
   type WalkNode,
 } from "./typescript-shared.js";
 
+/** Last dotted segment starts upper-case, as class names do. */
+const CLASS_NAME_RE = /(?:^|\.)[A-Z][^.]*$/;
+
 function extractHeritageNames(node: TSNode): string[] {
   if (node.type === "identifier") return [node.text];
   if (node.type === "type_identifier") return [node.text];
@@ -28,11 +31,16 @@ function extractHeritageNames(node: TSNode): string[] {
     return node.namedChildren.flatMap((child) => extractHeritageNames(child));
   }
   if (node.type === "call_expression") {
-    // Mixin form, `extends Mixin(Base)`: the factory and every class handed to it.
+    // Mixin form, `extends Mixin(Base)`: the factory and the classes handed to it. A lower-case
+    // argument (`options`, `config.proto`) is data, not a base class.
     const callee = node.childForFieldName("function");
-    const args = node.childForFieldName("arguments");
-    return [callee, ...(args?.namedChildren ?? [])].flatMap((child) =>
-      child ? extractHeritageNames(child) : []);
+    const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+    return [
+      ...(callee ? extractHeritageNames(callee) : []),
+      ...args.flatMap((arg) => arg.type === "call_expression"
+        ? extractHeritageNames(arg)
+        : extractHeritageNames(arg).filter((name) => CLASS_NAME_RE.test(name))),
+    ];
   }
   return [];
 }

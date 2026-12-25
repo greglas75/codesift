@@ -300,7 +300,7 @@ export const REACT_PATTERNS_AFTER_NEXTJS: Record<string, BuiltinPatternDefinitio
     // gemini findings: original lookbehind was syntactically broken; missed arrays.
     // Fix: drop lookbehind (negation handled via word `useMemo` exclusion in identifier
     // value-source), accept both {object} and [array] literal sources.
-    regex: /\b(?:const|let|var)\s+(\w+)\s*=\s*(?!useMemo\b)[{\[][\s\S]{0,500}?[}\]](?:\s*;|[ \t]*(?:\/\/[^\n]*)?\r?\n(?!\s*[.(\[?]))[\s\S]{0,500}?<\w+\.Provider\s+[^>]*\bvalue\s*=\s*\{\s*\1\s*\}/,
+    regex: /\b(?:const|let|var)\s+(\w+)\s*=\s*(?!useMemo\b)[{\[][\s\S]{0,500}?[}\]](?:\s*;|[ \t]*(?:\/\/[^\n]*)?\r?\n(?!\s*[.(\[?,\]})+&|]))[\s\S]{0,500}?<\w+\.Provider\s+[^>]*\bvalue\s*=\s*\{\s*\1\s*\}/,
     description: "Context.Provider value passed via local variable assigned to inline object/array literal — new reference every render. Wrap in useMemo: const ctx = useMemo(() => ({...}), [deps]). Detects both {} and [] forms; correctly skips useMemo-wrapped values.",
     severity: "warning",
     fileIncludePattern: /\.(tsx|jsx)$/,

@@ -50,7 +50,10 @@ describe("yii3MigrationAudit", () => {
       migrations: 2,
     });
     expect(r.by_severity).toEqual({ critical: 6, high: 31, medium: 5, low: 2 });
+    expect(r.scanned_files).toBe(8);
     expect(r.total_call_sites).toBe(44);
+    // 10 trivial, 19 small, 14 medium, 1 large call site at the per-call hour ranges.
+    expect(r.effort_estimate).toMatchObject({ hours_low: 23, hours_high: 70 });
     expect(r.blockers).toEqual([]);
     expect(r.decision_signal).toBe("consider-yii3");
     expect(r.php_version_required).toBe(">=7.2.0");

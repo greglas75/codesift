@@ -505,6 +505,13 @@ fn handle_lexical_declaration(
 // typescript-class-nodes.ts
 // ---------------------------------------------------------------------------------------------
 
+/// `CLASS_NAME_RE`: the last dotted segment starts upper-case.
+fn is_class_name(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 fn heritage_names(ctx: &Ctx<'_>, node: Node<'_>) -> Vec<String> {
     match node.kind() {
         "identifier" | "type_identifier" => vec![ctx.src.text(node)],
@@ -528,11 +535,19 @@ fn heritage_names(ctx: &Ctx<'_>, node: Node<'_>) -> Vec<String> {
             .collect(),
         "call_expression" => {
             let args = node.child_by_field_name("arguments");
-            node.child_by_field_name("function")
-                .into_iter()
-                .chain(args.into_iter().flat_map(named_children))
-                .flat_map(|c| heritage_names(ctx, c))
-                .collect()
+            let mut names = node
+                .child_by_field_name("function")
+                .map(|c| heritage_names(ctx, c))
+                .unwrap_or_default();
+            for arg in args.into_iter().flat_map(named_children) {
+                let is_call = arg.kind() == "call_expression";
+                names.extend(
+                    heritage_names(ctx, arg)
+                        .into_iter()
+                        .filter(|n| is_call || is_class_name(n)),
+                );
+            }
+            names
         }
         _ => Vec::new(),
     }

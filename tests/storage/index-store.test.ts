@@ -405,8 +405,8 @@ describe("index-store", () => {
       // v3.0.0: Tasks 7-12 of TS extractor expansion — heritage, generics,
       // enum members, is_async, modifiers, namespace/ambient, anon defaults,
       // AST import-graph branch + tsconfig paths.
-      expect(EXTRACTOR_VERSIONS.typescript).toBe("3.0.0");
-      expect(EXTRACTOR_VERSIONS.javascript).toBe("1.0.0");
+      expect(EXTRACTOR_VERSIONS.typescript).toBe("3.1.0");
+      expect(EXTRACTOR_VERSIONS.javascript).toBe("1.1.0");
       // Index written by older code (no typescript field) WITH typescript
       // files must trigger cache miss — symbols were extracted by the old
       // extractor and are genuinely stale.

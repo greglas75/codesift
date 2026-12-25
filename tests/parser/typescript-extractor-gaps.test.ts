@@ -46,6 +46,7 @@ describe("L4 heritage — extends / implements", () => {
   it.each([
     ["class A extends Mixin(Base) {}", ["Mixin", "Base"]],
     ["class A extends PartialType(OmitType(Dto, ['id'])) {}", ["PartialType", "OmitType", "Dto"]],
+    ["class A extends mixin(Base, options, ns.Other, cfg.proto) {}", ["mixin", "Base", "ns.Other"]],
   ])("records the factory and its class arguments: %s", (source, expected) => {
     expect(ext(source).find((s) => s.name === "A")?.extends).toEqual(expected);
   });

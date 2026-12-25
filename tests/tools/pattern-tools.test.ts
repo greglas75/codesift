@@ -2183,6 +2183,11 @@ describe("context-provider-value-via-variable without semicolons", () => {
     expect(regex.test(component('const ctx = [user, login]\n    .join(",")'))).toBe(false);
   });
 
+  // The newline after an inner `}` is not the end of the declaration.
+  it("does not flag an inner close of a multi-line literal that ends in a string", () => {
+    expect(regex.test(component('const ctx = [\n    { user }\n  ].join(",")'))).toBe(false);
+  });
+
   it("stays fast on a large file of literals with no Provider", () => {
     const source = "const a = { b: 1 }\n".repeat(5_000);
     const start = performance.now();
