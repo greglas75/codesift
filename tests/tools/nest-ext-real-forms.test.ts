@@ -80,6 +80,9 @@ it.each([
   ["options without a name", "{ scope: Scope.REQUEST }", "default"],
   ["bracket access", "{ name: QUEUES['audio'] }", "QUEUES['audio']"],
   ["call that cannot be named", "queueName()", "default"],
+  ["call inside brackets", "{ name: QUEUES[pick()] }", "default"],
+  ["const assertion", "AUDIO_QUEUE as const", "AUDIO_QUEUE"],
+  ["literal holding the other quote", '"team\'s-jobs"', "team's-jobs"],
 ])("names a queue declared with a %s", async (_form, arg, expected) => {
   await repoWith({ "a.ts": `@Processor(${arg}) class A {}` });
   expect((await nestQueueMap("r")).processors[0]?.queue_name).toBe(expected);
@@ -161,9 +164,19 @@ it("keeps piped parameters and whole descriptions", async () => {
 });
 
 // Bug caught: `@Body('user')` picks one field, so its type is not the schema of the whole body.
-it("does not document a single body field as the request body", async () => {
-  await repoWith({ "a.controller.ts": "@Controller('a') class A { @Post() save(@Body('email') email: string) {} }" });
+it.each(["'email'", "/* field */ 'email'", "EMAIL_FIELD"])("does not document the single body field %s as the request body", async (field) => {
+  await repoWith({ "a.controller.ts": `@Controller('a') class A { @Post() save(@Body(${field}) email: string) {} }` });
   expect((await nestOpenAPIExtract("r")).paths["/a"]?.["post"]?.requestBody).toBeUndefined();
+});
+
+// Bug caught: a piped body lost its schema, and a hyphenated query name was dropped.
+it("keeps piped bodies and hyphenated parameter names", async () => {
+  await repoWith({
+    "a.controller.ts": "@Controller('a') class A { @Post() save(@Body(new ValidationPipe()) dto: Dto, @Query('sort-by') sort: string) {} }",
+  });
+  const operation = (await nestOpenAPIExtract("r")).paths["/a"]?.["post"];
+  expect(operation?.requestBody?.content["application/json"]?.schema).toEqual({ $ref: "#/components/schemas/Dto" });
+  expect(operation?.parameters.map((p) => p.name)).toEqual(["sort-by"]);
 });
 
 // Bug caught: a `)` inside a pipe's string option ended the decorator early; option text inside

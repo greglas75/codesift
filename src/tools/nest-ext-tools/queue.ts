@@ -141,8 +141,9 @@ function queueOrJobName(args: string): string | undefined {
   if (!first) return undefined;
   const value = first.startsWith("{") ? findNestObjectProperty(first, "name") : first;
   if (!value) return undefined;
-  const literal = /^['"`]([^'"`]+)['"`]/.exec(value)?.[1];
+  const literal = /^(['"`])((?:(?!\1)[\s\S])+)\1/.exec(value)?.[2];
   if (literal) return literal;
   // A constant or member access names something stable; a call or other expression does not.
-  return /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^[\]]*\])*$/.exec(value.trim())?.[0];
+  const expression = value.replace(/(?:\s*(?:\/\/.*|\/\*[\s\S]*?\*\/|\bas\s+[\w$.]+|!))+\s*$/, "").trim();
+  return /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\s*(?:'[^']*'|"[^"]*"|[\w$.]+)\s*\])*$/.exec(expression)?.[0];
 }
