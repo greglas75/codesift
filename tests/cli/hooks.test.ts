@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import {
   handlePrecheckGrep,
   handlePostindexFile,
   handlePrecompactSnapshot,
+  handleSessionStart,
   handleSessionGate,
   handleSentinelWriter,
   handlePrecheckAgent,
@@ -1620,6 +1621,17 @@ describe("additional hook handlers", () => {
     expect(stdoutOutput).toContain("session:abc-123");
     expect(stdoutOutput).toContain("calls:3");
     expect(stdoutOutput).toContain("hooks.ts");
+  });
+
+  // Without the marker a server that lives through a compaction or /clear answers "source unchanged"
+  // for code the agent no longer has. PreCompact must write it even with no input to snapshot.
+  it.each([
+    ["PreCompact", handlePrecompactSnapshot],
+    ["SessionStart", handleSessionStart],
+  ])("%s marks source shown earlier as unseen", async (_hook, run) => {
+    const before = Date.now();
+    await run();
+    expect(Number(readFileSync(join(dataDir, "compaction.marker"), "utf-8"))).toBeGreaterThanOrEqual(before);
   });
 
   it("precompact exits quietly when the session id is missing or invalid", async () => {
