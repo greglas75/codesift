@@ -300,7 +300,7 @@ export const REACT_PATTERNS_AFTER_NEXTJS: Record<string, BuiltinPatternDefinitio
     // gemini findings: original lookbehind was syntactically broken; missed arrays.
     // Fix: drop lookbehind (negation handled via word `useMemo` exclusion in identifier
     // value-source), accept both {object} and [array] literal sources.
-    regex: /\b(?:const|let|var)\s+(\w+)\s*=\s*(?!useMemo\b)[{\[][\s\S]{0,500}?[}\]]\s*;[\s\S]{0,500}?<\w+\.Provider\s+[^>]*\bvalue\s*=\s*\{\s*\1\s*\}/,
+    regex: /\b(?:const|let|var)\s+(\w+)\s*=\s*(?!useMemo\b)[{\[][\s\S]{0,500}?[}\]](?:\s*;|[ \t]*(?:\/\/[^\n]*)?\r?\n(?!\s*[.(\[?,\]})+&|]))[\s\S]{0,500}?<\w+\.Provider\s+[^>]*\bvalue\s*=\s*\{\s*\1\s*\}/,
     description: "Context.Provider value passed via local variable assigned to inline object/array literal — new reference every render. Wrap in useMemo: const ctx = useMemo(() => ({...}), [deps]). Detects both {} and [] forms; correctly skips useMemo-wrapped values.",
     severity: "warning",
     fileIncludePattern: /\.(tsx|jsx)$/,
@@ -314,11 +314,9 @@ export const REACT_PATTERNS_AFTER_NEXTJS: Record<string, BuiltinPatternDefinitio
   "react-lazy-no-suspense-same-file": {
     // Tier 6 Item 1 — single-file approximation. Cross-file detection (Suspense in router parent)
     // requires interprocedural analysis — deferred to Tier 7.
-    // Codex/gemini findings:
-    //  - <React.Suspense> form must be matched (was bypassable with `import * as React`)
-    //  - Suspense placed BEFORE lazy() in file was missed (forward-only lookahead)
-    // Fix: from-start-of-file negation `((?!<(?:React\.)?Suspense\b)[\s\S])*` + same trailing.
-    regex: /^((?!<(?:React\.)?Suspense\b)[\s\S])*(?:const|let|var)\s+[A-Z]\w*\s*=\s*(?:React\.)?lazy\s*\(((?!<(?:React\.)?Suspense\b)[\s\S]){0,3000}?export\s+default/,
+    // One lookahead from the start rules out <Suspense> / <React.Suspense> anywhere in the file
+    // (before lazy(), after it, or after `export default`) in a single linear pass.
+    regex: /^(?![\s\S]*<(?:React\.)?Suspense\b)[\s\S]*?(?:const|let|var)\s+[A-Z]\w*\s*=\s*(?:React\.)?lazy\s*\([\s\S]{0,3000}?export\s+default/,
     description: "React.lazy() in entrypoint file (has `export default`) without any <Suspense> or <React.Suspense> anywhere in the same file — likely missing Suspense boundary. NOTE: heuristic only — Suspense in router parent file is a known false-positive case (cross-file detection deferred to Tier 7).",
     severity: "style",
     fileIncludePattern: /\.(tsx|jsx)$/,
