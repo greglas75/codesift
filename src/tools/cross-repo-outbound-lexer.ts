@@ -11,6 +11,8 @@ function isRegexStart(output: readonly string[]): boolean {
   for (let index = output.length - 1; index >= 0; index--) {
     const char = output[index]!;
     if (/[ \t\n\r]/.test(char)) continue;
+    // A slash after postfix ++ / -- divides.
+    if ((char === "+" || char === "-") && output[index - 1] === char) return false;
     return !(")]\"'`".includes(char) || isIdentifierCharacter(char));
   }
   return true;

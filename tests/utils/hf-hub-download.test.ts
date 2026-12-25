@@ -768,6 +768,8 @@ describe("ensureModelFile", () => {
       ["plain http", "http://mirror.example.com"],
       ["credentials", "https://user:s3cret@mirror.example.com"],
       ["a query", "https://mirror.example.com?k=s3cret"],
+      ["a bare ?", "https://mirror.example.com?"],
+      ["a bare #", "https://mirror.example.com/#"],
       ["not a URL", "mirror-s3cret"],
     ])("refuses an endpoint with %s before any request, without echoing it", async (_name, endpoint) => {
       vi.stubEnv("HF_ENDPOINT", endpoint);
@@ -778,6 +780,19 @@ describe("ensureModelFile", () => {
       expect((error as Error).message).not.toContain("s3cret");
       expect(fetch).not.toHaveBeenCalled();
     });
+  });
+
+  it("does not serve a mirror's file once HF_ENDPOINT is removed", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x01])))
+      .mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x02])));
+    vi.stubEnv("HF_ENDPOINT", "https://mirror.example.com");
+    await ensureModelFile("org/model", "model.safetensors", cacheDir);
+    vi.stubEnv("HF_ENDPOINT", "");
+
+    const path = await ensureModelFile("org/model", "model.safetensors", cacheDir);
+
+    expect(await readFile(path)).toEqual(Buffer.from([0x02]));
   });
 
   // A rejected download left in the in-flight map would be replayed to every later caller.

@@ -57,6 +57,8 @@ function detectBareCall(context: LexerContext, callee: "fetch" | "ky"): LexerOut
   const end = start + callee.length;
   if (context.source.slice(start, end) !== callee) return undefined;
   if (start > 0 && isIdentifierCharacter(context.source[start - 1]!)) return undefined;
+  // `ky` is short enough to be somebody's method name; `window.fetch(…)` stays a call.
+  if (callee === "ky" && context.source[start - 1] === ".") return undefined;
   if (context.source[context.skipWhitespace(end)] !== "(") return undefined;
   const line = context.line;
   emitThrough(context, end);
