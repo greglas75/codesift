@@ -131,8 +131,10 @@ export async function nestQueueMap(
   };
 }
 
-// What may follow a name without changing it: comments, `as …`, `!`.
-const NAME_TAIL = String.raw`(?:\s*(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bas\s+[\w$.]+|!))*\s*$`;
+// What may follow a name without changing it: comments, `as …`, `!`. Each alternative has exactly one
+// way to match (a line comment runs to its newline, a block comment to its FIRST `*/`, a type to its last
+// character): otherwise a `//////` divider before an operand backtracks exponentially.
+const NAME_TAIL = String.raw`(?:\s*(?:\/\/[^\n]*(?:\n|$)|\/\*(?:(?!\*\/)[\s\S])*\*\/|\bas\s+[\w$.]+(?![\w$.])|!))*\s*$`;
 const QUOTED_NAME = new RegExp(String.raw`^(['"\x60])((?:\\[\s\S]|(?!\1)[^\\])*)\1` + NAME_TAIL);
 const NAMED_CONSTANT = new RegExp(
   String.raw`^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\s*(?:'[^']*'|"[^"]*"|[\w$.]+)\s*\])*)` + NAME_TAIL,
