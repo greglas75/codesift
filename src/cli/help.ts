@@ -595,7 +595,8 @@ Options:
                 auto-updates docs/review-queue.md on every commit (default: on
                 when --hooks is on). Works across Claude Code, Cursor, Codex,
                 Antigravity, plain terminal, etc.
-  --no-git-hooks  Skip git post-commit hook (Husky/Lefthook users)
+  --no-git-hooks  Skip git post-commit hook (Husky/Lefthook users). Always
+                wins: it also overrides --git-hooks and --hooks.
   --rules       Install platform rules file (default: on)
   --no-rules    Skip rules file installation
   --force       Overwrite rules file even if it has been modified by the user

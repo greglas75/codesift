@@ -29,7 +29,6 @@ export {
   formatBundleCompact,
   formatRefsCompact,
   formatSymbolCompact,
-  formatSymbolsCompact,
   getContextBundle,
 } from "./symbol-context-tools.js";
 export type {

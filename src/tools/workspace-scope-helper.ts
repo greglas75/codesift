@@ -1,6 +1,6 @@
 import { getIndexSummary } from "./index-tools.js";
 import type { Workspace } from "../types.js";
-import { isIndexStorageError } from "../storage/sqlite-index-store.js";
+import { isIndexStorageError, type IndexSummary } from "../storage/sqlite-index-store.js";
 
 export interface WorkspaceScopeResolved {
   /** Repo-relative root paths to use as scoping prefix (one entry per resolved workspace). */
@@ -15,6 +15,24 @@ export interface WorkspaceScopeError {
   available: string[];
 }
 
+/**
+ * The summary every workspace feature reads (`workspaces`, `root`, `files`; never a symbol), or null
+ * when there is none to read.
+ *
+ * A storage fault must NOT become "this repo has no workspaces": `getIndexSummary` throws
+ * IndexStorageError for a locked or corrupt index precisely so callers stop rendering it as an empty
+ * result. Swallowing it here would make the workspace tools, and every tool with a `workspace=`
+ * parameter, answer "no workspaces" with full confidence over a database that is merely busy.
+ */
+export async function getWorkspaceIndexSummary(repo: string): Promise<IndexSummary | null> {
+  try {
+    return await getIndexSummary(repo, { skipFreshness: true });
+  } catch (err) {
+    if (isIndexStorageError(err)) throw err;
+    return null;
+  }
+}
+
 /** Resolve a `workspace=` argument against the active CodeIndex.
  *  - When `workspace` is provided: look up by exact name or id; return
  *    { error: "unknown_workspace" } if not found.
@@ -27,18 +45,7 @@ export async function resolveWorkspaceScope(
   workspace: string | undefined,
   framework?: string,
 ): Promise<WorkspaceScopeResolved | WorkspaceScopeError> {
-  let index;
-  try {
-    // The summary: only `workspaces` and `root` are read (ADR-004 stage 2).
-    index = await getIndexSummary(repo, { skipFreshness: true });
-  } catch (err) {
-    // Same reason as workspace-tools' getIndexOrEmpty: this feeds the `workspace=` parameter on
-    // framework_audit, nextjs_route_map, nextjs_metadata_audit, analyze_hono_app, nest_audit and
-    // astro_audit. Collapsing a storage fault to null here makes all of them report an empty
-    // workspace set over an index that could not be read.
-    if (isIndexStorageError(err)) throw err;
-    index = null;
-  }
+  const index = await getWorkspaceIndexSummary(repo);
   const workspaces = index?.workspaces;
   if (!workspaces || workspaces.length === 0) {
     return { rootPaths: [], workspaces: [] };

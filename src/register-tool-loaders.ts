@@ -131,7 +131,6 @@ export const findDeadCode = lazyExport<typeof import("./tools/symbol-tools.js").
 export const getContextBundle = lazyExport<typeof import("./tools/symbol-tools.js").getContextBundle>(loadSymbolTools, "getContextBundle");
 export const formatRefsCompact = lazyExport<typeof import("./tools/symbol-tools.js").formatRefsCompact>(loadSymbolTools, "formatRefsCompact");
 export const formatSymbolCompact = lazyExport<typeof import("./tools/symbol-tools.js").formatSymbolCompact>(loadSymbolTools, "formatSymbolCompact");
-export const formatSymbolsCompact = lazyExport<typeof import("./tools/symbol-tools.js").formatSymbolsCompact>(loadSymbolTools, "formatSymbolsCompact");
 export const formatBundleCompact = lazyExport<typeof import("./tools/symbol-tools.js").formatBundleCompact>(loadSymbolTools, "formatBundleCompact");
 
 export const traceCallChain = lazyExport<typeof import("./tools/graph-tools.js").traceCallChain>(loadGraphTools, "traceCallChain");
