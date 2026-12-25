@@ -11,6 +11,9 @@ import { fileURLToPath } from "node:url";
 /** Default daemon port — clients point here via `setup --http`. */
 export const DEFAULT_DAEMON_PORT = 7077;
 
+/** How long a stopping daemon waits for running calls. New ones are refused meanwhile, so keep it short. */
+const SHUTDOWN_DRAIN_MS = 5_000;
+
 export type DaemonHandle = HttpServerHandle;
 
 /** Lockfile paths for the daemon in a given data dir (~/.codesift). */
@@ -77,7 +80,7 @@ function readDaemonPid(pidPath: string): number | null {
 function bootTracer(): (stage: string) => void {
   return (stage: string): void => {
     if (process.env["CODESIFT_DAEMON_BOOT_TRACE"] === "0") return;
-    console.error(`[codesift] boot +${Math.round(process.uptime() * 1000)}ms ${stage}`);
+    console.error(`${new Date().toISOString()} [codesift] boot +${Math.round(process.uptime() * 1000)}ms ${stage}`);
   };
 }
 
@@ -155,9 +158,9 @@ export async function startDaemon(
     const undoOutOfProcess = disableOutOfProcess;
     return {
       ...handle,
-      close: async () => {
+      close: async (closeOpts) => {
         try {
-          await origClose();
+          await origClose(closeOpts);
         } finally {
           undoOutOfProcess();
           release();
@@ -198,11 +201,17 @@ async function handleServe(_args: string[], flags: Flags): Promise<void> {
     dataDir: loadConfig().dataDir,
     cliEntry: fileURLToPath(new URL("../cli.js", import.meta.url)),
   });
-  const shutdown = (): void => {
-    void handle.close().then(() => process.exit(0));
+  let stopping = false;
+  const shutdown = (signal: NodeJS.Signals): void => {
+    const running = handle.sessionCount();
+    console.error(`${new Date().toISOString()} [codesift] ${signal}: stopping, ${running} call(s) running`);
+    if (stopping) process.exit(0);
+    stopping = true;
+    // A connection that never ends must not outlast launchd's 20 s, after which it sends SIGKILL.
+    setTimeout(() => process.exit(0), SHUTDOWN_DRAIN_MS + 2_000).unref();
+    void handle.close({ drainMs: SHUTDOWN_DRAIN_MS }).finally(() => process.exit(0));
   };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, shutdown);
 }
 
 export { handleServe };

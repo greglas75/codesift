@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -10,6 +11,35 @@ function getSessionSentinelPath(sessionId: string | null): string {
   const id = sessionId ?? "default";
   const hash = createHash("sha1").update(id).digest("hex").slice(0, 16);
   return join(tmpdir(), `codesift-session-ready-${hash}`);
+}
+
+/**
+ * `host:port` of this session's HTTP CodeSift server when the connection is REFUSED, else null.
+ *
+ * Only a refusal counts. A daemon that is busy or still starting may answer late, and telling an
+ * agent it is down makes it give up tools it could have used.
+ */
+async function findDeadServer(): Promise<string | null> {
+  try {
+    const { claudeServerUrl } = await import("../client-entries.js");
+    const configured = claudeServerUrl(process.cwd());
+    if (configured === undefined) return null;
+    const url = new URL(configured);
+    const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
+    const refused = await new Promise<boolean>((resolve) => {
+      const socket = connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port });
+      const finish = (result: boolean): void => {
+        socket.destroy();
+        resolve(result);
+      };
+      socket.setTimeout(500, () => finish(false));
+      socket.once("connect", () => finish(false));
+      socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code === "ECONNREFUSED"));
+    });
+    return refused ? url.host : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function handleSessionStart(): Promise<void> {
@@ -29,11 +59,15 @@ export async function handleSessionStart(): Promise<void> {
     const { touchCompactionMarker } = await import("../../server-helpers/shown-source.js");
     touchCompactionMarker();
 
-    let additionalContext =
-      "CodeSift MCP is available (mcp__codesift__* tools). " +
-      "Before searching code with built-in Grep/Glob/Read, prefer CodeSift tools: " +
-      "search_text, get_file_tree, search_symbols, plan_turn. " +
-      "Repo auto-resolves from CWD — no need for list_repos.";
+    const deadServer = await findDeadServer();
+    let additionalContext = deadServer
+      ? `CodeSift MCP is DOWN: nothing listens on ${deadServer}, so mcp__codesift__* tools will fail. ` +
+        "Search with the built-in tools, and tell the user: `codesift service status` shows the daemon, " +
+        "`codesift service install` starts it, then /mcp reconnects this session."
+      : "CodeSift MCP is available (mcp__codesift__* tools). " +
+        "Before searching code with built-in Grep/Glob/Read, prefer CodeSift tools: " +
+        "search_text, get_file_tree, search_symbols, plan_turn. " +
+        "Repo auto-resolves from CWD — no need for list_repos.";
 
     if (process.env.CODESIFT_WIKI_OVERVIEW !== "0") {
       const repoRoot = findRepoRootFromDir(process.cwd());

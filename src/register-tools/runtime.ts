@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { annotationConfig } from "./annotations.js";
-import { currentCwd } from "../server-helpers/request-context.js";
+import { currentCwd, takeCwdNote } from "../server-helpers/request-context.js";
 import {
   wrapTool,
   isIncompleteToolResponse,
@@ -613,7 +613,9 @@ export function registerToolDefinition(
           isError: true,
         };
       }
-      return res;
+      // After the cache: the note belongs to this caller, not to everyone sharing the entry.
+      const cwdNote = takeCwdNote();
+      return cwdNote ? { ...res, content: [...res.content, { type: "text" as const, text: cwdNote }] } : res;
     },
   );
 

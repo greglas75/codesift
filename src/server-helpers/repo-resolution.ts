@@ -171,6 +171,12 @@ export function canonicalizeRepoName(
   return ciMatch ?? repoName;
 }
 
+/** True when this call would derive its repository (or a relative path) from the caller's directory. */
+export function callNeedsClientDirectory(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName === "index_file") return typeof args["path"] === "string" && !isAbsolute(args["path"]);
+  return !TOOLS_WITHOUT_REPO.has(toolName) && !args["repo"];
+}
+
 export function resolveToolRepoArgs(toolName: string, args: Record<string, unknown>): void {
   if (TOOLS_WITHOUT_REPO.has(toolName)) return;
   const provided = args["repo"];
@@ -192,10 +198,9 @@ export function resolveToolRepoArgs(toolName: string, args: Record<string, unkno
     // agent off to re-index instead of telling it the real problem: the daemon
     // was never told where the client works.
     //
-    // Stateless serving has no session to have learned it once, and asking the
-    // client for its MCP roots on EVERY request is a server->client round-trip
-    // per tool call. The URL is the carrier — `setup --http` always writes it —
-    // so a missing one is a configuration fault, and it says so.
+    // The URL is the carrier — `setup --http` always writes it — so a missing
+    // one is a configuration fault, and it says so. (A declared directory that no
+    // longer exists is handled earlier: client-directory.ts asks for MCP roots.)
     if (resolved === "local/" && hasRequestContext()) {
       throw new Error(
         "CodeSift daemon does not know your working directory. "

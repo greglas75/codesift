@@ -97,6 +97,10 @@ export const COMMAND_MAP: Record<string, CommandHandler> = {
     await handleDupCheck(args, flags);
   },
   "setup": handleSetup,
+  "doctor": async (args: string[], flags: Flags) => {
+    const { handleDoctor } = await import("./commands-doctor.js");
+    await handleDoctor(args, flags);
+  },
   "telemetry": async (args: string[], _flags: Flags) => {
     const { handleTelemetry } = await import("./telemetry-commands.js");
     await handleTelemetry(args);

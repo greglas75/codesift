@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { SetupOptions, SetupResult } from "./types.js";
 import { isLoopbackHost, assertPlainHost } from "../../utils/loopback.js";
 export { isLoopbackHost } from "../../utils/loopback.js";
+import { canonicalPath, findWorkingTree } from "../../utils/worktree.js";
 import { ensureDir, readJsonFile, resolvePackageFile, writeJsonFile } from "./fs.js";
 
 export interface JsonPlatformConfig {
@@ -25,6 +26,8 @@ export interface JsonPlatformConfig {
    * reaches the daemon as text and every project resolves to nothing.
    */
   workspaceVar?: string;
+  /** `--project` writes `projects[<main checkout>].mcpServers`, the way Claude Code keys its projects. */
+  projectEntries?: boolean;
 }
 
 const DEFAULT_DAEMON_PORT = 7077;
@@ -72,15 +75,10 @@ const MCP_SERVER_ENTRY = resolveMcpServerEntry();
  * a client to a plain daemon URL made every auto-resolved call fail with
  * `Repository "local/" not found`.
  *
- * CORRECTION: this comment used to say Claude Code answers `roots/list` with
- * `-32601 Method not found`. Probed directly, it does not — Claude Code 2.1.220
- * declares the capability and returns its workspace directory. The -32601 in the
- * daemon log belonged to another client; the log does not say which, and
- * attributing it was a guess.
- *
- * Pinning the directory here is still worth doing: config is deterministic where
- * a reported root is not, it saves the round-trip, and it covers clients that do
- * lack roots.
+ * The daemon can ask a client for its MCP roots, and does when the pinned directory
+ * no longer exists (server-helpers/client-directory.ts). Pinning is still worth doing:
+ * config is deterministic where a reported root is not, it saves the round-trip, and it
+ * covers clients that lack roots (Codex and Antigravity report none).
  *
  * The client cannot tell the daemon where it is; its CONFIG can. Pinning the
  * directory here is what makes an HTTP entry usable at all, which is also why
@@ -223,6 +221,33 @@ function serverEntriesEquivalent(existing: unknown, desired: Record<string, unkn
     JSON.stringify(current["args"] ?? []) === JSON.stringify(desired["args"] ?? []);
 }
 
+/**
+ * The directory a config that lives in the user's HOME may name.
+ *
+ * Never a linked worktree: the entry outlives it, and every call without `repo=` then fails until
+ * someone edits the file by hand (five projects, 2026-12-08). Claude Code keys a project by its main
+ * checkout even when started inside a worktree (measured on 2.1.358), so that is also the directory
+ * the entry stands for. Codex is different — its project file lives and dies with the worktree — and
+ * does not come through here.
+ */
+function homeConfigCwd(cwd: string): string {
+  if (isClientPlaceholder(cwd)) return cwd;
+  const tree = findWorkingTree(cwd);
+  return tree?.linked && tree.mainRoot ? tree.mainRoot : cwd;
+}
+
+/** The key Claude Code files a directory under: the main checkout, or the directory outside git. */
+export function claudeProjectKey(cwd: string): string {
+  const tree = findWorkingTree(cwd);
+  return tree?.mainRoot ?? tree?.root ?? canonicalPath(cwd);
+}
+
+/** `parent[key]` as an object, created when it is missing. */
+function childObject(parent: Record<string, unknown>, key: string): Record<string, unknown> {
+  parent[key] ??= {};
+  return parent[key] as Record<string, unknown>;
+}
+
 export async function setupJsonPlatform(
   platform: string,
   config: JsonPlatformConfig,
@@ -230,37 +255,31 @@ export async function setupJsonPlatform(
 ): Promise<SetupResult> {
   const configDir = join(homedir(), config.configDirName);
   const configPath = join(configDir, config.configFileName);
-  // A GLOBAL http entry (cwd === null) on a client that expands a workspace
-  // variable should carry that variable rather than nothing: a bare URL leaves
-  // the daemon resolving its own cwd, which under launchd is `/`.
-  // The platform name doubles as the client identity in the URL, so the daemon can hand this client
-  // the list it needs without changing what every other client sees.
-  const withClient = options?.http && options.client === undefined
-    ? { ...options, client: platform }
-    : options;
-  const effective =
-    withClient?.http && withClient.cwd === null && config.workspaceVar
-      ? { ...withClient, cwd: config.workspaceVar }
-      : withClient;
+  const effective = options?.http ? { ...options, client: options.client ?? platform } : options;
+  let projectKey: string | undefined;
+  if (effective?.http) {
+    if (effective.cwd !== null) {
+      const cwd = effective.cwd ?? process.cwd();
+      if (config.projectEntries && effective.projectScope) projectKey = claudeProjectKey(cwd);
+      effective.cwd = projectKey ?? homeConfigCwd(cwd);
+    } else if (config.workspaceVar) {
+      // A GLOBAL http entry on a client that expands a workspace variable should carry that variable
+      // rather than nothing: a bare URL leaves the daemon resolving its own cwd (`/` under launchd).
+      effective.cwd = config.workspaceVar;
+    }
+  }
   const entry = buildJsonServerEntry(effective);
 
   await ensureDir(configDir);
-
-  if (existsSync(configPath)) {
-    const settings = await readJsonFile(configPath);
-    const mcpServers = settings["mcpServers"] as Record<string, unknown> | undefined;
-    const existing = mcpServers?.["codesift"];
-    if (existing && serverEntriesEquivalent(existing, entry)) {
-      return { platform, config_path: configPath, status: "already_configured" };
-    }
-    if (!settings["mcpServers"]) {
-      settings["mcpServers"] = {};
-    }
-    (settings["mcpServers"] as Record<string, unknown>)["codesift"] = entry;
-    await writeJsonFile(configPath, settings);
-    return { platform, config_path: configPath, status: "updated" };
+  const exists = existsSync(configPath);
+  const settings = exists ? await readJsonFile(configPath) : {};
+  const scope = projectKey === undefined ? settings : childObject(childObject(settings, "projects"), projectKey);
+  const servers = childObject(scope, "mcpServers");
+  const existing = servers["codesift"];
+  if (existing && serverEntriesEquivalent(existing, entry)) {
+    return { platform, config_path: configPath, status: "already_configured" };
   }
-
-  await writeJsonFile(configPath, { mcpServers: { codesift: entry } });
-  return { platform, config_path: configPath, status: "created" };
+  servers["codesift"] = entry;
+  await writeJsonFile(configPath, settings);
+  return { platform, config_path: configPath, status: exists ? "updated" : "created" };
 }

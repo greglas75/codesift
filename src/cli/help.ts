@@ -12,6 +12,7 @@ Commands:
   repos                           List all indexed repositories
   invalidate <repo>               Clear index cache for a repository
   prune [--dry-run]               Delete orphaned cache (embeddings/index of dead repos)
+  doctor                          List client configs that point at a deleted directory
   cleanup-processes [--dry-run]   Kill stale MCP helper processes that leak memory
   serve [--port N] [--host H]     Run one shared local daemon (embeddings load once for all windows)
   service install|uninstall|status  Supervise that daemon (autostart + restart on crash)
@@ -155,6 +156,14 @@ unreadable or empty.
 
 Flags:
   --dry-run    Report what would be freed without deleting`,
+
+  doctor: `codesift doctor
+
+Check the HTTP entries for CodeSift in the MCP client configs on this machine
+(Claude Code, Codex, Cursor, Gemini, Antigravity, Kimi, and the project files
+they name). Lists every ?cwd= that names a directory which no longer exists:
+calls from that client fail unless they pass a repo. Changes nothing. Exits 1
+when an entry a session can still reach is broken.`,
 
   "cleanup-processes": `codesift cleanup-processes [--dry-run] [--global-codesift]
 

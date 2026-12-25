@@ -54,6 +54,17 @@ Projects with no `codesift` entry in `~/.claude.json` inherit the **global** con
 `stdio` entry silently gives every such project its own server; per-project `http` entries carry
 `?cwd=`, which the daemon needs.
 
+**A stopping daemon finishes the calls it is running (2026-12-25).** On SIGTERM, SIGINT or SIGHUP it refuses
+new connections, waits up to 5 s for calls in flight, then exits; a second signal exits at once. Until
+0.26.12 `server.ts` installed an exit handler on import, ahead of the daemon's own, so every restart
+reset all calls in flight. The log shows it as `parent gone (SIGTERM)`: 13 of the 16 boots in the
+retained logs that day followed one, and none followed an out-of-memory abort or an uncaught error.
+Boot and shutdown lines now carry a timestamp, so a client's ECONNRESET can be matched to a restart.
+
+**SessionStart says when the daemon is down.** If the entry Claude Code uses for the project is HTTP and
+its port refuses the connection, the hook says so instead of announcing the tools. A slow answer does
+not count as down.
+
 ## The daemon OOMs and launchd restarts it into the same wall (2026-08-28)
 
 Symptom from the outside: "CodeSift is down and won't come back." It is not down — it is
@@ -136,8 +147,8 @@ exposure against an in-process daemon write.
 
 ## Which clients can actually use the shared daemon (2026-08-27)
 
-The daemon learns the caller's directory from `?cwd=` in the URL and from nothing else — there is
-no `roots/list` anywhere in the server, whatever `request-context.ts` used to claim. **One URL
+The daemon learns the caller's directory from `?cwd=` in the URL. It asks the client for its roots in
+one case only: that directory no longer exists (next section). **One URL
 carries one directory, so an HTTP entry is inherently PER-PROJECT.** A client whose MCP config is a
 single global file therefore cannot use the daemon at all and falls back to a stdio server per
 session. Measured while diagnosing timeouts at load 45: Claude Code (per-project config in
@@ -167,6 +178,29 @@ Three things about Codex, each verified by probe against **codex-cli 0.144.6**, 
   `{"roots":[]}`. Implementing it server-side was the obvious fix and would have been hours in the
   void; the probe took minutes.
 
+### A pinned directory that no longer exists (2026-12-25)
+
+`setup --http` run inside a git worktree used to pin that worktree, and the entry outlived it. The
+daemon treated a dead `?cwd=` as "none given" and resolved the repo from its own directory.
+
+- **Setup** pins the main checkout in every config kept in the home directory. Claude Code 2.1.358 files
+  a project under its main checkout even when started in a linked worktree or a subdirectory
+  (measured), so `setup claude --http --project` writes that entry. Codex's project file lives in the
+  worktree and is deleted with it, so it keeps the worktree path.
+- **The daemon** never guesses. A call that needs a directory (no `repo=`, or `index_file` with a
+  relative path) asks the client for its roots and uses the answer only when it is exactly one existing
+  directory; the reply says which directory was used. Several roots, none, or no answer within 3 s is
+  an error that names the dead path. The answer is not cached. Calls with `repo=` are unaffected.
+- **`codesift doctor`** lists entries that name a missing directory and changes nothing.
+  `unused_entries` belong to projects that are gone too, so no session reaches them.
+
+Claude Code 2.1.358 answers in both protocol eras: `roots/list` on the SSE stream (2025-11-25) and
+`input_required` (2026-07-28), with one root, its working directory. Codex and Antigravity answer `[]`,
+so there a dead path stays an error until the entry is fixed.
+
+Known limit: with the main checkout pinned, the daemon cannot tell that a Claude Code session runs in a
+linked worktree, so it answers from the main checkout without H19. Pass `repo=` in a worktree.
+
 ### Cursor and Antigravity are opposites — probe each client, never generalise (2026-08-27)
 
 Both keep MCP config in ONE global file, so both looked like the Codex case. They are not the same,
@@ -190,10 +224,8 @@ Three things worth carrying to the next client:
   `%24%7BworkspaceFolder%7D`, and the client substitutes by matching literal text — so an encoded
   placeholder is never expanded and every project silently resolves to the same non-directory.
   `daemonHttpUrl` special-cases it; `isClientPlaceholder` is the test.
-- **Declaring `roots` is not evidence of answering it**, and the daemon cannot use roots regardless:
-  it serves statelessly (`legacy: "stateless"`), so there is no session for a server→client round
-  trip. The note in `request-context.ts` saying roots "is what would close that gap" predates that
-  and is wrong on its own terms — `tests/server/http-session-cwd.test.ts` asserts the daemon never asks.
+- **Declaring `roots` is not evidence of answering it.** The daemon therefore uses roots only as a
+  fallback for a dead `?cwd=`, never as the normal source of the directory.
 
 Cursor also exposed a fault that predates the daemon: it spawns stdio servers with cwd `$HOME`, so
 repo auto-resolution under Cursor was resolving the home directory, not the project — wrong answers

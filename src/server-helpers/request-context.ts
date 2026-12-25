@@ -16,20 +16,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * daemon runs that session's requests inside this context. stdio callers get an
  * empty store and fall through to `process.cwd()`, exactly as before.
  *
- * NOT from MCP roots. This comment used to say the daemon asks each client for
- * its roots once per session; nothing implements that — `roots/list` appears
- * nowhere in the server. The claim cost a reader a full investigation before the
- * grep came back empty, which is why it is called out rather than quietly
- * deleted.
+ * A declared directory that no longer exists is not a directory: `cwdProblem` is set and
+ * `currentCwd()` throws, because every fallback (the process's directory, a parent of the dead path)
+ * names some OTHER repository. client-directory.ts then asks the client for its MCP roots.
  *
- * The consequence is structural and worth stating here, because it decides how
- * many processes a machine runs: an HTTP entry is inherently PER-PROJECT, since
- * one URL carries one directory. A client that keeps ONE GLOBAL MCP config
- * therefore cannot use the shared daemon at all and falls back to stdio — one
- * process per session. Measured on this machine: Claude Code, which stores MCP
- * config per project, had 114 projects on the daemon; Codex, which has only
- * ~/.codex/config.toml, had 36 stdio processes. Implementing `roots/list` is
- * what would close that gap.
+ * An HTTP entry is still inherently PER-PROJECT, since one URL carries one directory, unless the
+ * client expands a workspace variable into it.
  *
  * AsyncLocalStorage rather than a parameter thread because the consumers sit
  * deep under `wrapTool` — repo resolution, hint generation — and every one of
@@ -38,8 +30,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
  */
 
 export interface RequestContext {
-  /** Directory the calling client is working in. */
+  /** Directory the calling client is working in, or the unusable value it declared (`cwdProblem`). */
   cwd: string;
+  /** Why `cwd` cannot be used. While set, `currentCwd()` throws instead of guessing. */
+  cwdProblem?: string;
+  /** Said once to the caller: `cwd` did not come from the URL it configured. */
+  cwdNote?: string;
   /**
    * Which client is asking, from `?client=` in the URL.
    *
@@ -82,9 +78,32 @@ export function runWithRequestContext<T>(ctx: RequestContext, fn: () => T): T {
 /**
  * The caller's working directory: the request's when one is in scope, the
  * process's otherwise. The fallback is what keeps stdio behaviour identical.
+ *
+ * Throws when the request declared a directory that cannot be used: any answer would describe files
+ * the caller did not ask about.
  */
 export function currentCwd(): string {
-  return storage.getStore()?.cwd ?? process.cwd();
+  const ctx = storage.getStore();
+  if (ctx?.cwdProblem) {
+    throw new Error(
+      `CodeSift does not know your working directory: the MCP server URL says ?cwd=${ctx.cwd} (${ctx.cwdProblem}). `
+      + "Pass `repo=` explicitly now; to fix the entry run `codesift setup <client> --http --project` in the "
+      + "project directory (`codesift doctor` lists stale entries).",
+    );
+  }
+  return ctx?.cwd ?? process.cwd();
+}
+
+const notesGiven = new Set<string>();
+const MAX_NOTES_GIVEN = 256;
+
+/** The request's `cwdNote`, the first time it is asked for; repeats teach agents to skip notes. */
+export function takeCwdNote(): string | undefined {
+  const note = storage.getStore()?.cwdNote;
+  if (!note || notesGiven.has(note)) return undefined;
+  // Bounded: at the cap the note repeats, which is the safe direction to fail.
+  if (notesGiven.size < MAX_NOTES_GIVEN) notesGiven.add(note);
+  return note;
 }
 
 /** Which client this request belongs to, when its URL said so. */
