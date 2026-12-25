@@ -237,7 +237,11 @@ fn decorators(ctx: &Ctx<'_>, node: Node<'_>) -> Vec<String> {
 
 /// `getSignature`: type parameters + parameters + return type, verbatim.
 fn signature(ctx: &Ctx<'_>, node: Node<'_>) -> Option<String> {
-    let params = node.child_by_field_name("parameters")?;
+    let Some(params) = node.child_by_field_name("parameters") else {
+        // `x => x` has a single bare `parameter` and no list.
+        let bare = node.child_by_field_name("parameter")?;
+        return Some(format!("({})", ctx.src.text(bare)));
+    };
     let mut sig = String::new();
     if let Some(tp) = node.child_by_field_name("type_parameters") {
         sig.push_str(&ctx.src.text(tp));
@@ -522,6 +526,14 @@ fn heritage_names(ctx: &Ctx<'_>, node: Node<'_>) -> Vec<String> {
             .into_iter()
             .flat_map(|c| heritage_names(ctx, c))
             .collect(),
+        "call_expression" => {
+            let args = node.child_by_field_name("arguments");
+            node.child_by_field_name("function")
+                .into_iter()
+                .chain(args.into_iter().flat_map(named_children))
+                .flat_map(|c| heritage_names(ctx, c))
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -537,7 +549,11 @@ fn class_heritage(ctx: &Ctx<'_>, node: Node<'_>) -> (Vec<String>, Vec<String>) {
             let target = match clause.kind() {
                 "extends_clause" => &mut ext,
                 "implements_clause" => &mut imp,
-                _ => continue,
+                // The JavaScript grammar has no clauses: this is the superclass expression.
+                _ => {
+                    ext.extend(heritage_names(ctx, clause));
+                    continue;
+                }
             };
             for t in named_children(clause) {
                 target.extend(heritage_names(ctx, t));

@@ -13,7 +13,7 @@ import {
 describe("index-shared", () => {
   it("keeps project-tools EXTRACTOR_VERSIONS as a compatibility re-export", () => {
     expect(PROJECT_EXTRACTOR_VERSIONS).toBe(SHARED_EXTRACTOR_VERSIONS);
-    expect(PROJECT_EXTRACTOR_VERSIONS.typescript).toBe("3.0.0");
+    expect(PROJECT_EXTRACTOR_VERSIONS.typescript).toBe("3.1.0");
   });
 
   it("uses the shared extractor version registry for getExtractorVersions output", () => {

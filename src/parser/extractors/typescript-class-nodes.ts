@@ -27,6 +27,13 @@ function extractHeritageNames(node: TSNode): string[] {
   if (node.type === "intersection_type" || node.type === "union_type") {
     return node.namedChildren.flatMap((child) => extractHeritageNames(child));
   }
+  if (node.type === "call_expression") {
+    // Mixin form, `extends Mixin(Base)`: the factory and every class handed to it.
+    const callee = node.childForFieldName("function");
+    const args = node.childForFieldName("arguments");
+    return [callee, ...(args?.namedChildren ?? [])].flatMap((child) =>
+      child ? extractHeritageNames(child) : []);
+  }
   return [];
 }
 
@@ -36,10 +43,12 @@ function getClassHeritage(node: TSNode): { extends: string[]; implements: string
   for (const child of node.namedChildren) {
     if (child.type !== "class_heritage") continue;
     for (const clause of child.namedChildren) {
-      const target =
-        clause.type === "extends_clause" ? extendsList :
-        clause.type === "implements_clause" ? implementsList : null;
-      if (!target) continue;
+      // The JavaScript grammar has no clauses: the child is the superclass expression itself.
+      if (clause.type !== "extends_clause" && clause.type !== "implements_clause") {
+        extendsList.push(...extractHeritageNames(clause));
+        continue;
+      }
+      const target = clause.type === "extends_clause" ? extendsList : implementsList;
       for (const typeNode of clause.namedChildren) {
         target.push(...extractHeritageNames(typeNode));
       }
