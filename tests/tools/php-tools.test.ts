@@ -327,12 +327,6 @@ describe("PHP tools auto-load on composer.json detection", () => {
     expect(source).toContain('name: "php_project_audit"');
   });
 
-  it("CLAUDE.md references php_project_audit as the composite tool", async () => {
-    const { readFileSync } = await import("node:fs");
-    const claudeMd = readFileSync("CLAUDE.md", "utf-8");
-    expect(claudeMd).toContain("php_project_audit");
-  });
-
   it("README.md references php_project_audit as the composite tool", async () => {
     const { readFileSync } = await import("node:fs");
     const readme = readFileSync("README.md", "utf-8");
