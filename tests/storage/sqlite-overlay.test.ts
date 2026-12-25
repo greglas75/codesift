@@ -161,6 +161,9 @@ describeWithOverlay("an overlay index against the full copy it replaces", () => 
     expect(await summary(overlay)).toEqual(await summary(plain));
     expect(await meta(overlay)).toEqual(await meta(plain));
     expect(await streamed(overlay)).toEqual(await streamed(plain));
+    // More ids than one statement binds: read by rowid, which both branches of the view must supply.
+    const manyIds = [...Array.from({ length: 1000 }, (_, i) => `absent:${i}`), ...a!.symbols.map((x) => x.id).reverse()];
+    expect(await findSymbolsSqlite(overlay, { withSource: true, ids: manyIds })).toEqual(a!.symbols);
     for (const q of [{ name: "rewritten" }, { kind: "class" }, { file: "src/f3.ts" }, { file: "src/f11.ts" }, { namePrefix: "s2" }]) {
       expect(await findSymbolsSqlite(overlay, { withSource: true, ...q })).toEqual(await findSymbolsSqlite(plain, { withSource: true, ...q }));
     }

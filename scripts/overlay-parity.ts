@@ -131,6 +131,10 @@ try {
   for (const q of [{ kind: "class" }, { kind: "method" }, { namePrefix: "use" }]) {
     diff(`find ${JSON.stringify(q)}`, await findSymbolsSqlite(plain, { withSource: false, ...q }), await findSymbolsSqlite(overlay, { withSource: false, ...q }));
   }
+  const manyIds = a!.symbols.slice(-5000).map((s) => s.id).reverse();
+  const [idsPlain, idsPlainMs] = await time(() => findSymbolsSqlite(plain, { withSource: false, ids: manyIds }));
+  const [idsOverlay, idsOverlayMs] = await time(() => findSymbolsSqlite(overlay, { withSource: false, ids: manyIds }));
+  diff(`find by ${manyIds.length} ids (plain ${idsPlainMs} ms, overlay ${idsOverlayMs} ms)`, idsPlain, idsOverlay);
   let nameDiffs = 0;
   const [, namesOverlay] = await time(async () => {
     for (const s of sample) {

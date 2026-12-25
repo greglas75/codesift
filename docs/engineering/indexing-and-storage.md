@@ -179,6 +179,18 @@ present**, because an absent field is indistinguishable from "nobody checked". W
 tool output is **prefixed** with an `AMBIGUOUS ID —` banner naming the candidates: the handlers
 return text, so a signal that lives only in the typed result informs nothing.
 
+## A `SymbolQuery` has one in-memory answer, and the SQL must match it (2026-12-25)
+
+`filterBySymbolQuery` (`storage/narrow-filters.ts`) serves the resident index and the JSON backend; the
+SQL is `buildPredicate` in `sqlite/queries.ts` and its copy in `store.rs`. A new predicate goes into all
+of them, or one path returns more rows than asked for without an error.
+
+**More than 900 ids** do not fit one statement. Answering chunk by chunk returned rows in the order the
+ids were asked for, so `limit` kept other symbols than the in-memory filter, and an id repeated in two
+chunks came back twice. `streamManyIds` reads the matching rowids first, then the rows in rowid order.
+It is TypeScript also with the Rust store loaded; the id chunking still in `store.rs` is unreachable
+from the tools.
+
 ## The import graph knew only `import` statements (2026-09-06)
 
 `extractTypeScriptImports` walked `import_statement` and `export_statement` and nothing else, and it
