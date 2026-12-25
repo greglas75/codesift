@@ -140,8 +140,8 @@ export function indexCacheMemBudgetBytes(): number {
   return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
 }
 
-// 90 s cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX: the default is
-// what bounds a stuck call; whole-repo analyses get LONG_ANALYSIS_TIMEOUT_MS (the cap) per tool.
+// The former 90 s default cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX:
+// the default is what bounds a stuck call; whole-repo analyses get LONG_ANALYSIS_TIMEOUT_MS (the cap).
 const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
 
 /**

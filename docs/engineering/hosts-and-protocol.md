@@ -224,8 +224,8 @@ the other matches. It is NOT in `CORE_TOOL_NAMES` (3e1ec6c: growing the default 
   never asks; otherwise it asks when `destructiveHint` or `openWorldHint` is true, and a MISSING hint
   counts as true. Mode `writes` asks for everything not read-only, `prompt` always, `approve` never.
   The session's approval policy and permission profile can waive the prompt before this check.
-- So in `auto` mode the external writers (`index_folder`, `index_repo`, `index_conversations`,
-  `plan_turn`) and the destructive tools (`rename_symbol`, `invalidate_cache`) are eligible for a
+- So in `auto` mode the external writers (such as `index_folder` and `plan_turn`) and the
+  destructive tools (such as `rename_symbol` and `invalidate_cache`) are eligible for a
   prompt, while search tools and `index_file` are not. `idempotentHint` is not used for approval.
 - The published docs (developers.openai.com/codex/agent-approvals-security) confirm only that a
   destructive annotation requires approval and that a read-only one takes priority.

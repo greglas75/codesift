@@ -3,6 +3,24 @@ import { currentCwd } from "./request-context.js";
 import { findWorkingTree, isAnswerFromWrongTree } from "../utils/worktree.js";
 import { getCallCount, getSessionState } from "../storage/session-state.js";
 const HIGH_CARDINALITY_THRESHOLD = 50;
+/** How many listed paths H5 remembers. A forgotten one costs a missed hint, never a wrong one. */
+const FILE_TREE_MEMORY_CAP = 1000;
+
+/**
+ * Record `key` as the most recently used and say whether it was already there, forgetting the least
+ * recently used key at `cap`. Bounded because the shared daemon outlives every session, and an
+ * unbounded Set keyed by caller-supplied strings is a leak with a friendly face.
+ */
+function seenBefore(seen: Set<string>, key: string, cap: number): boolean {
+  const known = seen.delete(key);
+  if (!known && seen.size >= cap) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.add(key);
+  return known;
+}
+
 /** How many (caller tree, repo) pairs H19 remembers having warned about. See `worktreeMismatchNote`. */
 const H19_MEMORY_CAP = 200;
 const BATCHABLE_TOOLS = new Set(["search_text", "search_symbols", "find_references", "get_symbol"]);
@@ -143,19 +161,8 @@ function worktreeMismatchNote(args: Record<string, unknown>): string | null {
     const tree = findWorkingTree(cwd);
     const warned = getSessionState().h19EmittedFor;
     const key = `${tree?.root ?? cwd}\0${repo}`;
-    // Re-inserting moves the pair to the young end, so a tree in active use is not the one forgotten.
-    if (warned.delete(key)) {
-      warned.add(key);
-      return null;
-    }
-    // Bounded: the shared daemon outlives every session, and an unbounded Set keyed by
-    // caller-supplied strings is a leak with a friendly face. Forgetting the least recently
-    // used pair costs one repeated warning if that tree comes back.
-    if (warned.size >= H19_MEMORY_CAP) {
-      const oldest = warned.values().next().value;
-      if (oldest !== undefined) warned.delete(oldest);
-    }
-    warned.add(key);
+    // Forgetting the least recently used pair costs one repeated warning if that tree comes back.
+    if (seenBefore(warned, key, H19_MEMORY_CAP)) return null;
 
     const what = tree?.linked ? "a linked worktree" : "a different checkout";
     return `⚡H19 answering from "${repo}" (${root}) but your CWD is ${what} (${tree?.root ?? cwd}) `
@@ -261,9 +268,7 @@ function duplicateFileTree({ toolName, args }: HintCall): string | null {
   if (toolName !== "get_file_tree") return null;
   const pathPrefix = stringArg(args, "path_prefix");
   const pathKey = `${stringArg(args, "repo")}\0${pathPrefix}`;
-  const seen = fileTreePaths.has(pathKey);
-  fileTreePaths.add(pathKey);
-  return seen ? `⚡H5(${pathPrefix || "/"})` : null;
+  return seenBefore(fileTreePaths, pathKey, FILE_TREE_MEMORY_CAP) ? `⚡H5(${pathPrefix || "/"})` : null;
 }
 
 function missingDetailLevel({ toolName, args, data }: HintCall): string | null {
