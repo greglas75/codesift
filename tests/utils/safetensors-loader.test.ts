@@ -458,17 +458,7 @@ describe("parseSafetensors + getTensor", () => {
   // FINDING-1: LE host guard
   // -------------------------------------------------------------------------
 
-  // Platform guard note: HOST_IS_LE is a module-level constant that throws on
-  // big-endian hosts. On this (LE) host the guard never fires, so we cannot
-  // unit-test the thrown branch — this is a reviewer-accepted pattern for
-  // platform guards that are untestable on the current architecture.
-  // What we CAN verify: parsing succeeds on this host (i.e. the guard did NOT
-  // reject), and the exported HOST_IS_LE constant is true.
-  it("FINDING-1: HOST_IS_LE is true on this little-endian host", async () => {
-    const mod = await import("../../src/utils/safetensors-loader.js");
-    expect((mod as Record<string, unknown>)["HOST_IS_LE"]).toBe(true);
-  });
-
+  // The big-endian guard cannot be exercised on a little-endian host.
   it("FINDING-1: parsing succeeds on this little-endian host (guard did not fire)", () => {
     // If the LE guard incorrectly fired, parseSafetensors would throw.
     expect(() => parseSafetensors(VALID_BUF)).not.toThrow();

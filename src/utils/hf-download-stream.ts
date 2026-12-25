@@ -4,7 +4,7 @@
 import { createWriteStream, WriteStream } from "node:fs";
 
 /** Destroy a WriteStream and wait for 'close' so the fd is released before callers unlink. */
-export function destroyAndWait(ws: WriteStream): Promise<void> {
+function destroyAndWait(ws: WriteStream): Promise<void> {
   return new Promise<void>((resolve) => {
     if (ws.closed) { resolve(); return; }
     ws.once("close", resolve);
@@ -13,9 +13,12 @@ export function destroyAndWait(ws: WriteStream): Promise<void> {
 }
 
 /** FIX-2: default per-chunk inactivity timeout (overridable via opts for tests). */
-export const READ_INACTIVITY_MS = 30_000;
+const READ_INACTIVITY_MS = 30_000;
 
-/** FIX-B: how many consecutive zero-byte chunks before the download is declared stalled. */
+/**
+ * FIX-B: how many consecutive zero-byte chunks before the download is declared stalled.
+ * @internal exported for tests only.
+ */
 export const MAX_ZERO_READS = 1000;
 
 export interface PumpOpts {

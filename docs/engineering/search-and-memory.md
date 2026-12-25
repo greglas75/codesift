@@ -222,3 +222,15 @@ window gets no tools for its entire session.
 
 The crash-loop is invisible between crashes — the daemon answers, RSS looks ordinary, uptime resets
 quietly. It was found by a watchdog logging RSS and handshake every 15 minutes, not by any test.
+
+## Static (Model2Vec) embeddings do not load the real potion model (checked 2026-12-25)
+
+Opt-in only (`CODESIFT_LOCAL_MODEL=minishlab/potion*` or `*model2vec*`; the default stays nomic). Do not
+tune `model2vec-tokenize.ts` or change the default before this is fixed:
+
+- `minishlab/potion-code-16M`'s `model.safetensors` holds `mapping` (I64, 1-D), `weights` (F64, 1-D) and
+  `embeddings` (F32, 61826×256). `parseSafetensors` accepts only 2-D F32 and throws on `mapping`, so every
+  embed fails. The test fixture is a single F32 tensor, which is why the suite stays green.
+- Loading `embeddings` alone would give wrong vectors: Model2Vec inference looks a token id up through
+  `mapping` and scales its row by `weights`.
+- Its tokenizer is `BertNormalizer` + `BertPreTokenizer` + WordPiece (not unigram).
