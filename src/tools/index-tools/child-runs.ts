@@ -173,12 +173,15 @@ async function adoptChildIndex(
     });
   }
 
+  // Before the wait below, so an edit made during it is seen.
+  const watched = wants.watch;
+  if (watched) await setupWatcher(rootPath, repoName, indexPath);
   try {
     await enableReportedFrameworks(report.frameworks ?? [], repoName);
   } catch {
     // Non-fatal, as in-process.
   }
-  // Last, and read here: a caller may still join and ask for a watcher while the lines above wait.
-  if (wants.watch) await setupWatcher(rootPath, repoName, indexPath);
+  // Read again: a caller may have joined and asked for a watcher during that wait.
+  if (wants.watch && !watched) await setupWatcher(rootPath, repoName, indexPath);
   lastFullIndexAt.set(rootPath, Date.now());
 }
