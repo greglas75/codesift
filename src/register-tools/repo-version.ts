@@ -24,7 +24,10 @@ function repoPaths(): RepoPaths {
   if (cached) return cached;
   const indexPaths = new Map<string, string>();
   const roots = new Map<string, string>();
-  for (const { name, root, index_path: indexPath } of entries) {
+  for (const entry of entries as readonly (RegistryRepoMeta | null)[]) {
+    // The registry is parsed JSON: one bad entry must not blank every repo's token.
+    if (!entry) continue;
+    const { name, root, index_path: indexPath } = entry;
     for (const key of [name, root]) {
       if (typeof key !== "string") continue;
       if (typeof indexPath === "string") indexPaths.set(key, indexPath);
@@ -156,8 +159,8 @@ export function getRepoGitVersion(repo: string): string {
  *
  * Computed FRESH on every call, on purpose. It used to be memoized behind a ~2s
  * TTL because the git half spawned two synchronous git subprocesses; that memo is
- * gone with the subprocesses (see getRepoGitVersion). What remains is 4 statSync
- * calls (~0.3ms total), so memoizing would buy nothing and cost correctness: the
+ * gone with the subprocesses (see getRepoGitVersion). What remains is 7 statSync
+ * calls (well under 1ms on a local disk), so memoizing would buy nothing and cost correctness: the
  * TTL delayed index invalidation by up to 2s, and index_file runs on a post-edit
  * hook — an agent could get PRE-EDIT analysis back from the cache. Freshness is now
  * instant.

@@ -119,10 +119,11 @@ function callerNamedThisWorktree(repo: string, root: string): boolean {
  * the process CWD. Returns null in the ordinary case (same checkout), so this
  * costs nothing on the hot path beyond one stat walk.
  *
- * Emitted at most ONCE per caller tree and repo per session. The tree is part of the key because the
- * shared daemon has ONE session state for all its clients: keyed by repo alone, the first worktree's
- * warning silenced every other worktree of that repo until the daemon restarted. It used to ride every single call, which is how one
- * 26-hour session collected 932 copies of it — all 932 after that session's first `index_folder`,
+ * Emitted ONCE per caller tree and repo, for as long as the pair is among the last H19_MEMORY_CAP
+ * used. The tree is part of the key because the shared daemon has ONE session state for all its
+ * clients: keyed by repo alone, the first worktree's warning silenced every other worktree of that
+ * repo until the daemon restarted. It used to ride every single call, which is how one 26-hour
+ * session collected 932 copies of it — all 932 after that session's first `index_folder`,
  * because the session was deliberately working across several trees of one repo from one CWD. A
  * banner that repeats 932 times has stopped being information and is teaching the agent to skip
  * hints; the honest form is to say it once and then be quiet.
@@ -142,10 +143,14 @@ function worktreeMismatchNote(args: Record<string, unknown>): string | null {
     const tree = findWorkingTree(cwd);
     const warned = getSessionState().h19EmittedFor;
     const key = `${tree?.root ?? cwd}\0${repo}`;
-    if (warned.has(key)) return null;
+    // Re-inserting moves the pair to the young end, so a tree in active use is not the one forgotten.
+    if (warned.delete(key)) {
+      warned.add(key);
+      return null;
+    }
     // Bounded: the shared daemon outlives every session, and an unbounded Set keyed by
-    // caller-supplied strings is a leak with a friendly face. Forgetting the oldest pair costs at
-    // most one repeated warning.
+    // caller-supplied strings is a leak with a friendly face. Forgetting the least recently
+    // used pair costs one repeated warning if that tree comes back.
     if (warned.size >= H19_MEMORY_CAP) {
       const oldest = warned.values().next().value;
       if (oldest !== undefined) warned.delete(oldest);
@@ -371,10 +376,10 @@ function secretQuery(call: HintCall): string | null {
 // It also advised batching calls that had ALREADY happened, which is not
 // actionable; as a one-shot nudge it lands while the pattern is still live.
 function separateScopes({ toolName, args }: HintCall): string | null {
-  if (toolName !== "search_text") return null;
+  if (toolName !== "search_text" || h12Emitted) return null;
   sessionSearchTextPatterns.add((args["file_pattern"] as string | undefined) ?? "__none__");
   const scopes = sessionSearchTextPatterns.size;
-  if (h12Emitted || scopes < SEQUENTIAL_HINT_THRESHOLD) return null;
+  if (scopes < SEQUENTIAL_HINT_THRESHOLD) return null;
   h12Emitted = true;
   return `⚡H12(${scopes}) ${scopes} scopes searched separately → next time batch them: codebase_retrieval(queries=[{type:"text",...}, ...])`;
 }

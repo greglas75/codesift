@@ -152,10 +152,15 @@ describe("H19 — said once per repo, not once per call", () => {
     expect([from(linked), from(linked2), from(linked), from(linked2)]).toEqual([true, true, false, false]);
   });
 
-  it("still mutes a repeat after more repos than it remembers", () => {
+  it("keeps an actively used repo muted while newer ones overflow its memory", () => {
     if (!gitAvailable) return;
     vi.spyOn(process, "cwd").mockReturnValue(linked);
-    for (let i = 0; i < MANY_REPOS; i++) h19("get_file_outline", { repo: `local/many-${i}` });
+    h19("get_file_outline", { repo: "local/repo" });
+    const repeats = Array.from({ length: MANY_REPOS }, (_, i) => {
+      h19("get_file_outline", { repo: `local/many-${i}` });
+      return h19("get_file_outline", { repo: "local/repo" });
+    });
+    expect(repeats).not.toContain(true);
     expect(h19("get_file_outline", { repo: `local/many-${MANY_REPOS - 1}` })).toBe(false);
   });
 });
