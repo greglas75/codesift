@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { BUILTIN_PATTERNS, listPatterns, searchPatterns } from "../../src/tools/pattern-tools.js";
 import { BUILTIN_PATTERNS as REGISTRY_BUILTIN_PATTERNS } from "../../src/tools/pattern-registry.js";
+import {
+  REACT_PATTERNS_AFTER_NEXTJS,
+  REACT_PATTERNS_BEFORE_NEXTJS,
+} from "../../src/tools/patterns/adapters/react.js";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1876,21 +1880,12 @@ describe("error-boundary-incomplete (Tier 6)", () => {
 
 describe("Tier 6 — severity migration", () => {
   it("all React patterns now have severity field", () => {
-    const reactPatterns = [
-      "hook-in-condition", "useEffect-async", "useEffect-object-dep", "missing-display-name",
-      "index-as-key", "inline-handler", "conditional-render-hook", "dangerously-set-html",
-      "direct-dom-access", "unstable-default-value", "jsx-falsy-and", "nested-component-def",
-      "usecallback-no-deps", "react19-use-without-suspense", "react19-server-action-not-async",
-      "react19-form-action-non-function", "react19-useoptimistic-no-transition",
-      "hook-usestate-destructure", "prefer-function-component",
-      "compiler-side-effect-in-render", "compiler-ref-read-in-render", "compiler-prop-mutation",
-      "compiler-state-mutation", "compiler-try-catch-bailout", "compiler-redundant-memo",
-      "compiler-redundant-usecallback", "rsc-non-serializable-prop", "rsc-date-prop",
-    ];
+    // Derived from the adapter tables, so a React pattern added in a later tier cannot
+    // ship without a severity and drop out of react_quickstart's buckets.
+    const reactPatterns = Object.keys({ ...REACT_PATTERNS_BEFORE_NEXTJS, ...REACT_PATTERNS_AFTER_NEXTJS });
+    expect(reactPatterns).toContain("stale-closure-toggle");
     for (const name of reactPatterns) {
-      const entry = BUILTIN_PATTERNS[name];
-      expect(entry, `pattern ${name} not found`).toBeDefined();
-      expect(entry!.severity, `pattern ${name} missing severity`).toMatch(/^(critical|warning|style)$/);
+      expect(BUILTIN_PATTERNS[name]?.severity, `pattern ${name} missing severity`).toMatch(/^(critical|warning|style)$/);
     }
   });
 });
@@ -2165,5 +2160,56 @@ function Comp() {
     expect(result.matches.length).toBe(1);
     // Context should include the actual JSX text, not whitespace
     expect(result.matches[0]!.context).toContain("dangerouslySetInnerHTML");
+  });
+});
+
+describe("context-provider-value-via-variable without semicolons", () => {
+  const regex = BUILTIN_PATTERNS["context-provider-value-via-variable"]!.regex;
+  const component = (declaration: string) => `function App() {
+  ${declaration}
+  return <AuthCtx.Provider value={ctx}>{children}</AuthCtx.Provider>
+}`;
+
+  // Semicolon-less (ASI) code base: the literal ends at the newline.
+  it.each([
+    ["object", "const ctx = { user, login }"],
+    ["array with a trailing comment", "const ctx = [user, login] // shared"],
+  ])("flags an %s literal ended by a newline", (_name, declaration) => {
+    expect(regex.test(component(declaration))).toBe(true);
+  });
+
+  // A newline followed by a member access continues the expression; the value is not the literal.
+  it("does not flag a literal that the next line turns into a string", () => {
+    expect(regex.test(component('const ctx = [user, login]\n    .join(",")'))).toBe(false);
+  });
+
+  it("stays fast on a large file of literals with no Provider", () => {
+    const source = "const a = { b: 1 }\n".repeat(5_000);
+    const start = performance.now();
+    expect(regex.test(source)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+});
+
+describe("react-lazy-no-suspense-same-file Suspense anywhere in the file", () => {
+  const regex = BUILTIN_PATTERNS["react-lazy-no-suspense-same-file"]!.regex;
+  const lazyLine = "const Page = lazy(() => import('./Page'));\n";
+
+  // The common entrypoint shape: the boundary is written after `export default`.
+  it("does not flag a Suspense that follows `export default`", () => {
+    const source = `${lazyLine}export default function App() { return <Suspense><Page /></Suspense>; }`;
+    expect(regex.test(source)).toBe(false);
+  });
+
+  it("flags lazy() in an entrypoint with no Suspense", () => {
+    expect(regex.test(`${lazyLine}export default function App() { return <Page />; }`)).toBe(true);
+  });
+
+  // Minified bundle: one very long line, many lazy() calls, no `export default`.
+  it("stays fast on a large single-line file", () => {
+    const source = "const A=lazy(()=>i('./a'));".repeat(2_000) + "x=1;".repeat(200_000);
+    const start = performance.now();
+    expect(regex.test(source)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(5_000);
   });
 });
