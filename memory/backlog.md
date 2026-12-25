@@ -5,17 +5,8 @@
 <!-- session 2026-09-23..25 — read this install's usage.jsonl (12,763 calls / 14 d) + daemon.err.log.
      Everything here was OBSERVED and MEASURED in that session and deliberately left unfixed; the
      four defects that were fixed shipped in v0.18.1. Numbers are from that window, not estimates. -->
-- [ ] [MED] `src/tools/plan-turn-tools.ts|adoption|recommendation-follow-through` — over 14 days `plan_turn` ran **40 times, every call carrying recommendations, and a recommended tool appeared in the next three calls only 5 times (12.5%)**. n is too small to call it a defect and the funnel field was added for exactly this question, so the task is measurement: does the agent ignore the recommendations, or does the surface it names not match what the task needs? Recipe: slice by the recommended tool and by whether the tool was reachable in that session (`isToolHiddenForHost`) before concluding anything.
-- [ ] [LOW] `src/server-helpers/response-hints.ts|design|h19-memory-cap-repeats` — the once-per-session H19 mute is bounded at 200 repo names (`H19_REPO_MEMORY_CAP`) because the daemon outlives every session; past the cap the hint starts repeating again. Deliberate — repeating is the safe direction versus an unbounded Set keyed by caller-supplied strings — but a session touching more than 200 repos gets the old behaviour back. Recipe: if that turns out to happen, key the mute by session id with an LRU rather than raising the number.
-- [ ] [LOW] `release|friction|npm-version-needs-clean-tree` — `npm version patch` refuses on a shared checkout whenever another agent session has uncommitted files (`memory/backlog.md`, `memory/last-ship.json` at the time), which is the normal state of this tree. The release then has to go through `--no-git-tag-version` plus a hand-made commit and tag, which is easy to get subtly wrong (it also must not sweep the other session's files into the release commit). Recipe: make the release path use `--no-git-tag-version` + explicit path staging by default, and document it in the Release section of CLAUDE.md.
-
-<!-- zuvo:ship 2026-09-23 3608aba..HEAD (v0.18.0) — release review deferrals -->
 - [ ] [MED] `src/server.ts|test-coverage|stdio-dual-era-integration` — createStdioClientHooks/startStdioTransport (serveStdio factory, envelope identification, front-load on a 2026-07-28 opening, usedModuleServer fallback) have no automated test; verified only by a hand-rolled protocol probe (60→181 tools for a modern Codex opening). Recipe: an integration test that spawns the built server and speaks both eras (the probe script is in the release session). Defer reason: [structural-refactor (multi-file)] — needs a built-dist test harness.
 - [ ] [LOW] `src/cli/hooks/{pre-compact,session}.ts|test-coverage|marker-touch-call-sites` — touchCompactionMarker is unit-tested, its two hook call sites are not (both handlers read stdin and exit the process). Defer reason: [NIT].
-- [ ] [LOW] `src/tools/symbol-context-tools.ts|dead-code|formatSymbolsCompact-chain` — no tool handler calls formatSymbolsCompact any more (get_symbols renders per symbol for the ledger); only benchmarks/ import it, yet it is still re-exported through register-tool-loaders.ts and deps.ts. Defer reason: [NIT].
-- [ ] [MED] `src/storage/*|convention|two-forTesting-styles` — src/storage/ now has both `resetXForTesting` (index-store.ts, sqlite-index-store.ts) and `_resetXForTests` (shared-embedding-cache.ts, telemetry/anon-id.ts) live at once with no rule distinguishing them. Pick one for the directory and align. Defer reason: [structural-refactor (multi-file)].
-- [ ] [LOW] `src/tools/workspace-scope-helper.ts|duplication|storage-fault-guard` — the `catch (err) { if (isIndexStorageError(err)) throw err; return null; }` idiom is implemented twice (also workspace-tools.ts getIndexOrEmpty); the comments already cross-reference each other. Promote getIndexOrEmpty to a shared location and have resolveWorkspaceScope call it. Defer reason: [structural-refactor (multi-file)].
-- [ ] [LOW] `src/storage/embedding-store.ts|duplication|index-path-derivation` — two copies of `indexPath.replace(/\.index\.json$/, ...)`, the same shape `sqlitePathFor` was created to remove for the .db case. Pre-existing (predates v0.12.0). Recipe: `embeddingPathsFor(indexPath)` returning both. Defer reason: [structural-refactor (multi-file)].
 - [ ] [MED] `farm|mirror|no-git-dir` — the farm mirrors the working tree without `.git`, so any test shelling out to git fails on an environment gap. Worked around in this repo by skipping (see `docs/runbook/farm-and-ci.md` 2.4); the real fix is mirroring `.git`, which also restores coverage instead of dropping it.
 
 <!-- zuvo:ship 2026-08-03 v0.13.0 — carried pre-existing flake -->
@@ -25,95 +16,28 @@
 <!-- zuvo:review 2026-08-02 27fffbc..HEAD — SQLite index migration -->
 
 <!-- zuvo:review 2026-07-11 — 25 commits across 11 refactor branches -->
-- [ ] [MED] `src/tools/pg-introspection.ts|CQ11|driver-lifecycle-split` — extract driver discovery/loading from connection and catalog-query lifecycle; characterize loader failure and cleanup. Defer reason: [structural-refactor (multi-file)].
-- [ ] [MED] `src/tools/conversation-search-tools.ts|CQ11|search-fusion-symbol-split` — extract result fusion/loading and symbol lookup behind the existing facade while preserving cache identity. Defer reason: [structural-refactor (multi-file)].
-- [ ] [MED] `src/server-helpers/response-hints.ts|CQ11|hint-rule-table` — split `buildResponseHint` into ordered per-hint detectors plus a rule table with first-match tests. Defer reason: [structural-refactor (multi-file)].
-- [ ] **B-review-incomplete-2026-07-10** — rerun `zuvo:review d453ab3..209c975` after external providers are authenticated/reachable; three `--multi` attempts returned zero valid adversarial reviews, so no content-keyed artifact or `reviewed/*` tags were created.
 
-<!-- zuvo:review 2026-05-05 ae96065^..ae96065 — consolidated fixes (Hono mounts, extractors, tools, CLI) -->
-- [ ] **R-9** `commands.ts|UX|git-hooks-flag-precedence` — document `--no-git-hooks` always-wins precedence [nit, cross-provider]
-- [ ] **R-10** `hono.ts|observability|replay-error-context-lost` — capture `String(err)` once into skip_reasons [nit, cross-provider INFO]
-
-<!-- Pre-existing items (now [x]) shipped in this commit per review evidence: -->
-
-<!-- zuvo:review 2026-05-05 713a4a8..05805db astro-helpers + astro-middleware -->
-- [ ] `typescript.ts|contract|enum-symbol-cardinality` — document 1+N symbols per enum for index consumers (R-4)
-
-- [ ] `typescript.ts|heuristic|react-component-suffix` — tighten ECS-style false positives on `*.Component` vs preserve permissive DX (R-2)
-- [ ] `typescript.ts|coverage|signature-heritage-edge` — asserts/predicate returns; arrow param shape; mixin extends call_expression (R-3) [below-threshold cross-review]
-- [ ] `_helpers.ts|hardening|stale-message-sanitize` — cap length strip control chars if metadata untrusted (R-5) [nit cross-review]
-
-<!-- zuvo:review 2026-05-05 9e3be29^..9e3be29 react Tier 6 — 9 patterns + severity migration -->
-- [ ] `pattern-tools.test.ts|coverage|severity-migration-hardcoded` — derive React-pattern list at runtime so Tier 5 + future tiers can't skip severity gate (R-4) [superseded][cross-review]
-- [ ] `pattern-tools.ts|nit|stale-closure-toggle-handler-scope` — `setOpen(!open)` flagged universally; scope to async/effect closures (R-5) [superseded][nit cross-review]
-- [ ] `pattern-tools.ts|nit|context-provider-via-variable-ASI` — requires `;` between literal and JSX; loosen to `[;\n]` (R-6) [superseded][nit cross-review]
-- [ ] `pattern-tools.ts|nit|react-lazy-prefix-tempered` — `^((?!Suspense)[\s\S])*` fragile on minified files; two-pass indexOf alternative (R-7) [superseded][nit cross-review]
-<!-- NOTE: All 7 entries in this block reference Tier 6 code that ae96065 reverted at HEAD — superseded, not actionable until Tier 6 is re-introduced on another branch. -->
 
 - [ ] [LOW] safetensors-loader: adversarial WARNINGs deferred (iter-3, 0 critical): big-endian byte-swap support (currently hard-throw), isValidMeta name implies boolean (rename parseTensorMeta), 100MB header cap as explicit DoS doc. Source: zuvo/context/adversarial-task-1.txt 2026-06-12.
 - [ ] [LOW] hf-hub-download: adversarial WARNINGs deferred (final iter, post-cap): no checksum/ETag verification of downloaded model files; hardcoded HF base URL not overridable for mirrors; inflight dedup shares stale rejection within one microtask. Source: zuvo/context/adversarial-task-2.txt 2026-06-12. [PARTIAL f1cb4598 — PR #160 added checksum verification; still open: hardcoded HF base (no mirror), concurrent in-flight download handling — 2026-12-09]
 - [ ] [MED] static-embedding/tokenize: deferred adversarial findings — custom tokenizer approximates (not replicates) HF unigram pipeline the potion matrix was trained with (validate retrieval quality vs real model before flipping default); model2vec-tokenize.ts ~117 exec lines (>100 util cap); event-loop yield for very large texts batches. Source: zuvo/context/adversarial-task-3.txt 2026-06-12. [POST-CAP: DEFERRED]
-- [ ] [MED] indexFolder: 364-line function (CQ11 advisory) — extract resolveSnapshotReuse helper; serial stat+sha in mtime loop could batch (CQ17); snapshot slightly stale if watcher saveIncremental lands between saveIndex and saveHashSnapshot (next cold run rebuilds — accepted). Source: T6 quality review + adversarial 2026-06-12. [POST-CAP noted]
-- [ ] [LOW] group-registry: adversarial iter-2 disposition — read-only getGroup/listGroups mask IO failures by design (warn + empty; mutations throw); revisit if groups become multi-writer. Source: adversarial-task-11. [POST-CAP: DEFERRED]
 - [ ] [LOW] cross-repo-outbound-lexer: adversarial WARNINGs deferred (single-agent fallback, 0 critical) — non-/path absolute URLs, exotic call forms (got.extend, ky), and lexer perf on huge minified files. Source: zuvo/context/adversarial-task-12-13.txt 2026-06-12. [POST-CAP: DEFERRED]
 - [ ] [LOW] `hf-hub-download.ts|structure|over-100-exec-lines` — ~127 exec lines vs 100 util cap (STRUCT-1); extract downloadToCache + inflight map into hf-hub-download-inner.ts or fold into hf-download-stream.ts. Source: Structure auditor.
-- [ ] [LOW] `hash-snapshot.ts|deadcode|deleteHashSnapshot-unused` — exported but only test-used; invalidateCache does a bare unlink(snapshotPath) inline — route it through deleteHashSnapshot to dedup + get ENOENT-swallow (STRUCT-6). Source: Structure auditor.
 - [ ] [NIT] util over-exports — `HOST_IS_LE`/`destroyAndWait` (safetensors-loader/hf-download-stream) + `READ_INACTIVITY_MS`/`MAX_ZERO_READS`: underscore-prefix or @internal per project convention; destroyAndWait can be fully unexported (STRUCT-7). Source: Structure auditor.
 - [ ] [NIT] `cross-repo-outbound-lexer.ts|encapsulation|export-OutboundCallee-UrlLiteral` — un-export the two internal types (STRUCT-9). DEFERRED: both are referenced by the exported LexerOutboundCall, so un-exporting risks a TS4023 declaration-emit break under the package's `--declaration` — verify build before applying. Source: Structure auditor + post-fix judgment.
-- [ ] [NIT] `register-tools.ts|consistency|inline-import-type` — introspectOpts uses an inline `import("./tools/...").IntrospectPgOptions` annotation, inconsistent with sibling handlers; drop the annotation (inferred from introspectPgSchema) (STRUCT-10). Source: Structure auditor.
-- [ ] [LOW] `index-tools.ts|behavior|snapshot-watcher-cold-start-tax` — saveIncremental (watcher edits) bumps updated_at but not the snapshot; next cold start's staleness guard discards it → full re-parse (BEHAV-4). Correct-and-safe by design; revisit only if cold-start cost matters. Source: Behavior auditor.
-- [ ] [NIT] `pg-introspection.ts:294,318|deadcode|redactError-return-discarded` — redactError() is pure; its return value is discarded at both catch sites. Leftover from 8320176, which replaced substring classification (`message.includes("timed out")`) with identity comparison (`err === timeoutError`). Two-line delete. Source: Behavior auditor + CQ auditor (independent). (B-1)
-- [ ] [NIT] `sql-parens.ts:57|cleanup|orphaned-section-header` — file ends on `// ── Byte-precise end finding ─` whose code moved to sql-end-scanner.ts in the same commit (be9973b). One-line delete. Source: Structure auditor. (B-2)
-- [ ] [LOW] `pg-introspection.ts:330|observability|cleanup-deadline-silent` — on timeout, settleCleanup races closeClient() against a 100ms deadline; if client.end() hangs longer the call returns while the socket may still be open. Deliberate tradeoff (the alternative is the unbounded hang the timeout exists to prevent), not a defect — but the deadline winning should surface a cleanup-failure metric rather than passing silently. Adversarial confirmed no double-end (WeakMap dedupe) and no unhandled rejection from the losing Promise.race branch. Source: adversarial pass 4 (codex-5.3). (B-3)
-- [ ] [MED] `sql-end-scanner.ts:2-57 + sql-parens.ts:1-55|duplication|four-quote-aware-scanners` — both files independently implement the same "walk chars, track inString/stringQuote with doubled-quote escaping" state machine (4 near-identical loops); the end-scanner pair also tracks `--` comments, the parens pair does not. Recipe: extract one `scanQuoted(source, start, onChar)`; keep the comment-aware variant as the superset and have non-comment-aware paths opt out explicitly. DEFER-REASON: [structural-refactor (multi-file)] — zuvo:refactor territory. Source: Structure auditor (STRUCT-1, conf 60). (B-4)
-- [ ] [LOW] `tests/tools/yii3-migration-audit.test.ts|Q17|snapshot-is-implementation-echo` — the new "characterizes the complete category catalog" test asserts toMatchSnapshot() against a .snap generated from the current implementation's own output, so it proves "still equals what the code emitted the day it was written", not "still correct". Hard-code by_severity/decision_signal/php_version_required instead. Source: CQ auditor. (B-7)
-- [ ] [LOW] `tests/integration/tools.test.ts|Q15|loose-predicates-on-L1-L2-L3` — new assembleContext assertions use toBeGreaterThan(0)/.some()/.every() and would pass on a wrong symbol/file set. Backstopped by context-levels.test.ts (exact toEqual), so not blocking; tighten if it ever becomes sole coverage. Source: CQ auditor. (B-8)
 
 
 ## Aggregate review 4cad382..b39c0e7 (tool-runtime-opt) — deferred findings
-- [ ] B-1 [structural-refactor (multi-file)] Extract `src/register-tools/repo-version.ts` — runtime.ts:56 is ~460 LOC owning registry parse + fs stat + cache keying + registration. Collapse the twin registry loaders (CC 13 / 11) into one mtime-keyed loader returning both maps. Target: runtime.ts ~220 LOC, no node:fs import.
-- [ ] B-2 [structural-refactor (multi-file)] Move `src/register-tool-groups/handler-wrappers.ts` → `src/utils/` — zero-import pure utility in a tool-definition-group dir; 7th `withTimeout` in the tree. Ties into existing R-9 (memory/reviews/2026-04-11-25dd3e6-six-new-tools.md:96).
-- [ ] B-3 [structural-refactor (multi-file)] Config sprawl: runtime.ts:72 reads process.env directly; add `toolTimeoutMs` to Config (src/config.ts:6) so the boundary owns the clamp. Also route server-helpers.ts:14 REGISTRY_PATH through loadConfig().registryPath (it ignores CODESIFT_DATA_DIR while runtime.ts honors it). Dangerous consequence already neutralised by the R-4 fix; remaining issue is DRY/testability.
-- [ ] B-7 [NIT] `withCache` maxEntries LRU eviction has no test (hit/miss/coalesce/reject covered). (handler-wrappers.ts:98)
-- [ ] B-9 [pre-existing] buildResponseHint (server-helpers.ts:323) cyclomatic complexity 55; server-helpers.ts has no dedicated test file and is a churn hotspot (309000).
 
 ## From review 080ae7c..28ba048 (2026-08-04) — index memory + SQLite honesty
 
-  `resolveSearchHit` (`src/tools/symbol-tools.ts:234`) falls back to the BM25 hit for a colliding id,
-  the response says nothing — the same silence `lossy_migration` was added to remove one layer down.
-  Recipe: (1) return the collision group from `resolveSearchHit`, (2) thread `ambiguous_id: true` +
-  candidate summaries through both tool registrations for `find_and_show` and `get_context_bundle`,
-  (3) make the field unconditional, never conditional-on-ambiguity (a conditional shape was the
-  earlier BEHAV-class bug in this same file).
-- [ ] **B-3 [NIT]** `indexCacheMemBudgetBytes` (`src/config.ts:76`) duplicates
-  `embeddingMemBudgetBytes` (`:53`) — same env-parse + RAM-tier shape. Extract
-  `ramTieredBudgetBytes(envVar, tiers)` when a third budget function appears.
-  no eslint/biome/oxlint config. Fails CQ40 on every TS file independent of any diff.
-  `BEGIN IMMEDIATE` and never re-checks under the lock, so two processes can both run the v1->v2
-  migration. Harmless (v2 has no PRIMARY KEY, so the second pass is a redundant copy) but wasteful.
 
 ## From review f8979e5..d9e424f (2026-08-04) — IndexSummary / ADR-004 stage 2
 
-- [ ] **B-7 [NIT, pre-existing]** `EXTRACTOR_VERSIONS` (`src/tools/index-shared.ts`) has no entries
-  for go, rust, markdown, sql, prisma, swift, dart despite extractors existing for several. This is
-  what made R-1's trigger condition reachable.
 
 ## From the CQ audit of f8979e5..d9e424f (returned late; 2026-08-04)
 
-  same ~10-line meta-extras block (extractor_version / workspaces / lossy_migration: JSON-parse,
-  null-check, assign). Recipe: extract
-  `parseIndexMetaExtras(meta: (k: string) => string | undefined): Pick<IndexSummary,
-  "extractor_version" | "workspaces" | "lossy_migration">` in `sqlite-index-store.ts` and call it
-  from both readers. Deferred rather than done inline: it edits the hot full-load path for a
-  maintainability win, which is not a trade to make in the same commit as a correctness fix.
-  cache, so a repo whose only traffic is `index_status` re-opens a connection every call while its
-  `getCodeIndex` sibling is cached. Either add a lightweight summary cache keyed the same way, or
-  state the asymmetry in the doc comment — currently it is neither.
-  ("731L") are stale after this diff: `sqlite-index-store.ts` is ~1100L and `index-store.ts` ~806L.
 
-  the string `"laravel", "symfony", "yii2"` and calls it Yii2 detection. Biome caught it: the test
-  imported `detectStack` and never called it. Renamed to what it actually checks; a real test needs
-  a temp dir with a `composer.json` requiring `yiisoft/yii2`, run through `detectStack`.
 
 ## From cross-repo contract refactor (2026-08-10)
 
@@ -123,27 +47,16 @@
 
 ## From test audit 2026-08-10 — TypeScript constant resolution
 
-- [ ] **B-21 [MEDIUM, Test]** `constant-resolution-tools.test.ts|Q11|defensive-branches` — the suite now passes 23/23 with 92.1% line and 75.55% branch coverage across the split TypeScript resolver, but defensive AST/import-context branches remain uncovered, so critical gate Q11 stays at 0 after the two-iteration test-quality cap. Residual anchors: `src/tools/typescript-constants/file-context.ts:47-50,75-86,126-155`, `src/tools/typescript-constants/symbol-resolver.ts:29-31,156-161`, and `src/tools/typescript-constants/value-evaluator.ts:173-203,273-315,397-417`. Continue with malformed import/export AST fixtures and non-ENOENT read failures; do not weaken exact result/reason assertions. File: `tests/tools/constant-resolution-tools.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
 
 ## From route tools refactor and test audit (2026-08-10)
 
-- [ ] **B-24 [MEDIUM, Test]** `route-tools.test.ts|Q8-Q11|framework-edge-inventory` — the 39-test suite has exact positive assertions but no exhaustive negative/error inventory for every framework scanner; targeted branch coverage remains 73.30%. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-25 [MEDIUM, Test]** `route-tools-python.test.ts|Q8-Q11|decorator-edge-inventory` — Python decorator parsing lacks a complete branch-to-test inventory for malformed, stacked, and ambiguous decorators. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-26 [MEDIUM, Test]** `route-formatter.test.ts|Q8-Q11|malformed-render-inputs` — formatter coverage lacks exhaustive empty and malformed route/call-chain inputs. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-27 [MEDIUM, Test]** `tools.test.ts|Q8-Q11|route-integration-errors` — the route integration section covers the happy path but not a complete set of index, filesystem, and parser failures. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
+- [ ] **B-24 [MEDIUM, Test]** `route-tools.test.ts|Q8-Q11|framework-edge-inventory` — the 39-test suite has exact positive assertions but no exhaustive negative/error inventory for every framework scanner; targeted branch coverage remains 73.30%. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10. [PARTIAL fe51bea6 — PR #169 — verified 2026-12-25; left: `@Controller(CONSTANT)` gives an empty prefix, `@All`/`@Head`/`@Options` skipped, Flask `@app.get` labelled FastAPI, a Kotlin file with several controllers uses the first class prefix for all, Spring mapping with only a comment in the parentheses missed]
 
 ## From test audit 2026-08-10 — Nest extension analyzers
 
 The split suite passes 46/46 and the two audit iterations raised focused coverage from 96.19% to 99.77% lines and from 74.12% to 81.97% branches. Q11 remains 0 because the listed parser alternatives are still unexecuted; preserve exact outputs while adding table-driven `.js`, malformed-decorator/class, and zero-limit fixtures.
 
-- [ ] **B-53 [MEDIUM, Test]** `nest-ext-graphql.test.ts|Q11|parser-fallback-branches` — cover `.js` resolver selection, the per-file pre-limit exit, and operation decorators outside a resolver class. File: `tests/tools/nest-ext-graphql.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-54 [MEDIUM, Test]** `nest-ext-websocket.test.ts|Q11|parser-fallback-branches` — cover `.js` gateway selection, a gateway decorator without a following class, and ignored commented handlers. File: `tests/tools/nest-ext-websocket.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-55 [MEDIUM, Test]** `nest-ext-schedule.test.ts|Q11|parser-fallback-branches` — cover `.js` candidates, quick-filter exits, ownerless decorators, and fallback dedup alternatives. File: `tests/tools/nest-ext-schedule.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-56 [MEDIUM, Test]** `nest-ext-typeorm.test.ts|Q11|parser-fallback-branches` — cover `.js` entity selection and an entity decorator without a following class. File: `tests/tools/nest-ext-typeorm.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-57 [MEDIUM, Test]** `nest-ext-microservice.test.ts|Q11|parser-fallback-branches` — cover `.js` controllers, the no-pattern fast path, missing handlers, and the ownerless-controller fallback. File: `tests/tools/nest-ext-microservice.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-58 [MEDIUM, Test]** `nest-ext-queue.test.ts|Q11|parser-fallback-branches` — cover `.js`/fast-path filters, ownerless decorators, and default queue/job-name fallbacks. File: `tests/tools/nest-ext-queue.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-59 [MEDIUM, Test]** `nest-ext-scope.test.ts|Q11|parser-fallback-branches` — cover `.js` candidates, no-`Injectable` and no-owner fast paths, and reverse-graph set reuse. File: `tests/tools/nest-ext-scope.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
-- [ ] **B-60 [MEDIUM, Test]** `nest-ext-openapi.test.ts|Q11|parser-fallback-branches` — cover `.js`/spec filters, empty schema classes, optional decorator metadata, and route/security/parameter fallbacks. File: `tests/tools/nest-ext-openapi.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10.
+- [ ] **B-60 [MEDIUM, Test]** `nest-ext-openapi.test.ts|Q11|parser-fallback-branches` — cover `.js`/spec filters, empty schema classes, optional decorator metadata, and route/security/parameter fallbacks. File: `tests/tools/nest-ext-openapi.test.ts:1`. Source: `zuvo:test-audit`. Seen: 1. Added: 2026-08-10. [PARTIAL fe51bea6 — PR #169 — verified 2026-12-25; left: `@ApiResponse type: [X]` has no content, `@Get([...])` array paths ignored, array param types lose `[]`]
 
 ## From telemetry error triage 2026-08-12 (measurements in CLAUDE.md → "Reading the error telemetry")
 
@@ -163,31 +76,11 @@ Six providers (cursor-agent, codex-5.3, byteplus-3, claude, kimi, muse) produced
 over `v0.18.1..3cf4330`. Four were real and fixed in-run; these are the ones deliberately NOT fixed,
 with the reason.
 
-- **Conversation change detection is mtime-only.** A file rewritten with a preserved or
-  same-granularity mtime is missed. A proper fix compares SIZE as well, which needs a stored size on
-  `FileEntry` — a schema decision, not a patch. Low likelihood for append-only JSONL logs written by
-  the editor, which move the mtime on every append. (`src/tools/conversation-index-tools.ts`)
 - **`prune` may checkpoint a WAL whose database another process has open.** `PRAGMA
   wal_checkpoint(TRUNCATE)` on a busy database is refused rather than destructive, and the call is
   wrapped, so the log is left exactly as it was — but it can briefly contend for the write lock.
   Bounded and non-destructive; worth revisiting if prune ever runs while indexing does.
   (`src/cli/commands-maintenance.ts`)
-- **The code index and its BM25 file are linked by a mutable `updated_at`, non-atomically.** If a
-  write lands between reading the value back and stamping the header, the header is stale and the next
-  search rejects the file and rebuilds. Costs a rebuild, never a wrong answer — the staleness check is
-  what protects correctness. (`src/tools/conversation-index-tools.ts`)
-- **`DEAD_PID` in two test files is captured once at module load.** If the OS recycled that pid mid-run
-  the liveness assertions would invert. Test-only flake risk, vanishingly unlikely within one run on a
-  monotonic pid allocator. (`tests/storage/orphan-temp-of-live-repo.test.ts`, `tests/cli/prune.test.ts`)
-
-Recorded as false positives, with the reason, so they are not re-litigated:
-`cleanupOrphanTempFiles(path)` takes the TARGET path and derives the directory itself (that is its
-signature at every call site); the "unbounded peak during `Promise.all`" finding quotes the comment's
-description of the PRE-fix behaviour, which the bounded worker pool replaced (measured peak
-1,191 MB); a partially-failed incremental pass self-heals, because the unwritten file keeps its old
-recorded mtime and is reprocessed next run; `appendSharedCache` is synchronous, so the seed helper has
-nothing to await; and the conversation tests use a unique repo name per tmpdir, so module state cannot
-leak between them.
 
 ### Separate: a hole in the push gate itself, not in this repo
 
@@ -211,27 +104,7 @@ not block a merge.
   `handlePruneLocked` an orchestrator. They are already comment-delimited and share nothing but
   `dataDir`, `dryRun` and the `files`/`bytes` counters, so each extracts cleanly. The pre-existing
   shared-cache-version sweep just below them is already its own block — match that shape.
-- **B-STRUCT-2 `incrementalConversationUpdate` is 149 lines and its file went 200L to 528L**
-  (`src/tools/conversation-index-tools.ts:238`). The file-size violation was created entirely by this
-  release. Recipe: move `conversationsUnchanged`, `incrementalConversationUpdate` and
-  `CONVERSATION_AMEND_MAX_SHARE` into a new `src/tools/conversation-incremental.ts` imported by
-  `indexConversations` — the same split `storage/index-json-mutations.ts` already is from
-  `index-store.ts`. That alone brings the file back under 300L.
 
-Coverage gaps the CQ audit named. The first is CLOSED in this release
-(`tests/server/health-cache-report.test.ts` covers `cache-report.ts`, the `/health` caches block and
-the opt-out); the rest are open:
-
-- **B-COV-2** no test asserts `CONVERSATION_SEARCH_CONCURRENCY` actually bounds in-flight searches —
-  the fan-out's correctness is covered, its boundedness is not. Instrument `searchOne` and assert
-  peak concurrency at or below the configured value.
-- **B-COV-3** `MAX_EMBEDDING_ENTRIES = 64` in `conversation-cache.ts` has no eviction test (seed 65+).
-- **B-COV-4** `saveEdgeCache`'s new `cleanupOrphanTempFiles` call is untested at the integration
-  point; only the primitive is tested standalone.
-- **B-CQ14-1** `evictBM25OverBudget` (`index-tools/state.ts`) and `evictOverBudget`
-  (`conversation-cache.ts`) are near-identical LRU policy, just under the duplication threshold. A
-  shared `evictLRUOverBudget(map, budget, pinned, onEvict?)` would close it. The two already share
-  their *pricing* functions after this release; this is the second-order duplication of the *policy*.
 - **B-CI-1** (pre-existing) the CI workflow runs the build but never the linter, so it enforces the
   typecheck half of the lint script and not the Biome half.
 
@@ -268,28 +141,6 @@ timeouts, cache drop on child failure, the write barrier, out-of-process before 
 N+1, row-wise push, rankMatches storage-error rethrow, child payload checks, mock fidelity, nest
 lifecycle id pairing, a cross-root cap on concurrent index children. What follows was deferred, each with its defer-reason.
 
-- **B-0210-1 [structural-refactor (multi-file)] one `SymbolQuery` predicate.** `applySymbolQuery`
-  (storage/index-store.ts) and `filterCachedSymbols` (tools/index-tools/registry.ts) are line-for-line
-  twins, and registry.ts still says they must not share — narrow-reads.ts now imports from storage, so
-  that reason is gone. Recipe: move the predicate into storage/narrow-filters.ts next to
-  `filterByFiles`; make both call sites use it; keep the SQL `buildPredicate` as the only other
-  statement of the rule and let the backend-parity tests guard the pair.
-- **B-0210-2 [structural-refactor (multi-file)] one test helper.** tests/helpers/index-accessors-from-fixture.ts
-  (24 suites) and tests/helpers/narrow-index-mock.ts (32 suites) implement the same contract with
-  different summary-count and option-forwarding behaviour. Recipe: keep the fixture helper (it forwards
-  options), port the mock's callers to it, delete the mock.
-- **B-0210-3 [structural-refactor (multi-file)] child-run orchestration out of folder-indexer.ts.**
-  It grew 639 → 810 lines (`indexFolder` is 534). Recipe: move `childRunsByKey`,
-  `childRunTailByRoot`, `indexFolderInChild`, `adoptChildIndex` into out-of-process.ts (or a sibling
-  `child-runs.ts`), leaving `indexFolder` one `if (shouldIndexOutOfProcess()) return …` call.
-- **B-0210-6 [NIT] dead `resolveHonoEntryFile` / `resolveSymbolPosition`.** Both are now reference
-  implementations their tests pin (and `positionOfSymbol`'s column logic is covered through the
-  latter). Fold the tests onto the live functions, then delete.
-- **B-0210-7 [NIT] chunked `limit`/order in `streamSymbolsSqlite` / `findSymbolsSqlite` for >900 ids.**
-  No caller passes that many ids with a limit today; the cached and DB paths would disagree if one did.
-- **B-0210-8 [NIT] test depth.** The new parity tests use fixtures under one stream page, so
-  multi-page early-stop, the 200-symbol framework sample boundary and the stale-index → not-found
-  invariant are untested; `index-out-of-process` has no crash/no-marker/bad-request child case.
 
 ## B-SEED-CHUNKS-1 [P1] a seeded chunk generation hides the full symbol embeddings (measured 2026-10-13, Mac) — FIXED 8ef78354 [FIXED 8ef78354 — verified 2026-12-08 against origin/main]
 - **Status:** FIXED in 8ef78354. Root cause: the donor `ux-filter-bar-1012` was indexed during `git worktree add` (7 files) and its
@@ -330,10 +181,8 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
   blocked.
 - Source: zuvo-plugin session 2026-10-18 (observed twice).
 - [ ] B-mcp-connection-drops-PROCESS-b760f375 subject:mcp-connection-drops — [PROCESS] the CodeSift MCP connection dropped repeatedly in one long session (ECONNRESET, then ECONNREFUSED on 127.0.0.1:7077); its tools vanished until a manual /mcp reconnect | evidence: zuvo-plugin session d92758c6, 2026-10-13..20: 'codesift (ECONNRESET): TypeError dialing http://127.0.0.1:7077…' at start, /mcp 'Reconnected to codesift' twice on 2026-10-15, then 'codesift (ECONNREFUSED)' with all 60 tools removed on 2026-10-16 and 10-18; the precheck hooks kept denying grep/find meanwhile (B-pre-tool-use-BUG-670209c5) | fix: find why the HTTP server on :7077 resets/stops (logs, restarts, memory), add a supervisor or client-side reconnect, and make SessionStart report a dead server | severity: medium | source: drive-by:dup-map | conf: 80 | seen: 1 | ledger: F-b760f375ace3 | 2026-10-20
-- [ ] B-mcp-annotations-client-use-PROCESS-a5ddf46b subject:mcp-annotations-client-use — [PROCESS] Nobody checked whether Claude Code or Codex act on the MCP annotations shipped in 0.26.4 | evidence: PR #80 added readOnlyHint/destructiveHint/idempotentHint/openWorldHint to all tools and tests that they reach tools/list; whether any client uses them (permission prompts, parallel read-only calls, a destructive warning) was assumed, not measured. | fix: Check each client once: Claude Code permission prompt for rename_symbol vs search_text, Codex approval mode, parallel calls; write the result in CLAUDE.md next to the annotations section. If no client uses them, they stay documentation, and the classification needs less care. | severity: low | source: drive-by:session-2026-11-03 | conf: 60 | seen: 1 | ledger: F-a5ddf46bcd0a | 2026-11-03 [branch:docs/session-backlog-2026-11-03]
 - [ ] B-auto-prune-CQ-687d55eb src/cli/auto-prune.ts:168 — [CQ] scheduleAutoPrune swallows every runAutoPruneOnce error, so a sweep that fails before spawning leaves no trace | evidence: catch(() => {}) in scheduleAutoPrune; auto-prune.log only receives the CHILD's output, so a failure in the stamp write, openSync or spawn itself is invisible. Raised as CRITICAL by two reviewers in PR #81 round 2 and left out as pre-existing. | fix: Append one line {at, error} to <dataDir>/auto-prune.log in the catch (best-effort, never throws). Test: spawnChild throws, the log has the line. | severity: low | source: drive-by:session-2026-11-03 | conf: 70 | seen: 1 | ledger: F-687d55ebd58c | 2026-11-03 [branch:docs/session-backlog-2026-11-03]
 - [ ] B-auto-prune-CQ-cc5ae05b src/cli/auto-prune.ts:162 — [CQ] The auto-prune in-flight flag serialises one scheduler only; two daemons on one data dir can still both sweep | evidence: Stamp read-then-write in runAutoPruneOnce is not atomic across processes. Today one daemon per machine (commands-daemon.ts:194 is the only caller). Rejected in PR #81 review for that reason, recorded in CLAUDE.md. | fix: Only if a second daemon per data dir ever becomes possible: take an O_EXCL lock file next to last-prune.json for the read-stamp-spawn sequence. | severity: low | source: drive-by:session-2026-11-03 | conf: 40 | seen: 1 | ledger: F-cc5ae05ba500 | 2026-11-03 [branch:docs/session-backlog-2026-11-03]
-- [ ] B-pattern-execution-regressions.test-TEST-GAP-24ad3f8c tests/tools/pattern-execution-regressions.test.ts:56 — [TEST-GAP] pattern-execution-regressions 'excludes test files…' flaked once in CI (withTests found no only.test.ts match) | evidence: CI run 41583046787 job test (24) on PR #83 (2026-11-03, touched only event-loop-yields.test.ts): line 56 'expected false to be true', test 311ms, no [search_patterns]/[parser] warning in the log. Rerun of the same SHA green. Not reproduced: farm 30/30 isolated (runid 1793683460-2799300-582), 40/40 with 8 parallel copies (1793683742-3028206-6000); main CI green on every run since 2026-10-28. The 'test-only' marker sits in a string literal, so the sourceOnly file scan rejects it by design and the only possible hit is the symbol scan of 'marker' — the miss means the symbol stream returned no sou… | fix: Before the two assertions, assert the fixture index holds the 'marker' symbol of src/only.test.ts with source (and that productionOnly.scanned_symbols > 0); on the next occurrence that pins the miss to indexFolder/streamRepoSymbols vs the include_tests filter. Root-cause only once it recurs with th… | severity: LOW | source: base-branch-flakes | conf: 70 | seen: 1 | ledger: F-24ad3f8c7090 | 2026-11-03 [branch:chore/backlog-pattern-exclusion-flake]
 
 ## B-20261129-BOUNDARIES-COMPLEXITY-TIMEOUT-LARGE-APP check_boundaries / analyze_complexity time out at 90 s on a 2,333-file app (2026-11-21) — FIXED 1dc61e9b + 74b3b510 + #139/#149 (600 s budget, partial results) [FIXED 1dc61e9b + 74b3b510 + #139/#149 (600 s budget, partial results) — verified 2026-12-08 against origin/main]
 - **What:** during an architecture review of tgm-survey-platform `apps/runner` (2,333 files), `check_boundaries` and `analyze_complexity` with the app as scope hit the 90 s tool timeout and returned nothing; the agent fell back to madge/manual reads.
@@ -342,3 +191,15 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
 
 <!-- 2026-12-08 tgm-survey-platform session: stale ?cwd= in ~/.claude.json -->
 - [ ] [MED] `src/cli/setup/mcp.ts|correctness|project-cwd-pins-deleted-worktree` — five Claude Code project entries in `~/.claude.json` (tgm-survey-platform, tgm-survey-tester, QuotasMobi, data-lab, tgm-collect) had the codesift URL pinned to `?cwd=<repo>-worktrees/<branch>`, a linked worktree since deleted, while the entry key was the main checkout. The daemon then logs `ignoring ?cwd=… — no such directory` and every tool without `repo=` fails ("daemon does not know your working directory"); `search_text` with an explicit repo then hit the 8 s cap on a whole-repo scan. Fixed by hand 2026-12-08 (cwd = the entry's own key). Fix: when the project-scoped entry is written from a linked worktree, pin the main checkout (`git rev-parse --git-common-dir`) or the entry key, never the worktree; and in `server.ts` fall back to the client's project root / roots when the declared cwd no longer exists instead of resolving nothing. Add a `codesift doctor` check that lists `?cwd=` values pointing at missing directories.
+- [ ] B-conversation-index-tools-BUG-02135c29 src/tools/conversation-index-tools.ts:71 — [BUG] Two project roots with the same directory name share one conversation repo name (conversations/<basename>), so indexing the second replaces the first in the registry and caches and searches of one ca… | evidence: - | fix: - | severity: high | source: user | conf: 88 | seen: 1 | ledger: F-02135c2931e9 | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-conversation-symbol-lookup-BUG-4a063b33 src/tools/conversation-symbol-lookup.ts:57 — [BUG] findConversationsForSymbol with an unknown repo silently searches the current project conversations instead of reporting that the repo was not found | evidence: - | fix: - | severity: medium | source: user | conf: 88 | seen: 1 | ledger: F-4a063b33937b | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-conversation-symbol-lookup-BUG-fa785e5b src/tools/conversation-symbol-lookup.ts:36 — [BUG] findConversationsForSymbol for a name that does not exist searches conversations for the closest fuzzy symbol match instead of the requested name | evidence: - | fix: - | severity: medium | source: user | conf: 82 | seen: 1 | ledger: F-fa785e5b6705 | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-conversation-symbol-lookup-BUG-a70cd72d src/tools/conversation-symbol-lookup.ts:67 — [BUG] findConversationsForSymbol returns session_count of the returned page only (limit 5 gives at most 5), not of all matching sessions | evidence: - | fix: - | severity: low | source: user | conf: 88 | seen: 1 | ledger: F-a70cd72d448b | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-server-helpers-BUG-00ab0010 src/server-helpers.ts:390 — [BUG] H10 (snapshot reminder after 50 calls) never reaches an agent: the 50th call sets h10Emitted before formatResponse builds the hint, and the hint returns null once the flag is set | evidence: - | fix: - | severity: medium | source: user | conf: 90 | seen: 1 | ledger: F-00ab0010c831 | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-response-hints-BUG-e64189e5 src/server-helpers/response-hints.ts:28 — [BUG] Hint counters (H2, H3, H5, H8, H12) are module-level, so in the shared daemon calls of one client trigger or mute hints of another; H19 is already keyed per caller tree | evidence: - | fix: - | severity: medium | source: user | conf: 88 | seen: 1 | ledger: F-e64189e5ccc0 | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-config-BUG-e51d0d2d src/config.ts:90 — [BUG] CODESIFT_MAX_INDEX_CACHE_MB=1e3 gives a 1 MB cache budget instead of 1000 MB because the value is read with parseInt | evidence: - | fix: - | severity: low | source: user | conf: 90 | seen: 1 | ledger: F-e51d0d2dafbc | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-yii3-migration-categories-infrastructure-BUG-7dfa9c9e src/tools/yii3-migration-categories-infrastructure.ts:28 — [BUG] A web controller declared as "extends Controller" is counted as a Yii3 console controller to migrate | evidence: - | fix: - | severity: medium | source: user | conf: 85 | seen: 1 | ledger: F-7dfa9c9e12df | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-yii3-migration-categories-model-view-BUG-b220241f src/tools/yii3-migration-categories-model-view.ts:43 — [BUG] Form models calling ->load(\\Yii::$app->request->post()) with a leading backslash are not counted by the Yii3 form-model category | evidence: - | fix: - | severity: low | source: user | conf: 88 | seen: 1 | ledger: F-b220241fdb62 | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-sql-scan-BUG-4e001a3f src/parser/extractors/sql-scan.ts:8 — [BUG] SQL scanners ignore block comments and $$ bodies, so a ; or ) inside either ends the statement early and truncates the symbol | evidence: - | fix: - | severity: medium | source: user | conf: 80 | seen: 1 | ledger: F-4e001a3f4d2e | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-python-decorators-BUG-e55fb4a4 src/tools/route-tools/python-decorators.ts:83 — [BUG] trace_route misses FastAPI routes registered on APIRouter(prefix="/x"): the prefix is never joined with the decorator path | evidence: - | fix: - | severity: medium | source: user | conf: 88 | seen: 1 | ledger: F-e55fb4a47ccf | 2026-12-25 [branch:docs/backlog-wave2]
+- [ ] B-pg-driver-BUG-c27428ad src/tools/pg-driver.ts:42 — [BUG] Any failure while importing pg (a broken install, a missing transitive dependency) is reported as "pg not installed", hiding the real error | evidence: - | fix: - | severity: low | source: user | conf: 85 | seen: 1 | ledger: F-c27428adf5a0 | 2026-12-25 [branch:docs/backlog-wave2]
