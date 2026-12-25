@@ -152,7 +152,7 @@ describe("streamSymbolsSqlite", () => {
 });
 
 describe("streamSymbolsSqlite early stop", () => {
-  // Bug it catches: a stop honoured only on the first page, so a budgeted scan reads the whole table.
+  // Bug it catches: a stop honoured only on the first page, so a scan out of budget is handed every page.
   it("stops on the page that returned false, not only on the first", async () => {
     // The second page is at most 2,500 rows (50 rows, grown by the 50 ms page budget).
     seed(Array.from({ length: 4000 }, (_, i) => sym({ id: `s${i}`, name: `n${i}` })));

@@ -17,7 +17,7 @@ export interface WorkspaceScopeError {
 
 /**
  * The summary every workspace feature reads (`workspaces`, `root`, `files`; never a symbol), or null
- * when the repo cannot be resolved.
+ * when there is none to read.
  *
  * A storage fault must NOT become "this repo has no workspaces": `getIndexSummary` throws
  * IndexStorageError for a locked or corrupt index precisely so callers stop rendering it as an empty

@@ -19,6 +19,7 @@ import { loadIndexSqlite } from "../src/storage/sqlite/index-io.js";
 import { loadIndexSummarySqlite, removeFileFromIndexSqlite, saveIncrementalSqlite, setFileMtimesSqlite } from "../src/storage/sqlite/accessors.js";
 import { findSymbolsSqlite, getIndexMetaSqlite, streamSymbolsSqlite } from "../src/storage/sqlite/queries.js";
 import { findSymbolsByRequestedIdsSqlite } from "../src/storage/sqlite/narrow-queries.js";
+import { filterBySymbolQuery } from "../src/storage/narrow-filters.js";
 import { baseForDonor, writeOverlayIndex } from "../src/tools/index-tools/worktree-overlay.js";
 import type { CodeSymbol } from "../src/types.js";
 import { getNativeCore } from "../src/native/index.js";
@@ -134,6 +135,7 @@ try {
   const manyIds = a!.symbols.slice(-5000).map((s) => s.id).reverse();
   const [idsPlain, idsPlainMs] = await time(() => findSymbolsSqlite(plain, { withSource: false, ids: manyIds }));
   const [idsOverlay, idsOverlayMs] = await time(() => findSymbolsSqlite(overlay, { withSource: false, ids: manyIds }));
+  diff(`find by ${manyIds.length} ids against the in-memory filter`, idsPlain, filterBySymbolQuery(a!.symbols, { withSource: false, ids: manyIds }));
   diff(`find by ${manyIds.length} ids (plain ${idsPlainMs} ms, overlay ${idsOverlayMs} ms)`, idsPlain, idsOverlay);
   let nameDiffs = 0;
   const [, namesOverlay] = await time(async () => {

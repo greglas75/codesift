@@ -171,19 +171,20 @@ type BatchHandler = (batch: CodeSymbol[]) => void | boolean | Promise<void | boo
  * for, so `limit` picked other symbols than the resident index and the JSON backend do.
  *
  * Two passes: the rowids of every match first (integers, so holding them all is cheap), then the
- * rows, in rowid order. One snapshot for both, on a private connection because this yields between
+ * rows, in rowid order. `onBatch` can stop the second; the first is an index probe per id, bounded by
+ * the caller's own list. One snapshot for both, on a private connection because this yields between
  * chunks. TypeScript also when the Rust store is loaded: it cuts id lists into the same chunks, and
  * so would a published binary after a fix there.
  */
 async function streamManyIds(dbPath: string, query: SymbolQuery, onBatch: BatchHandler): Promise<void> {
   await openIndexDb(dbPath); // schema and migrations; the private connection runs neither
-  const reader = await openReadConnection(dbPath);
+  const reader = await openReadConnection(dbPath).catch((err: unknown) => rethrowOperational(err, dbPath));
   try {
-    const repo = readMetaValue(reader, "repo");
-    if (repo === undefined) return;
-    const columns = query.withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
     reader.exec("BEGIN");
     try {
+      const repo = readMetaValue(reader, "repo");
+      if (repo === undefined) return;
+      const columns = query.withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
       const matches: number[] = [];
       const limitSql = query.limit === undefined ? "" : ` LIMIT ${Math.max(0, query.limit)}`;
       for (const ids of chunksOf(query.ids ?? [])) {
