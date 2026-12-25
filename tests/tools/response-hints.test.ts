@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { buildResponseHint, resetSessionState, trackSequentialCalls } from "../../src/server-helpers.js";
+import { recordCacheHit } from "../../src/storage/session-state.js";
 
 /**
  * Simulate sequential tool calls by calling buildResponseHint for prior tools.
@@ -640,5 +641,101 @@ describe("H15: search_symbols bare-keyword zero-result", () => {
   it("does NOT fire for queries longer than 8 chars (likely specific identifier)", () => {
     const hint = buildResponseHint("search_symbols", { repo: "local/proj", query: "authorization" }, []);
     expect(hint === null || !hint.includes("H15")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The rule table: exact text and order
+// ---------------------------------------------------------------------------
+
+// Agents and the hint-efficacy telemetry read these codes, and the first hint gets the most attention.
+// Catches a rule that is dropped, reworded or moved while the table is edited. Each row triggers
+// several rules in one call, so their relative order is pinned too.
+describe("hint rules emit exact text in a fixed order", () => {
+  const rows = (n: number): unknown[] => Array.from({ length: n }, () => ({}));
+  const repeat = (tool: string, times: number): void => {
+    for (let i = 0; i < times; i++) trackSequentialCalls(tool);
+  };
+
+  it.each<{ name: string; setup?: () => void; call: Parameters<typeof buildResponseHint>; expected: string }>([
+    {
+      name: "search_text with many matches: H1 H2 H18 H9 H10 H13 H14 H12",
+      setup: () => {
+        for (let i = 0; i < 50; i++) recordCacheHit("search_text", { repo: "r", query: "q" });
+        buildResponseHint("search_text", { query: "plain", file_pattern: "a" }, rows(1));
+        buildResponseHint("search_text", { query: "plain", file_pattern: "b" }, rows(1));
+        repeat("search_text", 3);
+      },
+      call: ["search_text", { query: "how does /api/ password toBeTruthy", regex: true }, rows(60)],
+      expected:
+        "⚡H1(60) ⚡H2(3,codebase_retrieval) "
+        + "⚡H18 query looks like a test-quality pattern — batch multiple via codebase_retrieval(queries=[{type:\"text\",regex:true,query:\"...\"}, ...]) to scan once instead of N times. "
+        + "⚡H9 "
+        + "⚡H10 50+ tool calls this session → call get_session_snapshot to preserve context "
+        + "⚡H13 route query → try trace_route(path=) for full endpoint tracing "
+        + "⚡H14 secret pattern → try scan_secrets(min_confidence=\"high\") "
+        + "⚡H12(3) 3 scopes searched separately → next time batch them: codebase_retrieval(queries=[{type:\"text\",...}, ...])",
+    },
+    {
+      name: "empty search_text for an identifier: both H11 tips",
+      call: ["search_text", { query: "MyClass", file_pattern: "*.ts" }, []],
+      expected: "⚡H11 0 matches for \"MyClass\" — drop file_pattern, or use search_symbols(\"MyClass\") for the declaration.",
+    },
+    {
+      name: "empty search_text with nothing specific to suggest: H11 fallback tip",
+      call: ["search_text", { query: "a b" }, []],
+      expected: "⚡H11 0 matches for \"a b\" — try a broader query or codebase_retrieval(type=\"semantic\").",
+    },
+    {
+      name: "empty search_text for a question: H11 before H9",
+      call: ["search_text", { query: "where is it" }, []],
+      expected: "⚡H11 0 matches for \"where is it\" — use semantic_search for concept questions. ⚡H9",
+    },
+    {
+      name: "search_symbols with many results: H4 H6",
+      call: ["search_symbols", { query: "x", include_source: true }, rows(8)],
+      expected: "⚡H4 ⚡H6(8)",
+    },
+    {
+      name: "empty search_symbols for a bare keyword: H4 H15",
+      call: ["search_symbols", { query: "auth", include_source: true }, []],
+      expected: "⚡H4 ⚡H15 \"auth\" returned 0 symbols — looks like a keyword, not a symbol name. Try search_text(\"auth\") for substring matches.",
+    },
+    {
+      name: "third get_symbol after search_symbols: H2 H7 H8",
+      setup: () => { repeat("search_symbols", 1); repeat("get_symbol", 3); },
+      call: ["get_symbol", {}, {}],
+      expected: "⚡H2(3,get_symbols) ⚡H7 ⚡H8(3)",
+    },
+    {
+      name: "repeated list_repos: H3",
+      setup: () => repeat("list_repos", 2),
+      call: ["list_repos", {}, rows(1)],
+      expected: "⚡H3(2)",
+    },
+    {
+      name: "repeated empty get_file_tree: H5 H16",
+      setup: () => { buildResponseHint("get_file_tree", { repo: "r" }, rows(1)); },
+      call: ["get_file_tree", { repo: "r", name_pattern: "*.kt" }, []],
+      expected: "⚡H5(/) ⚡H16 0 files match name_pattern=\"*.kt\". Try omitting name_pattern, or use get_repo_outline to see file structure.",
+    },
+    {
+      name: "empty find_references: H17",
+      call: ["find_references", { symbol_name: "Gone" }, []],
+      expected: "⚡H17 0 references to \"Gone\" — verify with search_symbols(query=\"Gone\") first; symbol may be misspelled, external, or only referenced in strings/comments (try search_text).",
+    },
+  ])("$name", ({ setup, call, expected }) => {
+    setup?.();
+    expect(buildResponseHint(...call)).toBe(expected);
+  });
+
+  // One-shot rules: repeating them on every later call is what made agents ignore H2 and H12.
+  it("stops emitting H2 and H12 after the call that crossed the threshold", () => {
+    for (const file_pattern of ["a", "b", "c"]) {
+      trackSequentialCalls("search_text");
+      buildResponseHint("search_text", { query: "plain", file_pattern }, rows(1));
+    }
+    trackSequentialCalls("search_text");
+    expect(buildResponseHint("search_text", { query: "plain", file_pattern: "d" }, rows(1))).toBeNull();
   });
 });

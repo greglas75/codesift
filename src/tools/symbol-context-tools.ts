@@ -46,11 +46,6 @@ export function formatSymbolCompact(sym: CodeSymbol): string {
   return `${header}\n${sym.source}`;
 }
 
-/** Format multiple CodeSymbols as compact text, separated by blank lines. */
-export function formatSymbolsCompact(syms: CodeSymbol[]): string {
-  return syms.map(formatSymbolCompact).join("\n\n");
-}
-
 /** Format ContextBundle as compact text. */
 export function formatBundleCompact(bundle: { symbol: CodeSymbol; imports: string[]; siblings: Array<{ name: string; kind: string; start_line: number; end_line: number }>; types_used: string[] }): string {
   const parts: string[] = [];
