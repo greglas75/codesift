@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { buildResponseHint, resetSessionState } from "../../src/server-helpers.js";
+import { runWithRequestContext } from "../../src/server-helpers/request-context.js";
 
 /**
  * Assert on H19 specifically, not on `null`: other hints legitimately ride the same string (the
@@ -28,9 +29,12 @@ function h19(tool: string, args: Record<string, unknown>, data: unknown = []): b
   return (buildResponseHint(tool, args, data) ?? "").includes("H19");
 }
 
+const MANY_REPOS = 201;
+
 let base: string;
 let main: string;
 let linked: string;
+let linked2: string;
 let prevDataDir: string | undefined;
 let gitAvailable = true;
 
@@ -57,6 +61,8 @@ beforeAll(async () => {
     git(main, "commit", "-qm", "init");
     linked = join(main, ".worktrees", "task-1");
     git(main, "worktree", "add", "-q", "-b", "task-1", linked);
+    linked2 = join(main, ".worktrees", "task-2");
+    git(main, "worktree", "add", "-q", "-b", "task-2", linked2);
   } catch {
     gitAvailable = false;
   }
@@ -68,6 +74,11 @@ beforeAll(async () => {
       repos: {
         "local/repo": { name: "local/repo", root: main, symbol_count: 100, file_count: 10 },
         "local/repo@task-1": { name: "local/repo@task-1", root: linked, symbol_count: 100, file_count: 10 },
+        // More names than the mute remembers, all answering from the main checkout.
+        ...Object.fromEntries(Array.from({ length: MANY_REPOS }, (_, i) => [
+          `local/many-${i}`,
+          { name: `local/many-${i}`, root: main, symbol_count: 100, file_count: 10 },
+        ])),
       },
       updated_at: Date.now(),
     }),
@@ -130,5 +141,21 @@ describe("H19 — said once per repo, not once per call", () => {
     // A fresh session must warn again — the memory is a per-session mute, not a permanent one.
     resetSessionState();
     expect(h19("search_text", { repo: "local/repo", query: "a" })).toBe(true);
+  });
+
+  it("warns each caller's tree separately when one daemon serves both", () => {
+    if (!gitAvailable) return;
+    // The shared daemon has one session state for every client: a mute keyed by repo alone let the
+    // first worktree's warning silence the second, which then got the main checkout's files unwarned.
+    const from = (cwd: string): boolean =>
+      runWithRequestContext({ cwd }, () => h19("search_text", { repo: "local/repo", query: "a" }));
+    expect([from(linked), from(linked2), from(linked), from(linked2)]).toEqual([true, true, false, false]);
+  });
+
+  it("still mutes a repeat after more repos than it remembers", () => {
+    if (!gitAvailable) return;
+    vi.spyOn(process, "cwd").mockReturnValue(linked);
+    for (let i = 0; i < MANY_REPOS; i++) h19("get_file_outline", { repo: `local/many-${i}` });
+    expect(h19("get_file_outline", { repo: `local/many-${MANY_REPOS - 1}` })).toBe(false);
   });
 });
