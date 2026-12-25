@@ -23,7 +23,7 @@ import { execSync } from "child_process";
 import { readFileSync } from "fs";
 import * as fs from "fs";
 import * as path from "path";
-import { getSymbol, getSymbols, findReferences, getContextBundle, formatSymbolCompact, formatSymbolsCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
+import { getSymbol, getSymbols, findReferences, getContextBundle, formatSymbolCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
 import { searchSymbols } from "../src/tools/search-tools.js";
 import { getCodeIndex } from "../src/tools/index-tools.js";
 
@@ -131,7 +131,7 @@ async function main(): Promise<void> {
       let siftOutput = "";
       if (ids.length > 0) {
         const syms = await getSymbols(repo.id, ids);
-        siftOutput = formatSymbolsCompact(syms);
+        siftOutput = syms.map(formatSymbolCompact).join("\n\n");
       }
       const siftMs = Math.round(performance.now() - siftStart);
       const siftTok = tokStr(siftOutput);

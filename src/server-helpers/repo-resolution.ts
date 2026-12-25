@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, isAbsolute, resolve, sep } from "node:path";
 import { homedir } from "node:os";
+import { registryPathFromEnv } from "../config.js";
 import { findWorkingTree, canonicalPath } from "../utils/worktree.js";
 import { getRepoName } from "../storage/registry.js";
 import { currentCwd, hasRequestContext } from "./request-context.js";
@@ -16,32 +17,20 @@ import { currentCwd, hasRequestContext } from "./request-context.js";
 // The real repo is in the RESULT, and the tracker reads it from there now.
 const TOOLS_WITHOUT_REPO = new Set(["list_repos", "index_file", "index_folder", "index_repo", "index_conversations", "discover_tools", "describe_tools", "search_conversations", "search_all_conversations", "get_session_snapshot", "get_session_context", "usage_stats", "usage_hotspots", "usage_trace_session", "retros_list", "retros_analyze", "memory_candidate_extract", "optimization_candidates", "pope_insights_push_candidates", "test_tool"]);
 
-/**
- * Default registry location, honoring `CODESIFT_DATA_DIR` like every other
- * consumer (config.ts, the hooks, usage-tracker, telemetry). This used to be a
- * module-level `join(homedir(), ".codesift", …)` constant, which silently
- * ignored the override: a process pointed at an alternate data dir still
- * auto-resolved repos out of the real `~/.codesift/registry.json`. Resolved per
- * call rather than once at import so setting the env var after module load
- * still takes effect.
- */
-function defaultRegistryPath(): string {
-  const dataDir = process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
-  return join(dataDir, "registry.json");
-}
 const CONVERSATIONS_PREFIX = join(homedir(), ".claude", "projects") + sep;
 
-interface RegistryRepoMeta {
+export interface RegistryRepoMeta {
   name: string;
   root: string;
   symbol_count: number;
   file_count: number;
+  index_path?: string;
 }
 
 const registryCache = new Map<string, { mtimeMs: number; entries: RegistryRepoMeta[] }>();
 
 /** Read registry synchronously, cached by mtime to avoid disk hits in the hot path. */
-export function loadRegistrySync(registryPath: string = defaultRegistryPath()): RegistryRepoMeta[] {
+export function loadRegistrySync(registryPath: string = registryPathFromEnv()): RegistryRepoMeta[] {
   try {
     // Key the cache on the resolved path. The default is already absolute, so
     // this changes nothing for production callers — it stops a relative path
@@ -92,7 +81,7 @@ export function isAncestorOrEqual(ancestor: string, descendant: string): boolean
  *  5. If nothing matches, fall back to `local/<basename(cwd)>` so the tool
  *     surfaces a clear NOT INDEXED error instead of silently using a stale value.
  */
-export function resolveRepoFromCwd(cwd: string, registryPath: string = defaultRegistryPath()): string {
+export function resolveRepoFromCwd(cwd: string, registryPath: string = registryPathFromEnv()): string {
   const usable = loadRegistrySync(registryPath).filter(
     (r) =>
       typeof r.root === "string" &&
@@ -134,7 +123,7 @@ export function resolveRepoFromCwd(cwd: string, registryPath: string = defaultRe
  */
 export function repoRootFor(
   repoName: string,
-  registryPath: string = defaultRegistryPath(),
+  registryPath: string = registryPathFromEnv(),
 ): string | null {
   for (const r of loadRegistrySync(registryPath)) {
     if (r.name === repoName && typeof r.root === "string") return r.root;
@@ -158,7 +147,7 @@ export function repoRootFor(
  */
 export function canonicalizeRepoName(
   repoName: string,
-  registryPath: string = defaultRegistryPath(),
+  registryPath: string = registryPathFromEnv(),
 ): string {
   if (isAbsolute(repoName)) return repoName; // resolved by path downstream
   const lower = repoName.toLowerCase();

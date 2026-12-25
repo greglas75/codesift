@@ -205,3 +205,37 @@ For index-reading tools this is the familiar H19 (a confidently wrong answer abo
 tree); for the git tools it is a hard `Git diff failed: …` that never names the real cause.
 `trace_call_chain` is the opposite shape — 15.8% on names vs 9.3% on paths, consistent with
 "symbol not in index" rather than a resolution fault — so do not fold it into this cluster.
+
+## `plan_turn` follow-through (measured 2026-12-25)
+
+**`session_id` is a server process, not a conversation.** The shared daemon writes one id for every
+client, so "the next three calls of the session" mostly belong to other conversations. 650 of the 677
+`plan_turn` calls with recommendations in the last 70 days came from processes serving 5+ repos.
+Follow-through below therefore counts the next non-`plan_turn` calls **on the same repo** in the same
+process within 30 minutes. That is still an approximation: two conversations in one repo look like one.
+
+Mac + ryzen-dev, 0.26.0 to 0.26.12; 573 of the 677 calls had any same-repo follow-up:
+
+| Slice | n | a recommended tool in the next 3 | within 30 min |
+|---|---|---|---|
+| all | 573 | 10.6% | 25.0% |
+| 0.26.12 | 192 | 15.1% | 38.5% |
+| 0.26.4 | 78 | 10.3% | 12.8% |
+| 0.26.2 | 71 | 7.0% | 9.9% |
+| 0.26.0 | 139 | 10.1% | 25.2% |
+
+By week the next-3 rate moves between 2% and 17% (n = 23 to 90) with no step at a release.
+
+By reachability, per recommended tool (3,579 slots): core tools 5.4% used in the next 3 (n = 595);
+hidden tools already called or revealed in that process 3.4% (n = 803); hidden tools not seen before
+0.1% (n = 2,181, 3 uses). `plan_turn` enables what it recommends, but a client sees that only after it
+re-reads `tools/list`. The log does not record whether it did, so "ignored" and "not callable" cannot
+be separated.
+
+By tool: `review_diff` 17% next-3 and 41% in 30 min (n = 93), `changed_symbols` 10% / 27% (n = 59),
+`index_folder` 9% / 9% (n = 208). The database and boundary tools fill most lists and are almost never
+used: `sql_audit` 0 / 4% (n = 257), `analyze_prisma_schema` 0 / 2% (n = 206), `check_boundaries` 0 / 2%
+(n = 185). Rank 1 is used 4.7% of the time in the next 3 (n = 573), ranks 2 to 10 between 0.3% and 2.8%.
+
+This shows long lists with a rarely used tail, not a proven ranking defect: whether those tools fitted
+the task is not in the log. A conversation id in the log would have to come first.
