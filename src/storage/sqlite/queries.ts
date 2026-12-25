@@ -48,7 +48,7 @@ export interface SymbolQuery {
    * The predicates a whole-repo SCAN can push down (ADR-006 stage 6). A scanning tool used to pull
    * every symbol, source included, into V8 and discard most of it in JS; these let the store do the
    * discarding before anything is serialised. Each one is exact — the same answer from SQL, the Rust
-   * store, the resident index and the JSON backend (`symbolMatchesScanPredicates`) — so a caller
+   * store, the resident index and the JSON backend (`filterBySymbolQuery`) — so a caller
    * applies them with no change in what it receives. Regexes stay in the caller: JS and Rust regex
    * semantics differ, so the store only ever gets literal text.
    */
@@ -83,8 +83,7 @@ export const COLUMNS_WITHOUT_SOURCE =
 
 /**
  * SQLite's default parameter limit is 999. An `ids` list longer than that is a hard error rather
- * than a slow query, so it is chunked — and the chunks are unioned by the caller, not by SQL,
- * because a UNION would have to re-sort.
+ * than a slow query, so it is read in chunks: see `streamManyIds`.
  */
 export const MAX_BOUND_PARAMS = 900;
 
@@ -93,7 +92,8 @@ interface Predicate {
   binds: unknown[];
 }
 
-function buildPredicate(query: SymbolQuery, idChunk?: readonly string[]): Predicate {
+/** `ids` is separate from `query.ids` because one statement binds at most `MAX_BOUND_PARAMS` of them. */
+function buildPredicate(query: SymbolQuery, ids: readonly string[] | undefined): Predicate {
   const clauses: string[] = [];
   const binds: unknown[] = [];
   if (query.file !== undefined) { clauses.push("file = ?"); binds.push(query.file); }
@@ -140,19 +140,78 @@ function buildPredicate(query: SymbolQuery, idChunk?: readonly string[]): Predic
   if (query.hasHeritage === true) {
     clauses.push("(json_extract(extras, '$.extends') IS NOT NULL OR json_extract(extras, '$.implements') IS NOT NULL)");
   }
-  if (idChunk !== undefined) {
-    clauses.push(`id IN (${idChunk.map(() => "?").join(",")})`);
-    binds.push(...idChunk);
+  if (ids !== undefined) {
+    if (ids.length === 0) clauses.push("0");
+    else { clauses.push(`id IN (${ids.map(() => "?").join(",")})`); binds.push(...ids); }
   }
   return { sql: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", binds };
 }
 
-function chunkIds(ids: readonly string[] | undefined): Array<readonly string[] | undefined> {
-  if (ids === undefined) return [undefined];
-  if (ids.length === 0) return [];
-  const out: string[][] = [];
-  for (let i = 0; i < ids.length; i += MAX_BOUND_PARAMS) out.push([...ids.slice(i, i + MAX_BOUND_PARAMS)]);
+/** `items` in runs one statement can bind. */
+export function chunksOf<T>(items: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += MAX_BOUND_PARAMS) out.push(items.slice(i, i + MAX_BOUND_PARAMS));
   return out;
+}
+
+/** The query with each requested id once: `ids` is a set, however the caller spelled it. */
+function withDistinctIds(query: SymbolQuery): SymbolQuery {
+  return query.ids === undefined ? query : { ...query, ids: [...new Set(query.ids)] };
+}
+
+function needsManyIds(query: SymbolQuery): boolean {
+  return query.ids !== undefined && query.ids.length > MAX_BOUND_PARAMS;
+}
+
+type BatchHandler = (batch: CodeSymbol[]) => void | boolean | Promise<void | boolean>;
+
+/**
+ * More ids than one statement can bind, answered as if it could: rows in rowid order, and `limit`
+ * keeps the first of THOSE. Answering chunk by chunk returns rows in the order the ids were asked
+ * for, so `limit` picked other symbols than the resident index and the JSON backend do.
+ *
+ * Two passes: the rowids of every match first (integers, so holding them all is cheap), then the
+ * rows, in rowid order. `onBatch` can stop the second; the first is an index probe per id, bounded by
+ * the caller's own list. One snapshot for both, on a private connection because this yields between
+ * chunks. TypeScript also when the Rust store is loaded: it cuts id lists into the same chunks, and
+ * so would a published binary after a fix there.
+ */
+async function streamManyIds(dbPath: string, query: SymbolQuery, onBatch: BatchHandler): Promise<void> {
+  await openIndexDb(dbPath); // schema and migrations; the private connection runs neither
+  const reader = await openReadConnection(dbPath).catch((err: unknown) => rethrowOperational(err, dbPath));
+  try {
+    reader.exec("BEGIN");
+    try {
+      const repo = readMetaValue(reader, "repo");
+      if (repo === undefined) return;
+      const columns = query.withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
+      const matches: number[] = [];
+      const limitSql = query.limit === undefined ? "" : ` LIMIT ${Math.max(0, query.limit)}`;
+      for (const ids of chunksOf(query.ids ?? [])) {
+        const { sql, binds } = buildPredicate(query, ids);
+        const rows = reader
+          .prepare(`SELECT rowid AS _rid FROM symbols ${sql} ORDER BY rowid${limitSql}`)
+          .all(...(binds as never[])) as unknown as Array<{ _rid: number }>;
+        for (const row of rows) matches.push(row._rid);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      matches.sort((a, b) => a - b);
+      for (const rowids of chunksOf(query.limit === undefined ? matches : matches.slice(0, Math.max(0, query.limit)))) {
+        const rows = reader
+          .prepare(`SELECT ${columns} FROM symbols WHERE rowid IN (${rowids.map(() => "?").join(",")}) ORDER BY rowid`)
+          .all(...(rowids as never[])) as unknown as SymbolRow[];
+        const batch = rows.map((row) => (query.withSource ? rowToSymbol(row, repo) : rowToSymbolNoSource(row, repo)));
+        if ((await onBatch(batch)) === false) break;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    } finally {
+      try { reader.exec("COMMIT"); } catch { /* the close below is what matters */ }
+    }
+  } catch (err) {
+    rethrowOperational(err, dbPath);
+  } finally {
+    try { reader.close(); } catch { /* already gone */ }
+  }
 }
 
 /**
@@ -189,8 +248,16 @@ async function nativeStoreFor(dbPath: string): Promise<NativeCore | null> {
 
 export async function findSymbolsSqlite(
   dbPath: string,
-  query: SymbolQuery,
+  request: SymbolQuery,
 ): Promise<CodeSymbol[]> {
+  const query = withDistinctIds(request);
+  if (needsManyIds(query)) {
+    const found: CodeSymbol[] = [];
+    await streamManyIds(dbPath, query, (batch) => {
+      for (const symbol of batch) found.push(symbol);
+    });
+    return found;
+  }
   const native = await nativeStoreFor(dbPath);
   if (native) {
     let chunks: string[];
@@ -215,26 +282,18 @@ export async function findSymbolsSqlite(
     const repo = readMetaValue(db, "repo");
     if (repo === undefined) return [];
     const columns = query.withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
-    const out: CodeSymbol[] = [];
-    for (const idChunk of chunkIds(query.ids)) {
-      if (query.limit !== undefined && out.length >= query.limit) break;
-      const { sql, binds } = buildPredicate(query, idChunk);
-      const remaining = query.limit === undefined ? undefined : query.limit - out.length;
-      const limitSql = remaining === undefined ? "" : ` LIMIT ${Math.max(0, remaining)}`;
-      // ORDER BY rowid: the order a full load hands back (`readTablePaged` walks rowid), so a tool
-      // moved from `index.symbols.filter(...)` onto this keeps its result order, and `limit` keeps
-      // choosing the same rows. Without it the order is whatever index the planner picked — name
-      // order for a prefix query — which is a different answer to "the first N", not a slower one.
-      // For an equality on an indexed column SQLite satisfies this from the index itself (rowid is
-      // every index's trailing key), so it costs no sort on the hot predicates.
-      const rows = db
-        .prepare(`SELECT ${columns} FROM symbols ${sql} ORDER BY rowid${limitSql}`)
-        .all(...(binds as never[])) as unknown as SymbolRow[];
-      for (const row of rows) {
-        out.push(query.withSource ? rowToSymbol(row, repo) : rowToSymbolNoSource(row, repo));
-      }
-    }
-    return out;
+    const { sql, binds } = buildPredicate(query, query.ids);
+    const limitSql = query.limit === undefined ? "" : ` LIMIT ${Math.max(0, query.limit)}`;
+    // ORDER BY rowid: the order a full load hands back (`readTablePaged` walks rowid), so a tool
+    // moved from `index.symbols.filter(...)` onto this keeps its result order, and `limit` keeps
+    // choosing the same rows. Without it the order is whatever index the planner picked — name
+    // order for a prefix query — which is a different answer to "the first N", not a slower one.
+    // For an equality on an indexed column SQLite satisfies this from the index itself (rowid is
+    // every index's trailing key), so it costs no sort on the hot predicates.
+    const rows = db
+      .prepare(`SELECT ${columns} FROM symbols ${sql} ORDER BY rowid${limitSql}`)
+      .all(...(binds as never[])) as unknown as SymbolRow[];
+    return rows.map((row) => (query.withSource ? rowToSymbol(row, repo) : rowToSymbolNoSource(row, repo)));
   } catch (err) {
     // Corruption surfaces on the first page touched, not at open, and callers use
     // `isIndexStorageError` to tell a storage fault from "nothing indexed here". Without this the
@@ -257,11 +316,13 @@ export async function findSymbolsSqlite(
  */
 export async function streamSymbolsSqlite(
   dbPath: string,
-  query: SymbolQuery,
+  request: SymbolQuery,
   /** Return `false` to stop early — for callers with a wall-clock budget, which must be able to
    *  abandon a scan without reading the rest of the table. */
-  onBatch: (batch: CodeSymbol[]) => void | boolean | Promise<void | boolean>,
+  onBatch: BatchHandler,
 ): Promise<void> {
+  const query = withDistinctIds(request);
+  if (needsManyIds(query)) return streamManyIds(dbPath, query, onBatch);
   const native = await nativeStoreFor(dbPath);
   if (native) return streamSymbolsNative(native, dbPath, query, onBatch);
   const reader = await openReadConnection(dbPath);
@@ -271,44 +332,40 @@ export async function streamSymbolsSqlite(
     const columns = query.withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
     reader.exec("BEGIN");
     try {
-      // Counted across the whole stream: a limit is a promise about what the caller receives,
-      // and counting it per 900-id chunk delivered up to `limit` per chunk.
       let seen = 0;
-      streams: for (const idChunk of chunkIds(query.ids)) {
-        const { sql, binds } = buildPredicate(query, idChunk);
-        const where = sql === "" ? "WHERE rowid > ?" : `${sql} AND rowid > ?`;
-        const stmt = reader.prepare(
-          `SELECT rowid AS _rid, ${columns} FROM symbols ${where} ORDER BY rowid LIMIT ?`,
+      const { sql, binds } = buildPredicate(query, query.ids);
+      const where = sql === "" ? "WHERE rowid > ?" : `${sql} AND rowid > ?`;
+      const stmt = reader.prepare(
+        `SELECT rowid AS _rid, ${columns} FROM symbols ${where} ORDER BY rowid LIMIT ?`,
+      );
+      let cursor = 0;
+      let rows = 50;
+      for (;;) {
+        const started = Date.now();
+        const page = stmt.all(...(binds as never[]), cursor, rows) as unknown as Array<
+          SymbolRow & { _rid: number }
+        >;
+        // Terminate on EMPTY, not on a short page.
+        //
+        // With the filter in SQL a short page does in fact mean exhaustion — LIMIT counts
+        // MATCHES, not scanned rows — so `page.length < rows` would be correct today. It is not
+        // used anyway, for one round-trip: the moment anyone adds a post-fetch filter in JS (the
+        // obvious way to express a predicate SQL cannot), the short-page test silently becomes
+        // "stop at the first sparsely-matching stretch and report success". Costing one extra
+        // query to remove that trap is the right trade in a reader that folds over 352,000 rows.
+        if (page.length === 0) break;
+        cursor = page[page.length - 1]!._rid;
+        const batch = page.map((row) =>
+          query.withSource ? rowToSymbol(row, repo) : rowToSymbolNoSource(row, repo),
         );
-        let cursor = 0;
-        let rows = 50;
-        for (;;) {
-          const started = Date.now();
-          const page = stmt.all(...(binds as never[]), cursor, rows) as unknown as Array<
-            SymbolRow & { _rid: number }
-          >;
-          // Terminate on EMPTY, not on a short page.
-          //
-          // With the filter in SQL a short page does in fact mean exhaustion — LIMIT counts
-          // MATCHES, not scanned rows — so `page.length < rows` would be correct today. It is not
-          // used anyway, for one round-trip: the moment anyone adds a post-fetch filter in JS (the
-          // obvious way to express a predicate SQL cannot), the short-page test silently becomes
-          // "stop at the first sparsely-matching stretch and report success". Costing one extra
-          // query to remove that trap is the right trade in a reader that folds over 352,000 rows.
-          if (page.length === 0) break;
-          cursor = page[page.length - 1]!._rid;
-          const batch = page.map((row) =>
-            query.withSource ? rowToSymbol(row, repo) : rowToSymbolNoSource(row, repo),
-          );
-          seen += batch.length;
-          if (query.limit !== undefined && seen >= query.limit) {
-            await onBatch(batch.slice(0, batch.length - (seen - query.limit)));
-            break streams;
-          }
-          if ((await onBatch(batch)) === false) break streams; // the whole stream, not this id chunk
-          rows = nextPageRows(rows, Date.now() - started);
-          await new Promise<void>((resolve) => setImmediate(resolve));
+        seen += batch.length;
+        if (query.limit !== undefined && seen >= query.limit) {
+          await onBatch(batch.slice(0, batch.length - (seen - query.limit)));
+          break;
         }
+        if ((await onBatch(batch)) === false) break;
+        rows = nextPageRows(rows, Date.now() - started);
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
     } finally {
       try { reader.exec("COMMIT"); } catch { /* the close below is what matters */ }
@@ -323,16 +380,16 @@ export async function streamSymbolsSqlite(
 /**
  * The native half of `streamSymbolsSqlite`: the SAME loop, with only the page fetch moved to Rust.
  *
- * Page sizing by time budget, termination on an empty page, the limit (counted over the whole
- * stream, as the loop above counts it), early stop and the yields are all this function's — copied, not
- * re-derived, so the two paths cannot disagree about which symbols a stream delivers. What Rust adds
- * is that a page is read off the main thread, from one snapshot held open for the whole stream.
+ * Page sizing by time budget, termination on an empty page, the limit, early stop and the yields are
+ * all this function's — copied, not re-derived, so the two paths cannot disagree about which symbols
+ * a stream delivers. What Rust adds is that a page is read off the main thread, from one snapshot held
+ * open for the whole stream.
  */
 async function streamSymbolsNative(
   native: NativeCore,
   dbPath: string,
   query: SymbolQuery,
-  onBatch: (batch: CodeSymbol[]) => void | boolean | Promise<void | boolean>,
+  onBatch: BatchHandler,
 ): Promise<void> {
   let snapshot: Awaited<ReturnType<NativeCore["openSnapshot"]>>;
   try {
@@ -342,25 +399,24 @@ async function streamSymbolsNative(
   }
   try {
     if (snapshot.repo === null || snapshot.repo === undefined) return;
+    if (query.ids?.length === 0) return;
     let seen = 0;
-    streams: for (const idChunk of chunkIds(query.ids)) {
-      let cursor = 0;
-      let rows = 50;
-      for (;;) {
-        const started = Date.now();
-        const page = await snapshot.page(query, idChunk, cursor, rows);
-        if (page.count === 0) break;
-        cursor = page.lastRowid!;
-        const batch = JSON.parse(page.json) as CodeSymbol[];
-        seen += batch.length;
-        if (query.limit !== undefined && seen >= query.limit) {
-          await onBatch(batch.slice(0, batch.length - (seen - query.limit)));
-          break streams;
-        }
-        if ((await onBatch(batch)) === false) break streams; // the whole stream, not this id chunk
-        rows = nextPageRows(rows, Date.now() - started);
-        await new Promise<void>((resolve) => setImmediate(resolve));
+    let cursor = 0;
+    let rows = 50;
+    for (;;) {
+      const started = Date.now();
+      const page = await snapshot.page(query, query.ids, cursor, rows);
+      if (page.count === 0) break;
+      cursor = page.lastRowid!;
+      const batch = JSON.parse(page.json) as CodeSymbol[];
+      seen += batch.length;
+      if (query.limit !== undefined && seen >= query.limit) {
+        await onBatch(batch.slice(0, batch.length - (seen - query.limit)));
+        break;
       }
+      if ((await onBatch(batch)) === false) break;
+      rows = nextPageRows(rows, Date.now() - started);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
   } catch (err) {
     rethrowNative(err, dbPath);

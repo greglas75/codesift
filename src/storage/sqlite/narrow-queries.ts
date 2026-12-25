@@ -3,14 +3,13 @@ import { openIndexDb, readMetaValue } from "./connection.js";
 import { rethrowOperational } from "./errors.js";
 import { indexIdPrefixes, isOverlayConnection } from "./overlay.js";
 import { rowToSymbol, type SymbolRow } from "./rows.js";
-import { COLUMNS_WITHOUT_SOURCE, MAX_BOUND_PARAMS, rowToSymbolNoSource } from "./queries.js";
+import { chunksOf, COLUMNS_WITHOUT_SOURCE, MAX_BOUND_PARAMS, rowToSymbolNoSource } from "./queries.js";
 
 /**
  * Two narrow reads `SymbolQuery` cannot express, for the hot lookup tools (ADR-004 stage 2).
  *
- * Kept OUT of `SymbolQuery` on purpose. Every predicate added there has to be answered by three
- * hand-written filters — the SQL, the JSON branch and the resident-index filter in the tool layer —
- * and a clause one of them forgets does not throw, it returns MORE rows than were asked for. A
+ * Kept OUT of `SymbolQuery` on purpose. Every predicate added there has to be answered by the SQL, the
+ * Rust store and the in-memory filter (`filterBySymbolQuery`), and a clause one of them forgets does not throw, it returns MORE rows than were asked for. A
  * separate function with one obvious meaning is a filter nobody can half-implement.
  *
  * Both return rows in rowid order across every chunk: the order `readTablePaged` gives a full load,
@@ -19,12 +18,6 @@ import { COLUMNS_WITHOUT_SOURCE, MAX_BOUND_PARAMS, rowToSymbolNoSource } from ".
  */
 
 type RowWithRid = SymbolRow & { _rid: number };
-
-function chunk<T>(items: readonly T[]): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += MAX_BOUND_PARAMS) out.push(items.slice(i, i + MAX_BOUND_PARAMS));
-  return out;
-}
 
 function placeholders(n: number): string {
   return Array.from({ length: n }, () => "?").join(",");
@@ -93,7 +86,7 @@ export async function findSymbolsByRequestedIdsSqlite(
         for (const prefix of indexIdPrefixes(db, repo)) candidates.add(prefix + r);
       }
       const rows: RowWithRid[] = [];
-      for (const ids of chunk([...candidates])) {
+      for (const ids of chunksOf([...candidates])) {
         pushAll(rows, (db
           .prepare(`SELECT rowid AS _rid, ${columns} FROM symbols WHERE id IN (${placeholders(ids.length)})`)
           .all(...(ids as never[])) as unknown as RowWithRid[]));
@@ -119,7 +112,7 @@ export async function findSymbolsByRequestedIdsSqlite(
         candidates.add(r);
         candidates.add(sharedPrefix + r);
       }
-      for (const ids of chunk([...candidates])) {
+      for (const ids of chunksOf([...candidates])) {
         pushAll(rows, (db
           .prepare(`SELECT rowid AS _rid, ${columns} FROM symbols WHERE id IN (${placeholders(ids.length)})`)
           .all(...(ids as never[])) as unknown as RowWithRid[]));
@@ -163,7 +156,7 @@ export async function findSymbolsInFilesSqlite(
     if (wanted.length === 0) return [];
     const columns = withSource ? "*" : COLUMNS_WITHOUT_SOURCE;
     const rows: RowWithRid[] = [];
-    for (const paths of chunk(wanted)) {
+    for (const paths of chunksOf(wanted)) {
       pushAll(rows, (db
         .prepare(`SELECT rowid AS _rid, ${columns} FROM symbols WHERE file IN (${placeholders(paths.length)})`)
         .all(...(paths as never[])) as unknown as RowWithRid[]));

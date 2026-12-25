@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { atomicWriteFile } from "./_shared.js";
+import { indexArtifactPath } from "./index-paths.js";
 
 export const HASH_SNAPSHOT_VERSION = 1;
 
@@ -23,7 +24,7 @@ export function getSnapshotPath(indexPath: string): string {
       `hash-snapshot: expected an .index.json path, got "${indexPath}"`,
     );
   }
-  return indexPath.replace(/\.index\.json$/, ".snapshot.json");
+  return indexArtifactPath(indexPath, ".snapshot.json");
 }
 
 /**

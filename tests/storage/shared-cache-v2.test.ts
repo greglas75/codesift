@@ -7,7 +7,7 @@ import {
   appendSharedCache,
   loadSharedCache,
   contentKey,
-  _resetSharedCacheForTests,
+  resetSharedCacheForTesting,
 } from "../../src/storage/shared-embedding-cache.js";
 
 /**
@@ -45,7 +45,7 @@ beforeEach(async () => {
   // 64 MiB, so give format tests an explicit budget instead of making their
   // result depend on host RAM.
   process.env["CODESIFT_MAX_SHARED_CACHE_MB"] = "256";
-  _resetSharedCacheForTests();
+  resetSharedCacheForTesting();
 });
 
 afterEach(async () => {
@@ -54,7 +54,7 @@ afterEach(async () => {
   else process.env["CODESIFT_DATA_DIR"] = prevDataDir;
   if (prevSharedCacheMb === undefined) delete process.env["CODESIFT_MAX_SHARED_CACHE_MB"];
   else process.env["CODESIFT_MAX_SHARED_CACHE_MB"] = prevSharedCacheMb;
-  _resetSharedCacheForTests();
+  resetSharedCacheForTesting();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -87,7 +87,7 @@ describe("a batch past v1's ceiling is written, not silently dropped", () => {
     expect(v1Error).toMatch(/Invalid string length/);
 
     appendSharedCache(entries);
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
     expect(loaded.size).toBe(N);
   }, 120_000);
@@ -99,7 +99,7 @@ describe("round trip is exact and compact", () => {
     const entries = [0, 1, 2].map((i) => ({ key: keyOf(i), vec: vec(i) }));
     appendSharedCache(entries);
 
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
     for (const e of entries) {
       const got = loaded.get(e.key);
@@ -143,7 +143,7 @@ describe("duplicates are not re-appended", () => {
     const second = (await stat(await cacheFile())).size;
 
     expect(second).toBe(first);
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     expect((await loadSharedCache()).size).toBe(50);
   });
 
@@ -159,7 +159,7 @@ describe("duplicates are not re-appended", () => {
     await mkdir(blocker);
     appendSharedCache([entry]);
 
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
     expect(loaded.has(entry.key)).toBe(true);
   });
@@ -170,7 +170,7 @@ describe("duplicates are not re-appended", () => {
     appendSharedCache([{ key: "z".repeat(32), vec: vec(1) }]);
     expect(cache.size).toBe(0);
     expect(existsSync(await cacheFile()) ? (await stat(await cacheFile())).size : 0).toBe(before);
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     expect((await loadSharedCache()).has("z".repeat(32))).toBe(false);
   });
 });
@@ -188,7 +188,7 @@ describe("a torn tail costs one record, not the cache", () => {
     await fh.truncate(full - 500);
     await fh.close();
 
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const loaded = await loadSharedCache();
     expect(loaded.size).toBe(9);
@@ -207,7 +207,7 @@ describe("a torn tail costs one record, not the cache", () => {
     await fh.write(Buffer.from([0xff, 0xff]), 0, 2, rec + 16);
     await fh.close();
 
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
     expect(loaded.size).toBe(1); // the first record survives; reading stops at the bad one
   });
@@ -247,7 +247,7 @@ describe("a second repo with identical content does not call the model", () => {
 
     // A linked worktree can be indexed by another process. Force the second lookup to reload the
     // persisted file so this proves cross-process reuse rather than only the in-memory fast path.
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     await loadSharedCache();
 
     // Same TEXTS, different repo and different symbol ids — exactly a worktree of the first.
@@ -308,7 +308,7 @@ describe("a corrupt vector is dropped, not served", () => {
     await fh.write(Buffer.from([0x7f, 0x7f]), 0, 2, REC * 5 + 16 + 2 + 4 + 400);
     await fh.close();
 
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
 
     expect(loaded.size).toBe(19);          // one dropped, not one served wrong
@@ -321,7 +321,7 @@ describe("a corrupt vector is dropped, not served", () => {
     await loadSharedCache();
     const e = { key: keyOf(1), vec: vec(1) };
     appendSharedCache([e]);
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
     const loaded = await loadSharedCache();
     expect(Array.from(loaded.get(e.key) as Float32Array)).toEqual(Array.from(e.vec));
   });

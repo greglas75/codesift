@@ -183,35 +183,24 @@ export async function registerGroup(
 /**
  * Get a single group by name. Returns null if not found.
  *
- * Read-only: catches non-fatal load errors and returns null with a warning.
+ * Throws when the registry exists but cannot be read: null would say "no such group" about a file
+ * nobody could open.
  */
 export async function getGroup(
   registryPath: string,
   name: string,
 ): Promise<RepoGroup | null> {
-  let registry: GroupRegistry;
-  try {
-    registry = await loadGroupRegistry(registryPath);
-  } catch {
-    console.warn(`[codesift] group-registry: could not read registry at ${registryPath}`);
-    return null;
-  }
+  const registry = await loadGroupRegistry(registryPath);
   return Object.hasOwn(registry.groups, name) ? registry.groups[name]! : null;
 }
 
 /**
  * List all registered groups.
  *
- * Read-only: catches non-fatal load errors and returns empty array with a warning.
+ * Throws when the registry exists but cannot be read, for the same reason as `getGroup`.
  */
 export async function listGroups(registryPath: string): Promise<RepoGroup[]> {
-  let registry: GroupRegistry;
-  try {
-    registry = await loadGroupRegistry(registryPath);
-  } catch {
-    console.warn(`[codesift] group-registry: could not read registry at ${registryPath}`);
-    return [];
-  }
+  const registry = await loadGroupRegistry(registryPath);
   return Object.keys(registry.groups)
     .filter((k) => Object.hasOwn(registry.groups, k))
     .map((k) => registry.groups[k]!);

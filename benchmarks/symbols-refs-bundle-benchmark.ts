@@ -7,7 +7,7 @@ import { execSync } from "child_process";
 import { readFileSync } from "fs";
 import * as fs from "fs";
 import * as path from "path";
-import { getSymbol, getSymbols, findReferences, getContextBundle, formatSymbolCompact, formatSymbolsCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
+import { getSymbol, getSymbols, findReferences, getContextBundle, formatSymbolCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
 import { searchSymbols } from "../src/tools/search-tools.js";
 import { getCodeIndex } from "../src/tools/index-tools.js";
 
@@ -121,7 +121,7 @@ async function main(): Promise<void> {
     const siftStart = performance.now();
     const siftResult = await getSymbols(repo.id, ids);
     const siftMs = Math.round(performance.now() - siftStart);
-    const siftTok = tokStr(formatSymbolsCompact(siftResult));
+    const siftTok = tokStr(siftResult.map(formatSymbolCompact).join("\n\n"));
 
     allRows.push({ tool: "get_symbols", query: "batch-5", repo: repo.label, nativeTok, siftTok, nativeMs, siftMs });
     console.log(`  5x Read: ${nativeTok} tok, ${nativeMs} ms`);

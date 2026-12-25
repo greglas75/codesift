@@ -208,9 +208,7 @@ export const SQL_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         return { error: "CODESIFT_PG_CONN_STR not set — export a read-only connection string to enable live introspection" };
       }
       const { introspectPgSchema, pgDriftCheck } = await import("../tools/pg-introspect-tools.js");
-      const introspectOpts: import("../tools/pg-introspect-tools.js").IntrospectPgOptions = {};
-      if (args.schema != null) introspectOpts.schema = args.schema as string;
-      const result = await introspectPgSchema(connStr, introspectOpts);
+      const result = await introspectPgSchema(connStr, args.schema != null ? { schema: args.schema as string } : {});
       if ("error" in result) return result;
       if (args.drift_check === true) {
         // Fail loud at the TOP level (not buried under `drift`) so pipelines
