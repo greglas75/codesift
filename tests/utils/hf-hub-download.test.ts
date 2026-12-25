@@ -101,10 +101,12 @@ describe("ensureModelFile", () => {
   beforeEach(async () => {
     cacheDir = await mkdtemp(join(tmpdir(), "hf-hub-test-"));
     vi.stubGlobal("fetch", vi.fn());
+    vi.stubEnv("HF_ENDPOINT", "");
   });
 
   afterEach(async () => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await rm(cacheDir, { recursive: true, force: true });
   });
 
@@ -747,5 +749,46 @@ describe("ensureModelFile", () => {
       const written = await readFile(r1);
       expect(new Uint8Array(written)).toEqual(mockBytes);
     });
+  });
+
+  describe("HF_ENDPOINT mirror", () => {
+    it("downloads from the mirror, path prefix kept, without sending the user's Hub token", async () => {
+      vi.stubEnv("HF_ENDPOINT", "https://mirror.example.com/hf/");
+      vi.stubEnv("HF_TOKEN", "hf_not_for_mirrors");
+      vi.mocked(fetch).mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x07])));
+
+      await ensureModelFile("org/model", "model.safetensors", cacheDir);
+
+      const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+      expect(url).toBe("https://mirror.example.com/hf/org/model/resolve/main/model.safetensors");
+      expect(init?.headers).toBeUndefined();
+    });
+
+    it.each([
+      ["plain http", "http://mirror.example.com"],
+      ["credentials", "https://user:s3cret@mirror.example.com"],
+      ["a query", "https://mirror.example.com?k=s3cret"],
+      ["not a URL", "mirror-s3cret"],
+    ])("refuses an endpoint with %s before any request, without echoing it", async (_name, endpoint) => {
+      vi.stubEnv("HF_ENDPOINT", endpoint);
+
+      const error = await ensureModelFile("org/model", "model.safetensors", cacheDir).catch((e: Error) => e);
+
+      expect((error as Error).message).toMatch(/HF_ENDPOINT must be an https URL/);
+      expect((error as Error).message).not.toContain("s3cret");
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  // A rejected download left in the in-flight map would be replayed to every later caller.
+  it("retries after a failed download instead of replaying the rejection", async () => {
+    vi.mocked(fetch)
+      .mockRejectedValueOnce(new Error("network failure"))
+      .mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x09])));
+
+    await expect(ensureModelFile("org/model", "model.safetensors", cacheDir)).rejects.toThrow(/network failure/);
+    const path = await ensureModelFile("org/model", "model.safetensors", cacheDir);
+
+    expect(await readFile(path)).toEqual(Buffer.from([0x09]));
   });
 });

@@ -12,7 +12,7 @@ import { fetchModelResponse, verifyModelDigest } from "./hf-download-integrity.j
 export const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const DOWNLOAD_TIMEOUT_MS = 30_000;
 
-const HF_BASE = "https://huggingface.co";
+const DEFAULT_HF_BASE = "https://huggingface.co";
 
 // CRITICAL-1 fix: monotonic counter for unique tmp paths within the process
 let tmpSeq = 0;
@@ -39,6 +39,23 @@ function validateInput(modelId: string, filename: string): void {
   // FIX-1: model files are root-level; "/" in filename would silently create un-mkdir'd subpaths
   if (filename.includes("/"))
     throw new Error(`ensureModelFile: invalid filename — must not contain path separators: "${filename}"`);
+}
+
+/**
+ * The Hub to download from: huggingface.co, or the mirror named by HF_ENDPOINT (the
+ * huggingface_hub convention). A mirror gets the same rules as the Hub — HTTPS only, and no
+ * file without a digest from the configured origin that matches the bytes. That digest is the
+ * mirror's own claim, so setting HF_ENDPOINT means trusting the mirror. No token is ever sent.
+ * The rejected value is not echoed: it may carry credentials.
+ */
+function resolveHubBase(): string {
+  const configured = process.env["HF_ENDPOINT"]?.trim();
+  if (!configured) return DEFAULT_HF_BASE;
+  const url = URL.canParse(configured) ? new URL(configured) : null;
+  if (url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error("ensureModelFile: HF_ENDPOINT must be an https URL without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
 }
 
 /** Returns true when `path` exists AND has size > 0. */
@@ -70,7 +87,7 @@ async function downloadToCache(
 
   await mkdir(modelDir, { recursive: true });
 
-  const url = `${HF_BASE}/${modelId}/resolve/main/${filename}`;
+  const url = `${resolveHubBase()}/${modelId}/resolve/main/${filename}`;
   const timeoutMs = opts?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
   const maxBytes = opts?.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const inactivityMs = opts?.inactivityMs;
