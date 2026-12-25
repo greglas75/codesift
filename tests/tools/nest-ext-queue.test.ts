@@ -244,8 +244,8 @@ class SecondProducer { constructor(@InjectQueue('second') queue: Queue) {} }
 
   // Short enough to finish on a backtracking regex (seconds), long enough to fail the bound there.
   it.each([
-    ["a slash divider", "/".repeat(38) + "\n"],
-    ["a run of block comments", "/**/".repeat(27)],
+    ["a slash divider", "/".repeat(44) + "\n"],
+    ["a run of block comments", "/**/".repeat(30)],
   ])("does not backtrack exponentially on %s before an operand", async (_name, filler) => {
     await writeFile(join(tmpRoot, "src/jobs/divider.processor.ts"), `
 @Processor('mail' ${filler} + SUFFIX)
