@@ -7,6 +7,10 @@ import {
   maskNestSource,
   readNestSource,
   requireNestCodeIndex,
+  skipNestDecorators,
+  findNestObjectProperty,
+  firstNestDecoratorArgument,
+  stripLeadingNestComments,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -63,13 +67,13 @@ export async function nestOpenAPIExtract(
 
     if (!/@ApiProperty/.test(source)) continue;
 
-    // Parse DTO classes
-    const classRe = /(?:export\s+)?class\s+(\w+)(?:\s+extends\s+\w+)?\s*\{([\s\S]*?)^\}/gm;
-    let cm: RegExpExecArray | null;
-    while ((cm = classRe.exec(source)) !== null) {
-      const className = cm[1]!;
-      const body = cm[2]!;
+    // Brace-matched class ranges, not a `^}` regex: that one skipped `extends PartialType(X)` and
+    // `implements Y`, and let an empty `class A {}` swallow the next class's properties.
+    for (const range of findNestClassRanges(source)) {
+      const className = range.name;
+      const body = source.slice(range.bodyStart + 1, range.end - 1);
       if (!/@ApiProperty/.test(body)) continue;
+      const maskedBody = maskNestSource(body);
 
       const schema: OpenAPISchema = { type: "object", properties: {}, required: [] };
       const propertyCalls = (["ApiProperty", "ApiPropertyOptional"] as const)
@@ -78,8 +82,11 @@ export async function nestOpenAPIExtract(
         )
         .sort((left, right) => left.start - right.start);
       for (const propertyCall of propertyCalls) {
-        const fieldMatch = /^\s*(?:(?:readonly|public|private|protected|static)\s+)*(\w+)(\??)\s*:\s*([^;=\n]+)/.exec(
-          body.slice(propertyCall.end),
+        // Validator decorators usually sit between `@ApiProperty()` and the field.
+        const fieldStart = skipNestDecorators(maskedBody, propertyCall.end);
+        if (fieldStart === undefined) continue;
+        const fieldMatch = /^(?:(?:declare|readonly|public|private|protected|static)\s+)*(\w+)([?!]?)\s*:\s*([^;=\n]+)/.exec(
+          body.slice(fieldStart),
         );
         if (!fieldMatch) continue;
         const argsStr = propertyCall.args;
@@ -88,11 +95,11 @@ export async function nestOpenAPIExtract(
         const tsType = fieldMatch[3]!.trim();
 
         // Extract description/enum from args
-        const descMatch = /description:\s*['"`]([^'"`]+)['"`]/.exec(argsStr);
+        const description = stringOption(argsStr, "description");
         const enumMatch = /enum:\s*\[([^\]]*)\]/.exec(argsStr);
 
         const prop: OpenAPISchema["properties"][string] = mapTsTypeToOpenAPISchema(tsType);
-        if (descMatch) prop.description = descMatch[1]!;
+        if (description) prop.description = description;
         if (enumMatch) {
           prop.enum = enumMatch[1]!
             .split(",")
@@ -180,16 +187,15 @@ export async function nestOpenAPIExtract(
       const lookFwd = source.slice(blockStart, method.start + methodHeader[0].length);
       const maskedLookFwd = maskNestSource(lookFwd);
       const operationArgs = findDecoratorCalls(lookFwd, "ApiOperation")[0]?.args ?? "";
-      const summary = /\bsummary:\s*['"`]([^'"`]+)['"`]/.exec(operationArgs)?.[1];
-      const description = /\bdescription:\s*['"`]([^'"`]+)['"`]/.exec(operationArgs)?.[1];
+      const summary = stringOption(operationArgs, "summary");
+      const description = stringOption(operationArgs, "description");
       const bearerAuth = classBearerAuth || findDecoratorCalls(lookFwd, "ApiBearerAuth").length > 0;
 
       const responses: OpenAPIOperation["responses"] = {};
       for (const responseCall of findDecoratorCalls(lookFwd, "ApiResponse")) {
         const status = /\bstatus:\s*(\d+)/.exec(responseCall.args)?.[1];
         if (!status) continue;
-        const responseDescription =
-          /\bdescription:\s*['"`]([^'"`]+)['"`]/.exec(responseCall.args)?.[1];
+        const responseDescription = stringOption(responseCall.args, "description");
         const responseType = /\btype:\s*(\w+)/.exec(responseCall.args)?.[1];
         responses[status] = {
           ...(responseDescription ? { description: responseDescription } : {}),
@@ -215,8 +221,7 @@ export async function nestOpenAPIExtract(
       };
       for (const [decorator, status] of Object.entries(specializedResponses)) {
         for (const responseCall of findDecoratorCalls(lookFwd, decorator)) {
-          const responseDescription =
-            /\bdescription:\s*['"`]([^'"`]+)['"`]/.exec(responseCall.args)?.[1];
+          const responseDescription = stringOption(responseCall.args, "description");
           const responseType = /\btype:\s*(\w+)/.exec(responseCall.args)?.[1];
           responses[status] = {
             ...(responseDescription ? { description: responseDescription } : {}),
@@ -231,25 +236,38 @@ export async function nestOpenAPIExtract(
       }
 
       const parameters: OpenAPIOperation["parameters"] = [];
-      const paramRe = /@(Param|Query)\s*\(\s*['"`](\w+)['"`]\s*\)\s*(\w+)\s*:\s*(\w+)/g;
-      let parameterMatch: RegExpExecArray | null;
-      while ((parameterMatch = paramRe.exec(lookFwd)) !== null) {
-        if (maskedLookFwd[parameterMatch.index] !== "@") continue;
+      // The name may be followed by pipes (`@Query('n', new Pipe({..}))`) and further decorators.
+      const declarationAfter = (call: { end: number }): RegExpExecArray | null => {
+        const cursor = skipNestDecorators(maskedLookFwd, call.end);
+        return cursor === undefined ? null : /^(\w+)[?!]?\s*:\s*(\w+)/.exec(lookFwd.slice(cursor));
+      };
+      const inputCalls = (["Param", "Query"] as const)
+        .flatMap((kind) => findDecoratorCalls(lookFwd, kind).map((call) => ({ ...call, kind })))
+        .sort((left, right) => left.start - right.start);
+      for (const call of inputCalls) {
+        const name = /^(['"`])([^'"`$]+)\1$/.exec(firstNestDecoratorArgument(call.args))?.[2];
+        const declaration = declarationAfter(call);
+        if (!name || !declaration) continue;
         parameters.push({
-          name: parameterMatch[2]!,
-          in: parameterMatch[1] === "Param" ? "path" : "query",
-          required: parameterMatch[1] === "Param",
-          schema: { type: mapTsTypeToOpenAPISchema(parameterMatch[4]!).type ?? "object" },
+          name,
+          in: call.kind === "Param" ? "path" : "query",
+          required: call.kind === "Param",
+          schema: { type: mapTsTypeToOpenAPISchema(declaration[2]!).type ?? "object" },
         });
       }
 
       let requestBody: OpenAPIOperation["requestBody"] | undefined;
-      const bodyMatch = /@Body\s*\(\s*\)\s*(\w+)\s*:\s*(\w+)/.exec(lookFwd);
-      if (bodyMatch && maskedLookFwd[bodyMatch.index] === "@") {
+      // `@Body('email')` picks one field, and so does `@Body(FIELD)` on a primitive parameter: neither
+      // type describes the whole body. Any other argument is a pipe.
+      const bodyType = findDecoratorCalls(lookFwd, "Body")
+        .filter((call) => !/^['"`]/.test(stripLeadingNestComments(firstNestDecoratorArgument(call.args)).trim()))
+        .map((call) => declarationAfter(call)?.[2])
+        .find((type) => type !== undefined && !/^(?:string|number|boolean|bigint|object|any|unknown|Date)$/.test(type));
+      if (bodyType) {
         requestBody = {
           content: {
             "application/json": {
-              schema: { $ref: `#/components/schemas/${bodyMatch[2]}` },
+              schema: { $ref: `#/components/schemas/${bodyType}` },
             },
           },
         };
@@ -296,6 +314,13 @@ export async function nestOpenAPIExtract(
     components: { schemas },
     ...(errors.length > 0 ? { errors } : {}),
   };
+}
+
+/** Value of a string option; the other quote characters are ordinary text (`"the user's id"`). */
+function stringOption(args: string, name: string): string | undefined {
+  const value = findNestObjectProperty(args, name);
+  return value === undefined ? undefined : /^(['"`])((?:\\.|(?!\1)[^\\])+)\1/.exec(value)?.[2]
+    ?.replace(/\\(['"`])/g, "$1");
 }
 
 /** Map TypeScript type names to OpenAPI 3.1 primitive types */

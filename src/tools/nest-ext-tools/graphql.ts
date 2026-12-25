@@ -6,6 +6,8 @@ import {
   findNestMethodAfter,
   readNestSource,
   requireNestCodeIndex,
+  splitTopLevelNestArguments,
+  stripLeadingNestComments,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -67,7 +69,11 @@ export async function nestGraphQLMap(
       if (!method || method.start >= owner.end) continue;
 
       // Extract return type from decorator arg: () => Article → Article
-      const returnTypeMatch = /\(\s*\)\s*=>\s*(?:\[\s*)?(\w+)/.exec(call.args);
+      // `() => X`, `returns => X`, `(of) => [X]` — first argument, or second after a field name.
+      // Matching each top-level argument keeps callbacks inside an options object out.
+      const returnTypeMatch = splitTopLevelNestArguments(call.args)
+        .map((arg) => /^(?:\(\s*\w*\s*\)|\w+)\s*=>\s*(?:\[\s*)?([A-Za-z_]\w*)/.exec(stripLeadingNestComments(arg)))
+        .find((match) => match !== null);
       const entry: NestGraphQLEntry = {
         resolver_class: owner.name,
         file: file.path,

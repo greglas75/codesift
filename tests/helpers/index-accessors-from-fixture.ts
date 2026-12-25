@@ -3,6 +3,9 @@
  * test's `getCodeIndex` mock, so a test that stubs one fixture keeps asserting on the tool rather
  * than on which accessor happens to be stubbed (ADR-004 stage 2).
  *
+ * Stub with `mockResolvedValue`, not `mockResolvedValueOnce`: a tool reads the fixture several times,
+ * and a one-shot stub makes every later read see an unindexed repo (an empty result, not an error).
+ *
  * One fixture, projected into all four shapes: two stubs of one fixture drift, and the drift
  * surfaces as a test asserting on the mock.
  *

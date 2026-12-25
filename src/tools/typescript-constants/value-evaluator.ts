@@ -47,6 +47,11 @@ function isStaticTemplateString(node: TSNode): boolean {
     && !node.namedChildren.some((child) => child.type === "template_substitution");
 }
 
+/** tree-sitter lists comments among named children; they are not elements, pairs or operands. */
+function codeChildren(node: TSNode): TSNode[] {
+  return node.namedChildren.filter((child) => child.type !== "comment");
+}
+
 async function evaluateValueNode(
   filePath: string,
   node: TSNode,
@@ -140,7 +145,7 @@ async function evaluateValueNode(
       const items: PythonLiteralValue[] = [];
       let usedImport = false;
       const aliasChain: ResolutionHop[] = [];
-      for (const child of node.namedChildren) {
+      for (const child of codeChildren(node)) {
         const result = await evaluateValueNode(filePath, child, state, depth);
         aliasChain.push(...result.alias_chain);
         usedImport = usedImport || result.used_import;
@@ -168,10 +173,9 @@ async function evaluateValueNode(
       const obj = Object.create(null) as Record<string, PythonLiteralValue>;
       let usedImport = false;
       const aliasChain: ResolutionHop[] = [];
-      for (const pair of node.namedChildren) {
+      for (const pair of codeChildren(node)) {
         if (pair.type !== "pair") return unsupportedNode(pair, aliasChain, usedImport);
-        const keyNode = pair.namedChildren[0];
-        const valueNode = pair.namedChildren[1];
+        const [keyNode, valueNode] = codeChildren(pair);
         if (!keyNode || !valueNode) return unsupportedNode(node, aliasChain, usedImport);
 
         let keyValue: string;
@@ -216,12 +220,16 @@ async function evaluateValueNode(
         used_import: usedImport,
       };
     }
+    // `x as const`, `x satisfies T` and `x!` only affect types: the value is `x`.
+    case "as_expression":
+    case "satisfies_expression":
+    case "non_null_expression":
     case "parenthesized_expression": {
-      const inner = node.namedChildren[0];
+      const inner = codeChildren(node)[0];
       return inner ? await evaluateValueNode(filePath, inner, state, depth) : unsupportedNode(node, [], false);
     }
     case "unary_expression": {
-      const operand = node.namedChildren[0];
+      const operand = codeChildren(node)[0];
       if (!operand) return unsupportedNode(node, [], false);
       const inner = await evaluateValueNode(filePath, operand, state, depth);
       if (!inner.resolved || typeof inner.value !== "number") {

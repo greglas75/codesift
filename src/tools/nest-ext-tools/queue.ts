@@ -4,9 +4,12 @@ import {
   findDecoratorCalls,
   findNestClassRanges,
   findNestMethodAfter,
+  firstNestDecoratorArgument,
   isNodeModulesPath,
   readNestSource,
   requireNestCodeIndex,
+  stripLeadingNestComments,
+  findNestObjectProperty,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -69,7 +72,7 @@ export async function nestQueueMap(
         break candidateFilesLoop;
       }
 
-      const queueName = /^\s*['"`]([^'"`]+)['"`]/.exec(call.args)?.[1] ?? "default";
+      const queueName = queueOrJobName(call.args) ?? "default";
       const handlers: NestQueueProcessor["handlers"] = [];
       const handlerDecorators = [
         "Process", "OnQueueActive", "OnQueueCompleted", "OnQueueFailed",
@@ -80,10 +83,7 @@ export async function nestQueueMap(
           if (handlerCall.start < owner.bodyStart || handlerCall.start >= owner.end) continue;
           const method = findNestMethodAfter(source, handlerCall.end);
           if (!method || method.start >= owner.end) continue;
-          const objectArgs = /^\s*\{([\s\S]*)\}\s*$/.exec(handlerCall.args)?.[1] ?? "";
-        const jobName =
-            /^\s*['"`]([^'"`]+)['"`]/.exec(handlerCall.args)?.[1] ??
-            /\bname:\s*['"`]([^'"`]+)['"`]/.exec(objectArgs)?.[1];
+          const jobName = queueOrJobName(handlerCall.args);
           handlers.push({
             decorator: `@${decorator}`,
             handler: method.name,
@@ -112,7 +112,7 @@ export async function nestQueueMap(
 
     for (const call of findDecoratorCalls(source, "InjectQueue")) {
       if (producers.length >= maxProducers) { truncated = true; break; }
-      const queueName = /^\s*['"`]([^'"`]+)['"`]/.exec(call.args)?.[1];
+      const queueName = queueOrJobName(call.args);
       if (!queueName) continue;
       const owner = findClassAtPosition(classRanges, call.start);
       producers.push({
@@ -129,4 +129,32 @@ export async function nestQueueMap(
     ...(errors.length > 0 ? { errors } : {}),
     ...(truncated ? { truncated } : {}),
   };
+}
+
+// What may follow a name without changing it: comments, `as …`, `!`. Each alternative has exactly one
+// way to match (a line comment runs to its newline, a block comment to its FIRST `*/`, a type to its last
+// character): otherwise a `//////` divider before an operand backtracks exponentially.
+const NAME_TAIL = String.raw`(?:\s*(?:\/\/[^\n]*(?:\n|$)|\/\*(?:(?!\*\/)[\s\S])*\*\/|\bas\s+[\w$.]+(?![\w$.])|!))*\s*$`;
+const QUOTED_NAME = new RegExp(String.raw`^(['"\x60])((?:\\[\s\S]|(?!\1)[^\\])*)\1` + NAME_TAIL);
+const NAMED_CONSTANT = new RegExp(
+  String.raw`^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\s*(?:'[^']*'|"[^"]*"|[\w$.]+)\s*\])*)` + NAME_TAIL,
+);
+
+/**
+ * Name carried by `@Processor` / `@Process` / `@InjectQueue`: a string literal, the `name` of an
+ * options object, or — for a constant such as `QUEUES.EMAIL` — the expression as written, so it is
+ * not reported as the "default" queue or dropped.
+ */
+function queueOrJobName(args: string): string | undefined {
+  const first = stripLeadingNestComments(firstNestDecoratorArgument(args));
+  if (!first) return undefined;
+  const value = first.startsWith("{") ? findNestObjectProperty(first, "name") : first;
+  if (!value) return undefined;
+  const literal = QUOTED_NAME.exec(value);
+  if (literal) {
+    const [, quote, text] = literal;
+    return quote === "`" && text!.includes("${") ? undefined : text!.replace(/\\(.)/g, "$1") || undefined;
+  }
+  // A constant or member access names something stable; a call or concatenation does not.
+  return NAMED_CONSTANT.exec(value)?.[1];
 }

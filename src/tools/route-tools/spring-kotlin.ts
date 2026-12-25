@@ -56,8 +56,10 @@ async function scanMapping(
   mapping: typeof MAPPINGS[number],
 ): Promise<RouteHandler[]> {
   const { index, file, source, code, classPrefix, searchPath } = context;
+  // A quoted path (positional, `value =` or `path =`), or no arguments at all — the latter maps the
+  // class prefix itself. Other argument forms are not guessed at.
   const pattern = new RegExp(
-    `@${mapping.annotation}\\s*\\(\\s*(?:value\\s*=\\s*)?["']([^"']*)["']`,
+    `@${mapping.annotation}\\b(?:\\s*\\(\\s*(?:(?:value|path)\\s*=\\s*)?["']([^"']*)["']|\\s*\\(\\s*\\)|(?!\\s*\\())`,
     "g",
   );
   const handlers: RouteHandler[] = [];
@@ -66,8 +68,10 @@ async function scanMapping(
     if (!matchPath(fullPath, searchPath)) continue;
 
     if (code[match.index] !== "@") continue;
-    const argsStart = code.indexOf("(", match.index);
-    const functionName = functionAfterMapping(code, afterAnnotationArguments(code, argsStart));
+    let cursor = match.index + mapping.annotation.length + 1;
+    while (/\s/.test(code[cursor] ?? "")) cursor++;
+    if (code[cursor] === "(") cursor = afterAnnotationArguments(code, cursor);
+    const functionName = functionAfterMapping(code, cursor);
     if (!functionName) continue;
     const [symbol] = await index.find({ file, name: functionName, withSource: false, limit: 1 });
     handlers.push({
@@ -100,9 +104,10 @@ async function scanSpringFile(
   // `.exec(source)` took the FIRST @RequestMapping anywhere in the file. A method-level mapping
   // declared above the class annotation therefore became the prefix for every route in it. Anchor
   // on the one that actually precedes the class declaration.
-  const classPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"']*)["'][\s\S]{0,400}?\bclass\b/
-    .exec(source)?.[1] ?? "";
-  const context = { index, file, source, code: maskKotlinSource(source), classPrefix, searchPath };
+  const code = maskKotlinSource(source);
+  const classPrefix = [...source.matchAll(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["']([^"']*)["'](?=[\s\S]{0,400}?\bclass\b)/g)]
+    .find((match) => code[match.index] === "@")?.[1] ?? "";
+  const context = { index, file, source, code, classPrefix, searchPath };
   const handlers: RouteHandler[] = [];
   for (const mapping of MAPPINGS) handlers.push(...await scanMapping(context, mapping));
   return handlers;

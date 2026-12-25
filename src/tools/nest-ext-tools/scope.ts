@@ -4,6 +4,7 @@ import {
   findNestClassRanges,
   firstNestDecoratorArgument,
   isNodeModulesPath,
+  maskNestSource,
   readNestSource,
   requireNestCodeIndex,
   splitTopLevelNestArguments,
@@ -78,7 +79,7 @@ export async function nestScopeAudit(
       const args = call.args;
       const name = owner.name;
       const key = `${file.path}:${name}`;
-      const scopeMatch = args.match(/scope:\s*(?:\w+\.)?(REQUEST|TRANSIENT|DEFAULT)\b/);
+      const scopeMatch = maskNestSource(args).match(/scope:\s*(?:\w+\.)?(REQUEST|TRANSIENT|DEFAULT)\b/);
       const scope = (scopeMatch?.[1] ?? "DEFAULT") as ProviderInfo["scope"];
       providers.set(key, { key, name, file: file.path, scope });
 

@@ -90,7 +90,9 @@ export async function nestScheduleMap(
         entry.file === file.path &&
         entry.class_name === className &&
         entry.handler === method.name &&
-        entry.decorator === decorator
+        entry.decorator === decorator &&
+        entry.expression === parsed.expression &&
+        entry.interval_ms === ("interval_ms" in parsed ? parsed.interval_ms : undefined)
       )) continue;
       entries.push({
         class_name: className,
