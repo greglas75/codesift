@@ -43,7 +43,7 @@ still pays the full cycle per file, and the PostToolUse hook (`codesift postinde
 frequent write path in production.
 
 The obvious remaining lever, an in-memory index cache, is unsafe today for a reason recorded
-in `CLAUDE.md`: the hook writes the same index from a separate process, so a cached copy in
+in `docs/engineering/indexing-and-storage.md`: the hook writes the same index from a separate process, so a cached copy in
 the MCP server would silently clobber the hook's writes. There is no cross-process
 invalidation signal in a plain JSON file.
 

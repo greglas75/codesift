@@ -41,7 +41,7 @@ The index cache was bounded by **entry count** (`CODESIFT_MAX_CACHED_INDEXES`, d
 sizes span two orders of magnitude — 349 MB here against a few MB for a small repo — so "at most
 three indexes" is not a memory ceiling in any useful sense; on this machine it permits ~1 GB of
 long-lived heap. The neighbouring embedding cache has been byte-budgeted
-(`CODESIFT_MAX_EMBEDDING_MEM_MB`) since the OOM reports in CLAUDE.md. The asymmetry was noted in
+(`CODESIFT_MAX_EMBEDDING_MEM_MB`) since the OOM reports in docs/engineering/daemon-operations.md. The asymmetry was noted in
 the code comment and then only half-fixed.
 
 ## Decision

@@ -24,7 +24,7 @@ import { wrapNativeBM25, type NativeBM25Index } from "./bm25.js";
 
 const HEADER_FORMAT = 1;
 /** Past this share of changed files, re-applying costs more than the build it saves (cf. the 50%
- *  amend bound measured for conversation indexes in CLAUDE.md). */
+ *  amend bound measured for conversation indexes in docs/engineering/search-and-memory.md). */
 const MAX_CHANGED_SHARE = 0.5;
 
 const PKG_VERSION: string = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;

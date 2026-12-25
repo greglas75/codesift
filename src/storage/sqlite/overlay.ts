@@ -4,9 +4,9 @@ import { INSERT_FILE_SQL } from "./rows.js";
 
 /**
  * A linked worktree's index as an OVERLAY on a shared, read-only base instead of a full copy (see
- * CLAUDE.md, "A linked worktree's index is an overlay"). The overlay database holds only the rows of
- * the files the worktree touched; everything else is read from a base snapshot that every overlay of
- * that donor commit shares.
+ * docs/engineering/indexing-and-storage.md, "A linked worktree's index is an overlay"). The overlay
+ * database holds only the rows of the files the worktree touched; everything else is read from a
+ * base snapshot that every overlay of that donor commit shares.
  *
  * How a connection sees one index: on open, the base is ATTACHed as `ovbase` and TEMP views named
  * `symbols` and `files` put the base rows (minus the masked paths) and the overlay's own rows into
@@ -22,7 +22,7 @@ import { INSERT_FILE_SQL } from "./rows.js";
  * base's largest and OVERLAY_ROWID_BASE, so the ranges never collide and `ORDER BY rowid` still puts
  * new rows last.
  *
- * Constraints the views are shaped by (measurements in CLAUDE.md):
+ * Constraints the views are shaped by (measurements in docs/engineering/indexing-and-storage.md):
  *  - Every column is passed through raw. A computed column (the obvious way to rewrite `id`)
  *    stops SQLite from merging the two branches in rowid order, which made keyset paging and full
  *    streams many times slower. So ids are NOT rewritten: base rows keep the base's prefix and the

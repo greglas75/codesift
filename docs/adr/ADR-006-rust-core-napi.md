@@ -14,10 +14,10 @@ tools:
 
 | fault | where it lives | recorded in |
 |---|---|---|
-| OOM crash-loop on V8's default 4,288 MB heap | the daemon's resident indexes | CLAUDE.md, 2026-08-28 |
-| 15.2 GB heap from a second, unbounded BM25 cache | `tools/conversation-cache.ts` | CLAUDE.md, 2026-09-27 |
+| OOM crash-loop on V8's default 4,288 MB heap | the daemon's resident indexes | docs/engineering/daemon-operations.md, 2026-08-28 |
+| 15.2 GB heap from a second, unbounded BM25 cache | `tools/conversation-cache.ts` | docs/engineering/search-and-memory.md, 2026-09-27 |
 | 349 MB / ~1 s to materialise one 240k-symbol index | `loadIndex`, 161 call sites | ADR-004 |
-| `initialize` at 40 s while the disk was saturated | synchronous `node:sqlite` on the only thread | CLAUDE.md, 2026-09-02 |
+| `initialize` at 40 s while the disk was saturated | synchronous `node:sqlite` on the only thread | docs/engineering/indexing-and-storage.md, 2026-09-02 |
 
 Each was fixed with a bound, a budget, or a smaller page, and each fix was a workaround for the
 same two properties: the data lives on the V8 heap, and the storage API blocks the event loop.
@@ -67,7 +67,7 @@ Rules that hold across all of them:
   and comparing field by field, in CI and on real indexes (this repo; tgm-survey-platform, 240k
   symbols). A difference is a failure, not a known limitation.
 - **Gates are measured in the condition**, on the 240k index and under load — two regressions in
-  one session came from numbers taken where they were easy to get (CLAUDE.md, 2026-08-30).
+  one session came from numbers taken where they were easy to get (docs/engineering/search-and-memory.md, 2026-08-30).
 - **Go/no-go per stage.** A stage that does not pay by its gate stops the programme; the earlier
   stages stand on their own.
 
