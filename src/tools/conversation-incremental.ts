@@ -229,7 +229,6 @@ export async function incrementalConversationUpdate(
   for (const { path } of changed) {
     await saveIncremental(indexPath, path, symbolsByFile.get(path) ?? [], files.get(path));
   }
-  await saveSessionStamps(indexPath, repoName, stamps);
 
   // Both writers stamp `updated_at` themselves, so the value has to be read back rather than assumed:
   // the BM25 header must carry what the database now says, or every later search rejects the file and
@@ -247,6 +246,7 @@ export async function incrementalConversationUpdate(
     return null; // cannot prove what the index says; a full pass will rewrite both consistently
   }
   if (!written || !hasExactlyTheseFiles(written.files, files)) return null;
+  await saveSessionStamps(indexPath, repoName, stamps);
   const updatedAt = written.updated_at;
   const codeIndex: CodeIndex = {
     repo: repoName,

@@ -237,4 +237,5 @@ quietly. It was found by a watchdog logging RSS and handshake every 15 minutes, 
   and file counts every search on the TypeScript engine accepted the file and could not find the session. The
   pass now checks that the stored file rows are the ones it expects before stamping, and otherwise does a
   full pass. A write landing after the check moves `updated_at` past the header and costs a rebuild only
-  (unless it falls in the same millisecond with equal counts, which the header cannot tell apart).
+  (unless it falls in the same millisecond with equal counts, which the header cannot tell apart). Still
+  invisible to the check: a foreign write during the pass that ALSO kept the mtime and the symbol count.

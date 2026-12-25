@@ -30,7 +30,7 @@ export async function loadSessionStamps(indexPath: string, repoName: string): Pr
   const stamps = new Map<string, SessionStamp>();
   const snapshot = await loadHashSnapshot(getSnapshotPath(indexPath), repoName);
   for (const [path, value] of Object.entries(snapshot?.files ?? {})) {
-    const match = /^(\d+(?:\.\d+)?):(\d+)$/.exec(value);
+    const match = /^(-?\d+(?:\.\d+)?):(\d+)$/.exec(value);
     if (match) stamps.set(path, { mtimeMs: Number(match[1]), size: Number(match[2]) });
   }
   return stamps;
@@ -58,8 +58,8 @@ export async function saveSessionStamps(
 }
 
 /** Whether a size was recorded for exactly this version (mtime) of the file. */
-export function hasSizeFor(recorded: SessionStamp | undefined, now: SessionStamp): recorded is SessionStamp {
-  return recorded !== undefined && recorded.mtimeMs === now.mtimeMs;
+export function hasSizeFor(recorded: SessionStamp | undefined, now: SessionStamp): boolean {
+  return recorded?.mtimeMs === now.mtimeMs;
 }
 
 /** True when the file on disk is not the one that was indexed. */
@@ -69,7 +69,7 @@ export function sessionChanged(
   now: SessionStamp,
 ): boolean {
   if (indexedMtimeMs !== now.mtimeMs) return true;
-  return hasSizeFor(recorded, now) && recorded.size !== now.size;
+  return hasSizeFor(recorded, now) && recorded?.size !== now.size;
 }
 
 export function conversationFileEntry(path: string, symbolCount: number, mtimeMs: number): FileEntry {

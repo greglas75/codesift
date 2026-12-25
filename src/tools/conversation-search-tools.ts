@@ -78,7 +78,7 @@ export async function searchConversations(
  */
 const CONVERSATION_SEARCH_CONCURRENCY = (() => {
   const raw = Number(process.env["CODESIFT_CONVERSATION_SEARCH_CONCURRENCY"]);
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 4;
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 4;
 })();
 
 /**
