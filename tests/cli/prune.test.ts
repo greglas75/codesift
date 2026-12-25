@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { loadSqliteCtor } from "../../src/storage/sqlite/runtime.js";
 import { COMMAND_MAP } from "../../src/cli/commands.js";
 import { resetConfigCache } from "../../src/config.js";
 
@@ -165,6 +166,33 @@ describe("codesift prune", () => {
     const check = new DatabaseSync(dbPath);
     expect((check.prepare("SELECT COUNT(*) AS n FROM bulk").get() as { n: number }).n).toBe(8000);
     check.close();
+  });
+
+  // Bug it catches: a refused checkpoint does not throw, so prune counted logs it had not reclaimed.
+  it("leaves a log another connection still reads, and does not report it as checkpointed", async () => {
+    const dbPath = join(dir, `${LIVE}.index.db`);
+    writeIndexDb(dbPath, "local/live", dir);
+    // The copy of SQLite prune uses: POSIX locks do not conflict between two copies in one process.
+    const Sqlite = (await loadSqliteCtor())!;
+    const writer = new Sqlite(dbPath);
+    const reader = new Sqlite(dbPath);
+    try {
+      writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE bulk (blob TEXT)");
+      reader.exec("BEGIN");
+      const count = () => (reader.prepare("SELECT COUNT(*) AS n FROM bulk").get() as { n: number }).n;
+      expect(count()).toBe(0);
+      writer.prepare("INSERT INTO bulk (blob) VALUES (?)").run("x".repeat(500_000));
+      const wal = statSync(`${dbPath}-wal`).size;
+
+      await COMMAND_MAP["prune"]!([], { json: true });
+
+      expect(JSON.parse(stdout)).toMatchObject({ wal_checkpointed: 0, wal_reclaimed_gb: 0 });
+      expect(statSync(`${dbPath}-wal`).size).toBe(wal);
+      expect(count()).toBe(0);
+    } finally {
+      reader.close();
+      writer.close();
+    }
   });
 
   // Bug it catches: a reindex that drops most of an index frees pages but never returns them —

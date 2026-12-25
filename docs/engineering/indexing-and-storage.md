@@ -263,7 +263,9 @@ and anything outside it was already unreachable. Live result: **12.97 GB → 270
 cleanly, and this server's connections routinely do not — a stdio server exits on client disconnect,
 the daemon OOMs, `launchctl unload` is a signal. Measured: **1,488 logs holding 4.17 GB**, 682 of
 them above 64 KB. `prune` now checkpoints those (`wal_checkpointed` / `wal_reclaimed_gb`); a log
-whose database is held open elsewhere is left exactly as it was. 4.17 GB → 0.01 GB.
+another connection still needs is left and not counted. 4.17 GB → 0.01 GB. The checkpoint runs
+PASSIVE first and TRUNCATE only when nothing is left to copy, because TRUNCATE holds the write lock
+while it copies. A refused `wal_checkpoint` does not throw: read `busy` from the row it returns.
 
 **What was NOT the cause, so nobody re-runs it:** deleted worktrees. The obvious hypothesis was that
 most of the 1,535 indexes belonged to worktrees agents had removed — measured, **4** of 1,511
@@ -351,7 +353,7 @@ therefore reports **602 of 608 entries broken** on a completely healthy data dir
 
 **`prune` is two-pass by design, and `--dry-run` cannot show the second pass.** Run 1 unregisters
 stale repos; their artifacts get "one full run of retention" (the guard is
-`live.has(hash) || staleHashes.has(hash)` in `commands-maintenance.ts`), so run 2 collects them.
+`live.has(hash) || staleHashes.has(hash)` in `cli/prune/reclaim.ts`), so run 2 collects them.
 Because the registry is only rewritten `if (!dryRun && stale.length > 0)`, a dry-run never advances
 that state and reports only pre-existing orphans. Measured: dry-run `freed_gb: 2.1` / 9 files,
 against **17.08 GB / 374 files** on the real second pass — 65 GB → 46 GB overall. Read `stale_repos`
