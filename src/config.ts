@@ -73,10 +73,41 @@ export function localEmbeddingsDisabled(): boolean {
  */
 function scaledCacheBudgetMb(divisor: number, cap: number): number {
   const total = totalmem();
+  // Inclusive boundaries: a 16 GB machine reports ~16·GiB, and it must get the small budget, not the
+  // next tier up.
   if (total <= 16 * GIB) return 256;
   if (total <= 32 * GIB) return 512;
   const totalMb = total / (1024 * 1024);
   return Math.min(cap, Math.max(1024, Math.floor(totalMb / divisor)));
+}
+
+/**
+ * A resident-cache budget in bytes: `envVar` (in MB) when it is a positive number, else the RAM-scaled
+ * default. The caches differ only in their share of RAM (`1/divisor`) and their cap.
+ */
+function cacheBudgetBytes(envVar: string, divisor: number, capMb: number): number {
+  const raw = process.env[envVar];
+  const n = raw ? parseInt(raw, 10) : NaN;
+  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
+  return scaledCacheBudgetMb(divisor, capMb) * 1024 * 1024;
+}
+
+/**
+ * Budget for the Rust call graphs `graph-native.ts` keeps resident. They live outside the V8 heap, so
+ * nothing else bounds them: a count cap of four let two graphs of one 1.4M-symbol repo (tests in and
+ * out) hold 6.6 GB on 2026-10-10, half the daemon's RSS. The most recently used graph is always kept.
+ */
+export function callGraphCacheBudgetBytes(): number {
+  return cacheBudgetBytes("CODESIFT_MAX_CALL_GRAPH_CACHE_MB", 32, 8192);
+}
+
+/**
+ * Resident budget for native vector sets (ADR-006 stage 11): vectors in Rust memory, which V8 cannot
+ * see. Sized like the call graph rather than the embedding cache: one rdesigner worktree is 463k ×
+ * 768 floats = 1.42 GB, more than the embedding budget lets the TypeScript fallback hold.
+ */
+export function vectorCacheBudgetBytes(): number {
+  return cacheBudgetBytes("CODESIFT_MAX_VECTOR_CACHE_MB", 32, 8192);
 }
 
 /**
@@ -86,37 +117,8 @@ function scaledCacheBudgetMb(divisor: number, cap: number): number {
  * else. This is pure eviction pressure — semantic search still works, it just
  * keeps fewer repos resident.
  */
-/**
- * Budget for the Rust call graphs `graph-native.ts` keeps resident. They live outside the V8 heap, so
- * nothing else bounds them: a count cap of four let two graphs of one 1.4M-symbol repo (tests in and
- * out) hold 6.6 GB on 2026-10-10, half the daemon's RSS. The most recently used graph is always kept.
- */
-export function callGraphCacheBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_CALL_GRAPH_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
-}
-
-/**
- * Resident budget for native vector sets (ADR-006 stage 11): vectors in Rust memory, which V8 cannot
- * see. Sized like the call graph rather than the embedding cache: one rdesigner worktree is 463k ×
- * 768 floats = 1.42 GB, more than the embedding budget lets the TypeScript fallback hold.
- */
-export function vectorCacheBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_VECTOR_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
-}
-
 export function embeddingMemBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_EMBEDDING_MEM_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  // Inclusive boundaries: a 16 GB machine reports ~16·GiB, and it must get the
-  // small budget, not the next tier up.
-  return scaledCacheBudgetMb(64, 4096) * 1024 * 1024;
+  return cacheBudgetBytes("CODESIFT_MAX_EMBEDDING_MEM_MB", 64, 4096);
 }
 
 /**
@@ -132,12 +134,9 @@ export function embeddingMemBudgetBytes(): number {
  * two now agree. A repo evicted here is re-read, not lost.
  */
 export function indexCacheMemBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_INDEX_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
   // A larger share than embeddings: this is the cache whose miss costs a cold
   // index load, i.e. the one a client can time out on.
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
+  return cacheBudgetBytes("CODESIFT_MAX_INDEX_CACHE_MB", 32, 8192);
 }
 
 export interface Config {
