@@ -29,6 +29,28 @@ export type ExtractorVersionMismatchRow = {
 export type ExtractorVersionCheckable = Pick<CodeIndex, "extractor_version" | "files">;
 
 /**
+ * Languages whose extractor existed before `EXTRACTOR_VERSIONS` listed it. An index without their
+ * key was written by extractor 1.0.0, not by an unknown one: reading the gap as a mismatch would make
+ * nearly every index on a machine stale the day the key was added (almost all hold Markdown).
+ */
+const BASELINE_VERSION = "1.0.0";
+const VERSIONED_LATER: ReadonlySet<string> = new Set([
+  "go", "rust", "java", "ruby", "css", "markdown", "prisma", "sql", "conversation",
+]);
+
+/** File languages that share another language's extractor version. */
+const EXTRACTOR_KEY_ALIASES: Readonly<Record<string, string>> = {
+  tsx: "typescript",
+  "sql-jinja": "sql",
+  "gradle-kts": "kotlin",
+};
+
+/** The `EXTRACTOR_VERSIONS` key that covers files of this language. */
+export function extractorKeyFor(language: string): string {
+  return EXTRACTOR_KEY_ALIASES[language] ?? language;
+}
+
+/**
  * Return every language whose stored extractor version differs from the bundled version.
  * Newly added extractors are tolerated until the index actually contains that language.
  */
@@ -39,7 +61,7 @@ export function collectExtractorVersionMismatches(
   const stored = index.extractor_version ?? {};
   const storedKeys = Object.keys(stored);
   const indexedLanguages = new Set<string>();
-  for (const file of index.files) indexedLanguages.add(file.language);
+  for (const file of index.files) indexedLanguages.add(extractorKeyFor(file.language));
 
   const out: ExtractorVersionMismatchRow[] = [];
   if (index.files.length === 0 && storedKeys.length === 0) {
@@ -51,9 +73,9 @@ export function collectExtractorVersionMismatches(
 
   for (const lang of Object.keys(currentVersions)) {
     const expected = currentVersions[lang];
-    const actual = stored[lang];
+    const actual = stored[lang] ?? (VERSIONED_LATER.has(lang) ? BASELINE_VERSION : undefined);
     if (expected === actual) continue;
-    if (actual === undefined && !indexedLanguages.has(lang)) continue;
+    if (stored[lang] === undefined && !indexedLanguages.has(lang)) continue;
     out.push({
       language: lang,
       expected: expected ?? "unknown",

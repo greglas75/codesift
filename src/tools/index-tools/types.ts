@@ -1,3 +1,5 @@
+import type { IndexFolderReport } from "./out-of-process.js";
+
 export interface IndexFolderResult {
   repo: string;
   root: string;
@@ -34,4 +36,28 @@ export interface IndexFolderResult {
   files_reparsed?: number;
   /** Symbol vectors cloned from the seed's donor instead of being embedded again. */
   seeded_vectors?: number;
+}
+
+export interface IndexFolderOptions {
+  incremental?: boolean | undefined;
+  include_paths?: string[] | undefined;
+  watch?: boolean | undefined;
+  /**
+   * Cap on files indexed in a single pass. When the walker hits this, it
+   * returns partial results with a warning rather than blowing through
+   * memory. Default: DEFAULT_MAX_FILES (or CODESIFT_MAX_FILES env var).
+   */
+  max_files?: number | undefined;
+  /**
+   * Bypass the watcher-active short-circuit (see lastFullIndexAt). Used by
+   * indexRepo for fresh clones where defensive reindex is correct.
+   */
+  force?: boolean | undefined;
+  /**
+   * Internal — set only by `src/cli/index-child.ts`. Marks this call as running inside an index
+   * child: what the daemon must act on afterwards (frameworks to enable, whether the full path
+   * completed) is recorded here instead of being applied to a process that is about to exit.
+   */
+  report?: IndexFolderReport | undefined;
+  onProgress?: ((message: string) => void) | undefined;
 }

@@ -14,5 +14,16 @@ export const EXTRACTOR_VERSIONS = {
   php: "2.0.0", // v2: extends/implements/uses_traits/modifiers/attributes on classes; typed properties + readonly + @var fallback on properties; promoted constructor params as synthetic field symbols; backed enum types; method-level modifiers + attributes; Codeception base classes (Unit/Cest/Cept) classify as test_suite - forces full reindex of PHP files
   astro: "1.0.0",
   kotlin: "1.0.0",
+  // Added after indexes with these languages were already in the wild: a missing key reads as 1.0.0
+  // (VERSIONED_LATER in storage/index-version.ts). A new language needs no entry there.
+  go: "1.0.0",
+  rust: "1.0.0",
+  java: "1.0.0",
+  ruby: "1.0.0",
+  css: "1.0.0",
+  markdown: "1.0.0",
+  prisma: "1.0.0",
+  sql: "1.0.0",
+  conversation: "1.0.0",
   monorepo: "1.0.0", // workspace resolver - bump forces reindex when workspace schema changes
 } as const;
