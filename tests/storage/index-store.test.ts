@@ -417,6 +417,20 @@ describe("index-store", () => {
       expect(isExtractorVersionCurrent(index, { ...EXTRACTOR_VERSIONS })).toBe(false);
     });
 
+    // Go, Markdown, SQL and others got their version entry long after they were indexed. Reading the
+    // missing key as a mismatch would turn nearly every index on a machine stale on upgrade.
+    it("accepts an index from before its language had a version entry, until that entry is bumped", async () => {
+      const { collectExtractorVersionMismatches } = await import("../../src/storage/index-store.js");
+      const { EXTRACTOR_VERSIONS } = await import("../../src/tools/index-shared.js");
+      const index = makeIndex({
+        extractor_version: { typescript: EXTRACTOR_VERSIONS.typescript },
+        files: [makeFile("a.go", "go"), makeFile("README.md", "markdown"), makeFile("m.sql", "sql-jinja")],
+      });
+      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS })).toEqual([]);
+      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS, sql: "2.0.0" }))
+        .toEqual([{ language: "sql", expected: "2.0.0", actual: "1.0.0" }]);
+    });
+
     it("loadIndexOrStale flags stale when an indexed language drifts versions", async () => {
       const indexPath = join(tmpDir, "stale-with-files.index.json");
       const index = makeIndex({

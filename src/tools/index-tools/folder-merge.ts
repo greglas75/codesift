@@ -20,6 +20,8 @@ export interface FolderMergeContext {
   maxFiles: number;
   hitFileLimit: boolean;
   includePaths: string[] | undefined;
+  /** Whether stored symbols of this language came from an older extractor (snapshot-reuse.ts). */
+  isOutdated?: (language: string) => boolean;
 }
 
 export interface FolderMergeResult {
@@ -276,7 +278,14 @@ export async function validateAndMergeFolderWalk(
     for (const fe of existing.files) {
       if (walkedPaths.has(fe.path)) continue; // walk result wins for these
       if (inScope(fe.path)) continue; // in-scope + not walked = deleted-in-scope
-      preservedEntries.push(fe);
+      // The saved index carries the current extractor versions, so a file kept from an older
+      // extractor is marked for the next walk that reaches it; nothing else would re-extract it.
+      if (context.isOutdated?.(fe.language)) {
+        const { mtime_ms: _mtime, ...rest } = fe;
+        preservedEntries.push({ ...rest, stale: true });
+      } else {
+        preservedEntries.push(fe);
+      }
       preservedFilePaths.add(fe.path);
     }
     const preservedSymbols = existing.symbols.filter((s) =>
