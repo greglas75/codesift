@@ -4,13 +4,12 @@ import {
   findDecoratorCalls,
   findNestClassRanges,
   findNestMethodAfter,
-  findTopLevelStringProperty,
   firstNestDecoratorArgument,
   isNodeModulesPath,
-  maskNestSource,
   readNestSource,
   requireNestCodeIndex,
   stripLeadingNestComments,
+  findNestObjectProperty,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -140,9 +139,10 @@ export async function nestQueueMap(
 function queueOrJobName(args: string): string | undefined {
   const first = stripLeadingNestComments(firstNestDecoratorArgument(args));
   if (!first) return undefined;
-  const literal = /^['"`]([^'"`]+)['"`]/.exec(first)?.[1];
+  const value = first.startsWith("{") ? findNestObjectProperty(first, "name") : first;
+  if (!value) return undefined;
+  const literal = /^['"`]([^'"`]+)['"`]/.exec(value)?.[1];
   if (literal) return literal;
-  if (!first.startsWith("{")) return first;
-  return findTopLevelStringProperty(first, "name")
-    ?? /[{,]\s*name\s*:\s*([A-Za-z_$][\w$.]*)/.exec(maskNestSource(first))?.[1];
+  // A constant or member access names something stable; a call or other expression does not.
+  return /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^[\]]*\])*$/.exec(value.trim())?.[0];
 }

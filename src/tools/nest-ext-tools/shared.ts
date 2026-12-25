@@ -296,6 +296,18 @@ export function stripLeadingNestComments(value: string): string {
   );
 }
 
+/** Source text of a top-level property of an object literal; nested objects and string contents are not searched. */
+export function findNestObjectProperty(objectSource: string, property: string): string | undefined {
+  const trimmed = objectSource.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  const named = new RegExp(`^["']?${property}["']?\\s*:\\s*([\\s\\S]+)$`);
+  for (const part of splitTopLevelNestArguments(trimmed.slice(1, trimmed.lastIndexOf("}")))) {
+    const value = named.exec(stripLeadingNestComments(part))?.[1];
+    if (value) return value;
+  }
+  return undefined;
+}
+
 export function findTopLevelStringProperty(
   objectSource: string,
   property: string,

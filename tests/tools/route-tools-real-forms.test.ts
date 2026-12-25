@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,12 +11,12 @@ let tmp: string;
 
 beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "route-forms-"));
-  process.env["CODESIFT_DATA_DIR"] = join(tmp, ".codesift");
+  vi.stubEnv("CODESIFT_DATA_DIR", join(tmp, ".codesift"));
   resetConfigCache();
 });
 
 afterEach(async () => {
-  delete process.env["CODESIFT_DATA_DIR"];
+  vi.unstubAllEnvs();
   resetConfigCache();
   await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });

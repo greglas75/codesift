@@ -821,6 +821,7 @@ describe("context_tools", () => {
         ["src/user-service.ts", "typescript", 6],
         ["src/types.ts", "typescript", 2],
       ]);
+      expect(result.file_summaries?.[0]?.exports).toContain("getUserById(function)");
       expect(result.file_summaries?.[1]?.exports).toEqual(["User(interface)", "UserRole(type)"]);
     });
 

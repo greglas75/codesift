@@ -58,8 +58,8 @@ it.each([
     async () => (await nestQueueMap("r")).processors.map((p) => p.processor_class)],
   ["scope", "a.service.js", "@Injectable({ scope: Scope.REQUEST }) class A {}",
     async () => (await nestScopeAudit("r")).request_scoped.map((p) => p.provider)],
-  ["openapi", "a.controller.js", "@Controller('a') class A { @Get() list() {} }",
-    async () => Object.keys((await nestOpenAPIExtract("r")).paths).map(() => "A")],
+  ["openapi", "a.controller.js", "@Controller('A') class C { @Get() list() {} }",
+    async () => Object.keys((await nestOpenAPIExtract("r")).paths).map((path) => path.slice(1))],
 ] as const)("%s analyzer reads JavaScript sources", async (_tool, file, source, run) => {
   await repoWith({ [file]: source });
   expect(await run()).toEqual(["A"]);
@@ -78,6 +78,8 @@ it.each([
   ["constant", "QUEUES.AUDIO", "QUEUES.AUDIO"],
   ["constant inside options", "{ name: AUDIO_QUEUE }", "AUDIO_QUEUE"],
   ["options without a name", "{ scope: Scope.REQUEST }", "default"],
+  ["bracket access", "{ name: QUEUES['audio'] }", "QUEUES['audio']"],
+  ["call that cannot be named", "queueName()", "default"],
 ])("names a queue declared with a %s", async (_form, arg, expected) => {
   await repoWith({ "a.ts": `@Processor(${arg}) class A {}` });
   expect((await nestQueueMap("r")).processors[0]?.queue_name).toBe(expected);
@@ -112,9 +114,11 @@ it.each([
   ["(of) => [Post]", "Post"],
   ["'posts', returns => [Post]", "Post"],
   ["'x', { complexity: (o) => 1 }", undefined],
+  ["{ complexity: cost(1, () => Score) }", undefined],
 ])("reads the GraphQL return type from @Query(%s)", async (args, type) => {
   await repoWith({ "a.resolver.ts": `@Resolver() class A { @Query(${args}) find() {} }` });
-  expect((await nestGraphQLMap("r")).entries[0]?.return_type).toBe(type);
+  const { entries } = await nestGraphQLMap("r");
+  expect(entries.map((e) => e.return_type)).toEqual([type]);
 });
 
 describe("nest_openapi_extract DTO schemas", () => {
@@ -154,4 +158,25 @@ it("keeps piped parameters and whole descriptions", async () => {
   expect(operation?.summary).toBe("Update the user's profile");
   expect(operation?.parameters.map((p) => [p.name, p.schema?.type])).toEqual([["id", "number"], ["dry", "boolean"]]);
   expect(operation?.requestBody?.content["application/json"]?.schema.$ref).toBe("#/components/schemas/UpdateDto");
+});
+
+// Bug caught: `@Body('user')` picks one field, so its type is not the schema of the whole body.
+it("does not document a single body field as the request body", async () => {
+  await repoWith({ "a.controller.ts": "@Controller('a') class A { @Post() save(@Body('email') email: string) {} }" });
+  expect((await nestOpenAPIExtract("r")).paths["/a"]?.["post"]?.requestBody).toBeUndefined();
+});
+
+// Bug caught: a `)` inside a pipe's string option ended the decorator early; option text inside
+// another string, or in a nested object, was read as the operation's own description.
+it("reads decorator arguments by structure, not by the first textual match", async () => {
+  await repoWith({
+    "a.controller.ts": `@Controller('a') class A {
+  @Get()
+  @ApiOperation({ summary: "See description: 'draft'", externalDocs: { description: 'docs' }, description: 'Published' })
+  list(@Query('ids', new ParseArrayPipe({ separator: ')' })) @Validate() ids: number) {}
+}`,
+  });
+  const operation = (await nestOpenAPIExtract("r")).paths["/a"]?.["get"];
+  expect(operation?.description).toBe("Published");
+  expect(operation?.parameters.map((p) => p.name)).toEqual(["ids"]);
 });

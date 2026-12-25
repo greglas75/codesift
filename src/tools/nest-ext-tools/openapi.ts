@@ -8,6 +8,8 @@ import {
   readNestSource,
   requireNestCodeIndex,
   skipNestDecorators,
+  findNestObjectProperty,
+  firstNestDecoratorArgument,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
 
@@ -233,26 +235,35 @@ export async function nestOpenAPIExtract(
       }
 
       const parameters: OpenAPIOperation["parameters"] = [];
-      // The name may be followed by pipes: `@Param('id', ParseIntPipe)`, `@Query('n', new Pipe({..}))`.
-      const paramRe = /@(Param|Query)\s*\(\s*['"`](\w+)['"`](?:\s*,(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)?\)\s*(\w+)[?!]?\s*:\s*(\w+)/g;
-      let parameterMatch: RegExpExecArray | null;
-      while ((parameterMatch = paramRe.exec(lookFwd)) !== null) {
-        if (maskedLookFwd[parameterMatch.index] !== "@") continue;
+      // The name may be followed by pipes (`@Query('n', new Pipe({..}))`) and further decorators.
+      const declarationAfter = (call: { end: number }): RegExpExecArray | null => {
+        const cursor = skipNestDecorators(maskedLookFwd, call.end);
+        return cursor === undefined ? null : /^(\w+)[?!]?\s*:\s*(\w+)/.exec(lookFwd.slice(cursor));
+      };
+      const inputCalls = (["Param", "Query"] as const)
+        .flatMap((kind) => findDecoratorCalls(lookFwd, kind).map((call) => ({ ...call, kind })))
+        .sort((left, right) => left.start - right.start);
+      for (const call of inputCalls) {
+        const name = /^['"`](\w+)['"`]$/.exec(firstNestDecoratorArgument(call.args))?.[1];
+        const declaration = declarationAfter(call);
+        if (!name || !declaration) continue;
         parameters.push({
-          name: parameterMatch[2]!,
-          in: parameterMatch[1] === "Param" ? "path" : "query",
-          required: parameterMatch[1] === "Param",
-          schema: { type: mapTsTypeToOpenAPISchema(parameterMatch[4]!).type ?? "object" },
+          name,
+          in: call.kind === "Param" ? "path" : "query",
+          required: call.kind === "Param",
+          schema: { type: mapTsTypeToOpenAPISchema(declaration[2]!).type ?? "object" },
         });
       }
 
       let requestBody: OpenAPIOperation["requestBody"] | undefined;
-      const bodyMatch = /@Body\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*(\w+)[?!]?\s*:\s*(\w+)/.exec(lookFwd);
-      if (bodyMatch && maskedLookFwd[bodyMatch.index] === "@") {
+      // `@Body('email')` picks one field: its type says nothing about the whole body.
+      const bodyCall = findDecoratorCalls(lookFwd, "Body").find((call) => !/^['"`]/.test(call.args));
+      const bodyType = bodyCall && declarationAfter(bodyCall)?.[2];
+      if (bodyType) {
         requestBody = {
           content: {
             "application/json": {
-              schema: { $ref: `#/components/schemas/${bodyMatch[2]}` },
+              schema: { $ref: `#/components/schemas/${bodyType}` },
             },
           },
         };
@@ -303,7 +314,8 @@ export async function nestOpenAPIExtract(
 
 /** Value of a string option; the other quote characters are ordinary text (`"the user's id"`). */
 function stringOption(args: string, name: string): string | undefined {
-  return new RegExp(`\\b${name}:\\s*(['"\`])((?:\\\\.|(?!\\1)[^\\\\])+)\\1`).exec(args)?.[2]
+  const value = findNestObjectProperty(args, name);
+  return value === undefined ? undefined : /^(['"`])((?:\\.|(?!\1)[^\\])+)\1/.exec(value)?.[2]
     ?.replace(/\\(['"`])/g, "$1");
 }
 
