@@ -131,6 +131,13 @@ export async function nestQueueMap(
   };
 }
 
+// What may follow a name without changing it: comments, `as …`, `!`.
+const NAME_TAIL = String.raw`(?:\s*(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bas\s+[\w$.]+|!))*\s*$`;
+const QUOTED_NAME = new RegExp(String.raw`^(['"\x60])((?:\\[\s\S]|(?!\1)[^\\])*)\1` + NAME_TAIL);
+const NAMED_CONSTANT = new RegExp(
+  String.raw`^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\s*(?:'[^']*'|"[^"]*"|[\w$.]+)\s*\])*)` + NAME_TAIL,
+);
+
 /**
  * Name carried by `@Processor` / `@Process` / `@InjectQueue`: a string literal, the `name` of an
  * options object, or — for a constant such as `QUEUES.EMAIL` — the expression as written, so it is
@@ -141,9 +148,11 @@ function queueOrJobName(args: string): string | undefined {
   if (!first) return undefined;
   const value = first.startsWith("{") ? findNestObjectProperty(first, "name") : first;
   if (!value) return undefined;
-  const literal = /^(['"`])((?:(?!\1)[\s\S])+)\1/.exec(value)?.[2];
-  if (literal) return literal;
-  // A constant or member access names something stable; a call or other expression does not.
-  const expression = value.replace(/(?:\s*(?:\/\/.*|\/\*[\s\S]*?\*\/|\bas\s+[\w$.]+|!))+\s*$/, "").trim();
-  return /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\s*(?:'[^']*'|"[^"]*"|[\w$.]+)\s*\])*$/.exec(expression)?.[0];
+  const literal = QUOTED_NAME.exec(value);
+  if (literal) {
+    const [, quote, text] = literal;
+    return quote === "`" && text!.includes("${") ? undefined : text!.replace(/\\(.)/g, "$1") || undefined;
+  }
+  // A constant or member access names something stable; a call or concatenation does not.
+  return NAMED_CONSTANT.exec(value)?.[1];
 }

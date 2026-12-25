@@ -245,7 +245,7 @@ export async function nestOpenAPIExtract(
         .flatMap((kind) => findDecoratorCalls(lookFwd, kind).map((call) => ({ ...call, kind })))
         .sort((left, right) => left.start - right.start);
       for (const call of inputCalls) {
-        const name = /^['"`]([\w.-]+)['"`]$/.exec(firstNestDecoratorArgument(call.args))?.[1];
+        const name = /^(['"`])([^'"`$]+)\1$/.exec(firstNestDecoratorArgument(call.args))?.[2];
         const declaration = declarationAfter(call);
         if (!name || !declaration) continue;
         parameters.push({
@@ -257,12 +257,12 @@ export async function nestOpenAPIExtract(
       }
 
       let requestBody: OpenAPIOperation["requestBody"] | undefined;
-      // `@Body('email')` or `@Body(FIELD)` picks one field: its type says nothing about the whole
-      // body. Only a bare `@Body()` or one that goes straight to pipes binds all of it.
-      const bodyCall = findDecoratorCalls(lookFwd, "Body").find((call) =>
-        /^(?:$|new\s|\w*Pipe\b)/.test(stripLeadingNestComments(firstNestDecoratorArgument(call.args))),
-      );
-      const bodyType = bodyCall && declarationAfter(bodyCall)?.[2];
+      // `@Body('email')` picks one field, and so does `@Body(FIELD)` on a primitive parameter: neither
+      // type describes the whole body. Any other argument is a pipe.
+      const bodyType = findDecoratorCalls(lookFwd, "Body")
+        .filter((call) => !/^['"`]/.test(stripLeadingNestComments(firstNestDecoratorArgument(call.args)).trim()))
+        .map((call) => declarationAfter(call)?.[2])
+        .find((type) => type !== undefined && !/^(?:string|number|boolean|bigint|object|any|unknown|Date)$/.test(type));
       if (bodyType) {
         requestBody = {
           content: {

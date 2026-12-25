@@ -82,6 +82,10 @@ it.each([
   ["call that cannot be named", "queueName()", "default"],
   ["call inside brackets", "{ name: QUEUES[pick()] }", "default"],
   ["const assertion", "AUDIO_QUEUE as const", "AUDIO_QUEUE"],
+  ["slashes inside a bracket key", "QUEUES['a//b']", "QUEUES['a//b']"],
+  ["escaped quote", "'team\\'s'", "team's"],
+  ["concatenation", "'jobs-' + region", "default"],
+  ["interpolated template", "`jobs-${region}`", "default"],
   ["literal holding the other quote", '"team\'s-jobs"', "team's-jobs"],
 ])("names a queue declared with a %s", async (_form, arg, expected) => {
   await repoWith({ "a.ts": `@Processor(${arg}) class A {}` });
@@ -172,7 +176,7 @@ it.each(["'email'", "/* field */ 'email'", "EMAIL_FIELD"])("does not document th
 // Bug caught: a piped body lost its schema, and a hyphenated query name was dropped.
 it("keeps piped bodies and hyphenated parameter names", async () => {
   await repoWith({
-    "a.controller.ts": "@Controller('a') class A { @Post() save(@Body(new ValidationPipe()) dto: Dto, @Query('sort-by') sort: string) {} }",
+    "a.controller.ts": "@Controller('a') class A { @Post() save(@Body(validator) dto: Dto, @Query('sort-by') sort: string) {} }",
   });
   const operation = (await nestOpenAPIExtract("r")).paths["/a"]?.["post"];
   expect(operation?.requestBody?.content["application/json"]?.schema).toEqual({ $ref: "#/components/schemas/Dto" });
