@@ -11,8 +11,8 @@ beforeEach(() => sourceRead.clear());
 // findPerfHotspots reads through the narrow accessors (ADR-004 stage 2). The helper delivers a
 // stream as ONE batch — the shape of a resident index — which is the worst case for yielding.
 vi.mock("../../src/tools/index-tools.js", async () => {
-  const { narrowIndexMock } = await import("../helpers/narrow-index-mock.js");
-  return narrowIndexMock(async (_repo: unknown): Promise<CodeIndex> => makeLargeIndex(SYMBOLS));
+  const { withDerivedIndexAccessors } = await import("../helpers/index-accessors-from-fixture.js");
+  return withDerivedIndexAccessors({ getCodeIndex: async (_repo: unknown): Promise<CodeIndex> => makeLargeIndex(SYMBOLS) });
 });
 
 function makeLargeIndex(n: number): CodeIndex {
