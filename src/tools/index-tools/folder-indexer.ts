@@ -434,7 +434,7 @@ export async function indexFolder(
             : `, no vectors (${seed.embeddings.skipped})`;
         console.error(
           `[codesift] Seeded ${repoName} from ${seed.parent_repo}${distance} in ${seed.elapsed_ms} ms ` +
-          `(${seed.files} files, ${seed.symbols} symbols${vectors}) — bringing it to this tree's HEAD…`,
+          `(${seed.files} files, ${seed.symbols} symbols${vectors}${seed.pruned ? `, ${seed.pruned} files not in this tree dropped` : ""}) — bringing it to this tree's HEAD…`,
         );
         const { catchUpSeededWorktree } = await import("./worktree-seed.js");
         progress("Catching up seeded worktree");

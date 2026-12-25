@@ -239,7 +239,7 @@ export async function writeOverlayIndex(
     worktreeName: string;
     worktreeRoot: string;
   },
-): Promise<{ files: number; symbols: number; mtimes: Map<string, number> }> {
+): Promise<{ files: number; symbols: number; mtimes: Map<string, number>; pruned: number }> {
   const Db = await sqlite();
   if (existsSync(targetTemp)) await unlink(targetTemp);
 
@@ -283,8 +283,9 @@ export async function writeOverlayIndex(
   const view = new Db(targetTemp, { open: true });
   try {
     attachOverlay(view, targetTemp);
-    const mtimes = await observeWorktreeMtimes(view, opts.worktreeRoot);
-    return { files: countIndexRows(view, "files"), symbols: countIndexRows(view, "symbols"), mtimes };
+    const { mtimes, missing } = await observeWorktreeFiles(view, opts.worktreeRoot);
+    const pruned = await pruneFilesNotInWorktree(view, opts.worktreeRoot, missing);
+    return { files: countIndexRows(view, "files"), symbols: countIndexRows(view, "symbols"), mtimes, pruned };
   } finally {
     view.close();
   }
@@ -294,7 +295,8 @@ export async function writeOverlayIndex(
 const STAT_BATCH = 256;
 
 /**
- * This tree's own mtime of every file whose stored row (the donor's) says otherwise.
+ * This tree's own mtime of every file whose stored row (the donor's) says otherwise, and the stored
+ * paths that do not exist here.
  *
  * The base carries the donor's mtimes, and a checkout gives every file a new one — so without
  * recording these every re-walk sees every file as modified and re-parses the whole tree, and
@@ -306,18 +308,83 @@ const STAT_BATCH = 256;
  * tree changed. Observed any later, an edit landing during the catch-up would be paired with the
  * donor's symbols; observed before it, such an edit leaves a newer mtime and the next walk re-reads it.
  */
-async function observeWorktreeMtimes(db: DatabaseSyncType, root: string): Promise<Map<string, number>> {
+async function observeWorktreeFiles(
+  db: DatabaseSyncType,
+  root: string,
+): Promise<{ mtimes: Map<string, number>; missing: string[] }> {
   const rows = db.prepare("SELECT path, mtime_ms FROM files").all() as Array<{ path: string; mtime_ms: number | null }>;
   const observed = new Map<string, number>();
+  const missing: string[] = [];
   for (let i = 0; i < rows.length; i += STAT_BATCH) {
     const batch = rows.slice(i, i + STAT_BATCH);
-    const mtimes = await Promise.all(batch.map((r) => stat(join(root, r.path)).then((s) => Math.round(s.mtimeMs), () => null)));
+    const mtimes = await Promise.all(batch.map((r) => stat(join(root, r.path)).then(
+      (s) => {
+        if (s.isFile()) return Math.round(s.mtimeMs);
+        missing.push(r.path); // A directory now stands where the donor had a file.
+        return null;
+      },
+      (err: NodeJS.ErrnoException) => {
+        // Only "not there" counts as missing; EMFILE or EACCES says nothing about the file.
+        if (err.code === "ENOENT" || err.code === "ENOTDIR") missing.push(r.path);
+        return null;
+      },
+    )));
     batch.forEach((row, j) => {
       const mtime = mtimes[j];
       if (mtime !== null && mtime !== undefined && mtime !== row.mtime_ms) observed.set(row.path, mtime);
     });
   }
-  return observed;
+  return { mtimes: observed, missing };
+}
+
+/**
+ * Drop the donor's files that are neither on this tree's disk nor tracked by git here; returns how many.
+ *
+ * The catch-up learns of removals from `git diff` and `git status`, and neither ever names a gitignored
+ * file. So a base taken from an index that held ignored files handed them to every worktree, and each of
+ * those to the next: 2026-12-24, rdesigner worktrees on the Mac listed 192k files for a tree of 55k, 75%
+ * of them not on disk.
+ *
+ * A tracked file that is missing stays for the catch-up: it is either deleted (`git status` says so) or
+ * not checked out yet, when the index is built during `git worktree add`. HEAD is asked as well as git's
+ * index, because git publishes the index only after the checkout and lists nothing until then. If git
+ * cannot answer, nothing is dropped.
+ */
+async function pruneFilesNotInWorktree(db: DatabaseSyncType, root: string, missing: readonly string[]): Promise<number> {
+  if (missing.length === 0) return 0;
+  // Not runGit's default 1 MB: the list of a 55k-file repository is several times that.
+  const options = { cwd: root, timeout: 15_000, maxBuffer: 256 * 1024 * 1024 };
+  let tracked: Set<string>;
+  try {
+    const listed = await Promise.all([
+      runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], options),
+      runGit(["ls-files", "-z"], options),
+    ]);
+    tracked = new Set(listed.flatMap((out) => out.split("\0")));
+  } catch (err) {
+    console.error(
+      `[codesift] ${root}: kept ${missing.length} seeded files that are not on disk, git could not list the tracked ones ` +
+      `(${err instanceof Error ? err.message.slice(0, 200) : String(err)})`,
+    );
+    return 0;
+  }
+  const gone = missing.filter((path) => !tracked.has(path));
+  if (gone.length === 0) return 0;
+  db.exec("CREATE TEMP TABLE seed_gone (path TEXT PRIMARY KEY)");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const insert = db.prepare("INSERT OR IGNORE INTO temp.seed_gone(path) VALUES (?)");
+    for (const path of gone) insert.run(path);
+    // On the tables, not through the views: their triggers copy a base file's rows before deleting them.
+    db.exec("INSERT OR IGNORE INTO main.overlay_masked(path) SELECT path FROM temp.seed_gone");
+    db.exec("DELETE FROM main.symbols WHERE file IN (SELECT path FROM temp.seed_gone)");
+    db.exec("DELETE FROM main.files WHERE path IN (SELECT path FROM temp.seed_gone)");
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  return gone.length;
 }
 
 /** The id prefix of an overlay's base rows, or null for a plain index (or no database). */
