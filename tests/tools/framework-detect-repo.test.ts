@@ -2,9 +2,8 @@
  * `detectRepoFrameworks` / `resolveRepoHonoEntryFile` on a REAL index (ADR-004 stage 2).
  *
  * The Hono tools, nest_audit and the cross-repo resolver used to load the whole index to answer
- * these two questions. The narrow path must give the same answer as the old one — same frameworks,
- * same first `new Hono(` symbol — so the narrow reads run FIRST, while nothing is resident, and are
- * then compared with the old functions applied to the full index.
+ * these two questions. The narrow path must give the answer the full index gives — same frameworks,
+ * same first `new Hono(` symbol — so the narrow reads run FIRST, while nothing is resident.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -13,12 +12,11 @@ import { tmpdir } from "node:os";
 import { resetConfigCache } from "../../src/config.js";
 import { getCodeIndex, indexFolder } from "../../src/tools/index-tools.js";
 import { detectRepoFrameworks, resolveRepoHonoEntryFile } from "../../src/tools/framework-detect-repo.js";
-import { resolveHonoEntryFile } from "../../src/tools/hono-entry-resolver.js";
 import { detectFrameworks } from "../../src/utils/framework-detect.js";
 
 const FILES: Record<string, string> = {
-  "src/a-utils.ts": `export function add(a: number, b: number): number {
-  return a + b;
+  "src/a-utils.ts": `export function mountOn(app: Hono): Hono {
+  return app;
 }
 `,
   "src/server.ts": `import { Hono } from "hono";
@@ -74,10 +72,10 @@ describe("detectRepoFrameworks", () => {
     expect([...scan!.frameworks].sort()).toEqual([...detectFrameworks(index!)].sort());
     expect(scan!.frameworks.has("hono")).toBe(true);
     expect(scan!.frameworks.has("kotlin-android")).toBe(true);
-    expect(entry).toBe(resolveHonoEntryFile(index!));
-    // Index order is the parser pool's completion order, not alphabetical — so which of the two
-    // Hono files is "first" is not fixed; that both paths agree on it is the property that matters.
-    expect([join(projDir, "src/server.ts"), join(projDir, "src/second.ts")]).toContain(entry);
+    // Which of the two Hono files comes first is the walk's order, so it is read from the index. The
+    // helper in a-utils.ts only mentions Hono: matching the word instead of the instantiation would pick it.
+    const first = index!.symbols.find((sym) => /new Hono\(/.test(sym.source ?? ""));
+    expect(entry).toBe(join(projDir, first!.file));
   });
 
   it("returns null for a repo that is not indexed", async () => {

@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { FRAMEWORK_SOURCE_SAMPLE, detectFrameworks, type Framework } from "../utils/framework-detect.js";
-import { HONO_INSTANTIATION } from "./hono-entry-resolver.js";
 import { findRepoSymbols, getIndexSummary, streamRepoSymbols } from "./index-tools.js";
 
 /**
@@ -60,9 +59,13 @@ async function detectLateProducers(repo: string, frameworks: Set<Framework>): Pr
   );
 }
 
+/** `new Hono()`, `new Hono<…>()`, `new OpenAPIHono()` and `new OpenAPIHono<…>()`. */
+const HONO_INSTANTIATION = /new\s+(?:Hono|OpenAPIHono)\s*(?:<[^>]*>)?\s*\(/;
+
 /**
- * `resolveHonoEntryFile` by repo name: the first symbol (index order) whose source instantiates
- * Hono, as an absolute path. Pages through the table and stops at the first hit instead of holding
+ * The entry file of a repo's Hono app: the first symbol (index order) whose source instantiates
+ * Hono, as an absolute path. `route-tools/hono.ts` has its own resolver that prefers non-test files —
+ * a different rule. Pages through the table and stops at the first hit instead of holding
  * every symbol's source to scan it.
  */
 export async function resolveRepoHonoEntryFile(repo: string, root: string): Promise<string | null> {
