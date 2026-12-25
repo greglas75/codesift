@@ -163,7 +163,27 @@ describe("introspectPgSchema", () => {
     expect(result).toEqual({ error: "PostgreSQL introspection failed" });
   });
 
-  it("returns after the wall timeout even when cleanup never settles", async () => {
+  // Loader failure must reach the caller as the install hint, not as a generic query failure.
+  // (`pg` is not installed in this repo.)
+  it("returns the loader's error when the pg driver cannot be loaded", async () => {
+    await expect(introspectPgSchema(CONN)).resolves.toEqual({
+      error: "pg not installed. Run: npm install pg",
+    });
+  });
+
+  // Cleanup failure after a successful read must not turn the result into an error.
+  it.each([
+    ["rejects", () => Promise.reject(new Error(`end failed for ${CONN}`))],
+    ["throws synchronously", (): Promise<void> => { throw new Error(`end failed for ${CONN}`); }],
+  ])("keeps the result when client.end() %s", async (_name, end) => {
+    const handle = makeMockClient({ end });
+    await expect(introspectPgSchema(CONN, { _clientCtor: handle.ctor })).resolves.toEqual({
+      tables: [], relationships: [], warnings: [],
+    });
+  });
+
+  it("returns after the wall timeout and reports a cleanup that never settles", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.useFakeTimers();
     try {
       const handle = makeMockClient({
@@ -175,8 +195,13 @@ describe("introspectPgSchema", () => {
       const promise = introspectPgSchema(CONN, { _clientCtor: handle.ctor, timeoutMs: 10 });
       await vi.advanceTimersByTimeAsync(111);
       await expect(promise).resolves.toMatchObject({ error: expect.stringMatching(/timed out/i) });
+      // A socket left open must not be silent, and the message must carry no connection material.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("did not settle");
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
     } finally {
       vi.useRealTimers();
+      warn.mockRestore();
     }
   });
 
