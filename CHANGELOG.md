@@ -13,6 +13,9 @@ TypeScript and JavaScript files are re-extracted once after this upgrade (extrac
   gitignored files stored there were never removed. One repository carried about 195,000 files in its worktree
   indexes against 55,000 tracked ones. Paths that are neither on disk nor tracked by git are now dropped when
   the index is seeded.
+- **A new worktree is no longer seeded from an index of an older extractor.** After an upgrade that bumps an
+  extractor, `index_folder` reported success for such a copy and every tool then refused it as stale. A farther
+  but current index is used instead; with none, the worktree is indexed in full.
 - **`index_folder` returns a job handle after five seconds** on the shared daemon instead of timing out; poll it
   with `index_folder({ job_id })`. `background: true` returns the handle at once. `index_folder` and `audit_scan`
   send progress notifications (#158).

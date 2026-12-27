@@ -154,6 +154,7 @@ export async function pickSeedDonor(
   const largest = Math.max(0, ...pool.map((c) => c.file_count ?? 0));
   const isPartial = (c: Candidate): boolean => c.file_count !== undefined && c.file_count < largest / 2;
 
+  const { isFromOlderExtractor } = await import("./worktree-overlay.js");
   let best: { candidate: Candidate; distance: number } | undefined;
   for (const candidate of pool) {
     const distance = distanceOf(candidate.last_git_commit);
@@ -167,6 +168,8 @@ export async function pickSeedDonor(
     // root: measured 2026-10-23, a caretaker worktree picked a deleted sibling, the seed failed with
     // "spawn git ENOENT" and the tree paid a full index of 31k files.
     if (!existsSync(candidate.root)) continue;
+    // After an upgrade the nearest index is often one nobody has refreshed yet; a farther current one wins.
+    if (await isFromOlderExtractor(sqlitePathFor(candidate.index_path)).catch(() => false)) continue;
     if (best && distance === best.distance) {
       const { hasSymbolEmbeddings } = await import("./worktree-seed-embeddings.js");
       if (await hasSymbolEmbeddings(best.candidate.index_path)) continue;
@@ -316,6 +319,12 @@ export async function seedWorktreeIndexFromParent(
   const DatabaseSync = await loadSqliteCtor();
   if (!DatabaseSync) {
     return { seeded: false, reason: "node:sqlite unavailable (Node < 22.5)" };
+  }
+
+  // `pickSeedDonor` falls back to the parent when nothing current is indexed.
+  const { isFromOlderExtractor } = await import("./worktree-overlay.js");
+  if (await isFromOlderExtractor(parentDb).catch(() => false)) {
+    return { seeded: false, reason: `${donor.name} was indexed by an older extractor — run index_folder on ${donor.root}` };
   }
 
   // Write to a temp sibling and rename, so an interrupted seed never leaves a half-copied database

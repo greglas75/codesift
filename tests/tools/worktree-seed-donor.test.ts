@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { headHistory, pickSeedDonor, withDivergedDistances } from "../../src/tools/index-tools/worktree-seed.js";
 import { registerRepo } from "../../src/storage/registry.js";
+import { HAS_NODE_SQLITE } from "../helpers/node-sqlite.js";
 import { sqlitePathFor } from "../../src/storage/index-store.js";
 
 const HEAD = "a".repeat(40);
@@ -183,6 +184,25 @@ describe("pickSeedDonor — nearest commit in HEAD's history", () => {
     const donor = await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history);
 
     expect(donor.name).toBe("full");
+  });
+
+  // Bug it catches: after an upgrade the nearest index is one nobody re-extracted, and a copy of it is stale.
+  it.skipIf(!HAS_NODE_SQLITE)("passes over a nearer index of an older extractor", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { EXTRACTOR_VERSIONS } = await import("../../src/tools/index-shared.js");
+    const stamp = (indexPath: string, versions: Record<string, string>) => {
+      const db = new DatabaseSync(sqlitePathFor(indexPath));
+      db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      db.prepare("INSERT INTO meta (key, value) VALUES ('extractor_version', ?)").run(JSON.stringify(versions));
+      db.close();
+    };
+    await register("parent", PARENT_COMMIT);
+    stamp(await register("old", near), { ...EXTRACTOR_VERSIONS, typescript: "0.0.1" });
+    stamp(await register("current", far), { ...EXTRACTOR_VERSIONS });
+
+    const donor = await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history);
+
+    expect(donor.name).toBe("current");
   });
 
   it("falls back to the parent when the only close sibling is near-empty", async () => {

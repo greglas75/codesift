@@ -331,6 +331,46 @@ describe("seedWorktreeIndexFromParent", () => {
     expect(result.pruned).toBeUndefined();
   });
 
+  // Bug it catches: after an upgrade that bumps an extractor, a new worktree copying an index of the old
+  // version. index_folder reported success and every tool then refused the index as stale.
+  itWithOverlay("does not seed from an index of an older extractor, nor from the base taken of it", async () => {
+    const { EXTRACTOR_VERSIONS } = await import("../../src/tools/index-shared.js");
+    const parentDb = join(dataDir, `${PARENT_HASH}.index.db`);
+    const stamp = (versions: Record<string, string>) => {
+      const db = new DatabaseSync(parentDb);
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('extractor_version', ?)").run(JSON.stringify(versions));
+      db.close();
+    };
+    const seedAgain = async () => {
+      rmSync(join(dataDir, "bbbbbbbbbbbb.index.db"), { force: true });
+      return seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX());
+    };
+    makeParentIndex(parentDb, [["src/a.ts", "a"]]);
+    registry({
+      [PARENT_NAME]: {
+        name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
+        last_git_commit: git(["rev-parse", "HEAD"], parentRoot).trim(),
+      },
+    });
+    // The base this index left behind before the upgrade.
+    const { baseForDonor } = await import("../../src/tools/index-tools/worktree-overlay.js");
+    stamp({ ...EXTRACTOR_VERSIONS, typescript: "0.0.1" });
+    await baseForDonor(
+      parentDb,
+      { name: PARENT_NAME, root: parentRoot, commit: git(["rev-parse", "HEAD"], parentRoot).trim() },
+      PARENT_NAME,
+      dataDir,
+    );
+
+    expect(await seedAgain()).toMatchObject({ seeded: false, reason: expect.stringContaining("older extractor") });
+
+    // The parent is re-extracted at the same commit.
+    stamp({ ...EXTRACTOR_VERSIONS });
+    expect(await seedAgain()).toMatchObject({ seeded: true, files: 1 });
+    const [row] = await viewRows<{ value: string }>("SELECT value FROM meta WHERE key = 'extractor_version'");
+    expect(JSON.parse(row!.value)).toEqual({ ...EXTRACTOR_VERSIONS });
+  });
+
   itWithOverlay("records the PARENT's commit, not the worktree's HEAD", async () => {
     const parentCommit = git(["rev-parse", "HEAD"], parentRoot).trim();
     // Move the worktree on, so the two commits genuinely differ.
