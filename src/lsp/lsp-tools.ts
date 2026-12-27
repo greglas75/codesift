@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { getLspManager } from "./lsp-manager.js";
 import { findRepoSymbols, getIndexSummary, indexFile } from "../tools/index-tools.js";
 import { withTimeout } from "../retrieval/retrieval-utils.js";
-import type { CodeIndex, CodeSymbol, Reference } from "../types.js";
+import type { CodeSymbol, Reference } from "../types.js";
 
 const LSP_TIMEOUT_MS = 10_000;
 
@@ -19,27 +19,10 @@ export function detectLanguage(filePath: string): string | null {
   return map[ext] ?? null;
 }
 
-/** Resolve symbol name to file position. Uses provided params or searches index. */
-export async function resolveSymbolPosition(
-  index: CodeIndex,
-  symbolName: string,
-  filePath?: string,
-  line?: number,
-  character?: number,
-): Promise<{ filePath: string; line: number; character: number } | null> {
-  if (filePath && line !== undefined) {
-    return { filePath, line, character: character ?? 0 };
-  }
-  const sym = index.symbols.find((s) => s.name === symbolName);
-  if (!sym) return null;
-  return positionOfSymbol(index.root, sym);
-}
-
 /**
- * The tools' form of `resolveSymbolPosition`, reading one row instead of the whole index
- * (ADR-004 stage 2). `index.symbols.find(name)` is "the first symbol with this name in index
- * order", which is exactly `WHERE name = ? ORDER BY rowid LIMIT 1` — and an explicit position never
- * needed a symbol at all, so it no longer pays for one.
+ * Symbol name to file position. An explicit position needs no symbol and reads nothing; otherwise the
+ * first symbol with this name in index order is used, read as one row instead of the whole index
+ * (ADR-004 stage 2).
  *
  * Callers fetch the summary first: it carries `getCodeIndex`'s null semantics (unknown and stale
  * both read as "not found"), which is why the lookup here can skip freshness.

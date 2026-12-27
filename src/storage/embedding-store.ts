@@ -3,6 +3,7 @@ import { readFile, unlink } from "node:fs/promises";
 import type { EmbeddingMeta } from "../types.js";
 import { loadSharedCache, appendSharedCache, contentKey } from "./shared-embedding-cache.js";
 import { atomicWriteFile, cleanupOrphanTempFiles } from "./_shared.js";
+import { indexArtifactPath } from "./index-paths.js";
 import { readVectorFile, shouldWriteVectorFile, VectorFileError, writeVectorFile } from "./vector-file.js";
 
 /**
@@ -10,7 +11,7 @@ import { readVectorFile, shouldWriteVectorFile, VectorFileError, writeVectorFile
  * {hash}.index.json → {hash}.embeddings.ndjson
  */
 export function getEmbeddingPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".embeddings.ndjson");
+  return indexArtifactPath(indexPath, ".embeddings.ndjson");
 }
 
 /**
@@ -46,7 +47,7 @@ export function embeddingFileExists(embeddingPath: string): boolean {
  * {hash}.index.json → {hash}.embeddings.meta.json
  */
 export function getEmbeddingMetaPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".embeddings.meta.json");
+  return indexArtifactPath(indexPath, ".embeddings.meta.json");
 }
 
 /**
@@ -60,7 +61,7 @@ export function getEmbeddingMetaPath(indexPath: string): string {
  * line naming the model: vectors from another model are not comparable and must not be resumed.
  */
 export function getPartialEmbeddingPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".embeddings.partial.ndjson");
+  return indexArtifactPath(indexPath, ".embeddings.partial.ndjson");
 }
 
 /** Bytes `loadEmbeddings` charges for a map — the same per-entry price, so budgets add up. */

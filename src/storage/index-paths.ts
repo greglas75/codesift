@@ -24,3 +24,15 @@ export function sqlitePathFor(indexPath: string): string {
     ? `${indexPath.slice(0, -".json".length)}.db`
     : `${indexPath}.db`;
 }
+
+/**
+ * The path of an artifact kept beside an index: `<hash>.index.json` → `<hash><suffix>`.
+ *
+ * A path of any other shape comes back unchanged, so a caller that must not overwrite its input checks
+ * the suffix first (`getSnapshotPath`).
+ */
+export function indexArtifactPath(indexPath: string, suffix: string): string {
+  return indexPath.endsWith(".index.json")
+    ? `${indexPath.slice(0, -".index.json".length)}${suffix}`
+    : indexPath;
+}

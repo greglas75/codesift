@@ -2,11 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { Workspace, WorkspaceBoundaryRule, AffectedResult } from "../types.js";
-import { getIndexSummary } from "./index-tools.js";
-
-type IndexSummary = NonNullable<Awaited<ReturnType<typeof getIndexSummary>>>;
 import { collectImportEdges, buildWorkspaceAliasResolver } from "../utils/import-graph.js";
-import { isIndexStorageError } from "../storage/sqlite-index-store.js";
+import { getWorkspaceIndexSummary } from "./workspace-scope-helper.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -68,7 +65,7 @@ export interface ListWorkspacesResult {
 }
 
 export async function listWorkspacesHandler(args: { repo?: string }): Promise<ListWorkspacesResult> {
-  const index = await getIndexOrEmpty(args.repo);
+  const index = await getWorkspaceIndexSummary(args.repo ?? "");
   if (!index?.workspaces || index.workspaces.length === 0) {
     return { workspaces: [], monorepo_tool: null };
   }
@@ -112,7 +109,7 @@ export async function workspaceGraphHandler(args: {
   format?: "json" | "mermaid" | "dot";
 }): Promise<WorkspaceGraphResult> {
   const fmt = args.format ?? "json";
-  const index = await getIndexOrEmpty(args.repo);
+  const index = await getWorkspaceIndexSummary(args.repo ?? "");
   const workspaces = index?.workspaces ?? [];
   const nodes: WorkspaceGraphNode[] = workspaces.map((w) => ({ id: w.id, name: w.name }));
   const edges: WorkspaceGraphEdge[] = [];
@@ -195,7 +192,7 @@ export async function affectedWorkspacesHandler(args: {
     root_changed_files: [],
   };
 
-  const index = await getIndexOrEmpty(args.repo);
+  const index = await getWorkspaceIndexSummary(args.repo ?? "");
   if (!index || !index.workspaces || index.workspaces.length === 0) {
     return empty;
   }
@@ -355,7 +352,7 @@ export async function workspaceBoundariesHandler(args: {
   rules: WorkspaceBoundaryRule[];
 }): Promise<WorkspaceBoundariesResult> {
   const empty: WorkspaceBoundariesResult = { violations: [], warnings: [] };
-  const index = await getIndexOrEmpty(args.repo);
+  const index = await getWorkspaceIndexSummary(args.repo ?? "");
   if (!index || !index.workspaces || index.workspaces.length === 0) return empty;
 
   const wsByPrefix = index.workspaces
@@ -436,26 +433,4 @@ export async function workspaceBoundariesHandler(args: {
   void buildWorkspaceAliasResolver;
 
   return { violations, warnings };
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * The SUMMARY: every workspace tool reads `workspaces`, `root` and — for the import graph —
- * `files`, and none of them reads a symbol (ADR-004 stage 2).
- */
-async function getIndexOrEmpty(repo?: string): Promise<IndexSummary | null> {
-  try {
-    return await getIndexSummary(repo ?? "", { skipFreshness: true });
-  } catch (err) {
-    // A storage fault must NOT become "this repo has no workspaces". `getIndexSummary` throws
-    // IndexStorageError for a locked or corrupt index precisely so callers stop rendering it
-    // as an empty result; swallowing it here would put every workspace tool
-    // (list_workspaces, workspace_graph, affected_workspaces, workspace_boundaries) right back
-    // to answering "no workspaces" with full confidence over a database that is merely busy.
-    if (isIndexStorageError(err)) throw err;
-    return null;
-  }
 }

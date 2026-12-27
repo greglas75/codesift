@@ -1,5 +1,6 @@
-import { readFile, unlink } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { atomicWriteFile } from "./_shared.js";
+import { indexArtifactPath } from "./index-paths.js";
 
 export const HASH_SNAPSHOT_VERSION = 1;
 
@@ -23,7 +24,7 @@ export function getSnapshotPath(indexPath: string): string {
       `hash-snapshot: expected an .index.json path, got "${indexPath}"`,
     );
   }
-  return indexPath.replace(/\.index\.json$/, ".snapshot.json");
+  return indexArtifactPath(indexPath, ".snapshot.json");
 }
 
 /**
@@ -85,20 +86,6 @@ export async function loadHashSnapshot(
   }
 
   return parsed;
-}
-
-/**
- * Delete a snapshot file idempotently — never throws if the file is absent.
- */
-export async function deleteHashSnapshot(path: string): Promise<void> {
-  try {
-    await unlink(path);
-  } catch (err: unknown) {
-    // ENOENT = already gone, which is fine. Re-throw anything else.
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw err;
-    }
-  }
 }
 
 function isValidSnapshot(value: unknown): value is FileHashSnapshot {

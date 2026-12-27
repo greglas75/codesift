@@ -5,9 +5,8 @@
  * across 21 categories: service-locator, ActiveRecord, Module, RBAC,
  * console, migrations, widgets, view, url-manager, etc.
  *
- * Each test asserts a category was detected with the expected count and
- * sample evidence — but uses ranges (>= n) rather than exact counts, so
- * adding more idioms to the fixture in future doesn't break the suite.
+ * One test pins the exact counts (update it when the fixture grows); the others
+ * check detection and sample evidence with ranges.
  */
 import { describe, it, expect, beforeAll } from "vitest";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -35,28 +34,30 @@ describe("yii3MigrationAudit", () => {
     expect(r.by_category.length).toBeGreaterThan(0);
   });
 
-  it("characterizes the complete category catalog and aggregate output", async () => {
+  // Catches a category regex that starts or stops matching. The numbers are counted by hand
+  // from the fixture, with two known exceptions that pin current behaviour:
+  // console 2 includes UserController (it extends yii\\web\\Controller, an over-count), and
+  // form-model 1 misses the `->load(\\Yii::$app->request->post())` with a leading backslash.
+  it("counts every Yii2 call site in the fixture by category and severity", async () => {
     const r = await yii3MigrationAudit(REPO);
 
-    expect({
-      scanned_files: r.scanned_files,
-      total_call_sites: r.total_call_sites,
-      categories: r.by_category.map(({ category, severity, count, effort_per_call }) => ({
-        category,
-        severity,
-        count,
-        effort_per_call,
-      })),
-      by_severity: r.by_severity,
-      blockers: r.blockers,
-      effort_estimate: {
-        hours_low: r.effort_estimate.hours_low,
-        hours_high: r.effort_estimate.hours_high,
-      },
-      decision_signal: r.decision_signal,
-      yii_version_detected: r.yii_version_detected,
-      php_version_required: r.php_version_required,
-    }).toMatchSnapshot();
+    expect(Object.fromEntries(r.by_category.map((c) => [c.category, c.count]))).toEqual({
+      "service-locator": 4, module: 1, "active-record": 1,
+      rbac: 7, view: 4, logger: 3, request: 2, "user-identity": 2, validators: 2, widgets: 2,
+      "url-manager": 2, console: 2, "object-factory": 1, aliases: 1, i18n: 1, response: 1,
+      "form-model": 1,
+      "application-props": 3, session: 1, queue: 1,
+      migrations: 2,
+    });
+    expect(r.by_severity).toEqual({ critical: 6, high: 31, medium: 5, low: 2 });
+    expect(r.scanned_files).toBe(8);
+    expect(r.total_call_sites).toBe(44);
+    // 10 trivial, 19 small, 14 medium, 1 large call site at the per-call hour ranges.
+    expect(r.effort_estimate).toMatchObject({ hours_low: 23, hours_high: 70 });
+    expect(r.blockers).toEqual([]);
+    expect(r.decision_signal).toBe("consider-yii3");
+    expect(r.php_version_required).toBe(">=7.2.0");
+    expect(r.yii_version_detected).toBe("2.0.17");
   });
 
   it("detects service-locator (Yii::$app->db etc.)", async () => {

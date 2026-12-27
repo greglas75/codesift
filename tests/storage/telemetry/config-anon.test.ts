@@ -7,7 +7,7 @@ import {
   writeStoredTelemetryLevel,
   getConfigPath,
 } from "../../../src/storage/telemetry/config.js";
-import { getAnonId, _resetAnonIdCacheForTests } from "../../../src/storage/telemetry/anon-id.js";
+import { getAnonId, resetAnonIdCacheForTesting } from "../../../src/storage/telemetry/anon-id.js";
 
 let dir: string;
 const savedEnv = { ...process.env };
@@ -17,12 +17,12 @@ beforeEach(async () => {
   process.env["CODESIFT_DATA_DIR"] = dir;
   delete process.env["DO_NOT_TRACK"];
   delete process.env["CODESIFT_TELEMETRY"];
-  _resetAnonIdCacheForTests();
+  resetAnonIdCacheForTesting();
 });
 
 afterEach(async () => {
   process.env = { ...savedEnv };
-  _resetAnonIdCacheForTests();
+  resetAnonIdCacheForTesting();
   await rm(dir, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -61,7 +61,7 @@ describe("getAnonId", () => {
     const a = getAnonId();
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
-    _resetAnonIdCacheForTests(); // force re-read from disk
+    resetAnonIdCacheForTesting(); // force re-read from disk
     expect(getAnonId()).toBe(a);
 
     expect(a).not.toContain(hostname());
@@ -72,7 +72,7 @@ describe("getAnonId", () => {
     const first = getAnonId();
     const dir2 = await mkdtemp(join(tmpdir(), "codesift-tel2-"));
     process.env["CODESIFT_DATA_DIR"] = dir2;
-    _resetAnonIdCacheForTests();
+    resetAnonIdCacheForTesting();
     expect(getAnonId()).not.toBe(first);
     await rm(dir2, { recursive: true, force: true }).catch(() => {});
   });

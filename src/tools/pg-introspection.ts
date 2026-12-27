@@ -1,54 +1,12 @@
 /**
- * PostgreSQL introspection tools.
- * `pg` is an optional dependency — all imports are dynamic so the module
- * loads cleanly even when `pg` is not installed.
+ * PostgreSQL introspection: the connection, catalog-query and cleanup lifecycle.
+ * Loading the optional `pg` driver lives in pg-driver.ts.
  */
+import { loadPgClient, type PgClientCtor, type PgClientLike } from "./pg-driver.js";
 import { buildRelationships, buildTables } from "./pg-introspect-formatters.js";
 
-/** Minimal subset of the pg Client API we actually use. */
-export interface PgClientLike {
-  connect(): Promise<void>;
-  query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
-  end(): Promise<void>;
-}
-
-/** Success shape: the Client constructor wrapped in a plain object. */
-export interface PgClientCtor {
-  ClientCtor: new (cfg: { connectionString: string; connectionTimeoutMillis: number }) => PgClientLike;
-}
-
-/** Error shape returned when pg is absent or the import fails. */
-export interface PgLoadError {
-  error: string;
-}
-
-/**
- * Dynamically loads the `pg` package and returns its `Client` constructor.
- *
- * Returns a structured `{ error }` object — never throws — so callers can
- * check for the error case without a try/catch at the call site.
- */
-type PgModuleShape = {
-  default?: { Client?: new (cfg: { connectionString: string; connectionTimeoutMillis: number }) => PgClientLike };
-  Client?: new (cfg: { connectionString: string; connectionTimeoutMillis: number }) => PgClientLike;
-};
-
-export async function loadPgClient(): Promise<PgClientCtor | PgLoadError> {
-  try {
-    // Dynamic import keeps pg entirely optional at the type level.
-    // We use a specifier string stored in a variable so tsc does not attempt
-    // to resolve "pg" as a static module (avoids TS2307 when @types/pg is
-    // absent from node_modules at type-check time).
-    const pgSpecifier = "pg";
-    const mod = (await import(/* @vite-ignore */ pgSpecifier)) as PgModuleShape;
-    // Handle both ESM default-export and CJS named-export shapes.
-    const ClientCtor = mod.default?.Client ?? mod.Client;
-    if (!ClientCtor) return { error: "pg not installed. Run: npm install pg" };
-    return { ClientCtor };
-  } catch {
-    return { error: "pg not installed. Run: npm install pg" };
-  }
-}
+export { loadPgClient } from "./pg-driver.js";
+export type { PgClientCtor, PgClientLike, PgLoadError } from "./pg-driver.js";
 
 // ── Task 9: introspectPgSchema ────────────────────────────────────────────
 //
@@ -290,8 +248,7 @@ function createClient(
       connectionTimeoutMillis: STATEMENT_TIMEOUT_MS,
     });
     return { client, schema, timeoutMs };
-  } catch (err) {
-    redactError(err, connStr);
+  } catch {
     return { error: "PostgreSQL introspection failed" };
   }
 }
@@ -315,7 +272,6 @@ async function runWithTimeout(
   try {
     return await Promise.race([introspectionPromise, timeout]);
   } catch (err) {
-    redactError(err, connStr);
     if (err === timeoutError) return { error: "pg introspection timed out" };
     return { error: "PostgreSQL introspection failed" };
   } finally {
@@ -330,7 +286,11 @@ async function runWithTimeout(
 async function settleCleanup(client: PgClientLike): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, 100);
+    timer = setTimeout(() => {
+      // Fixed text only: no connection material may reach a log.
+      console.warn("[pg-introspection] client.end() did not settle within 100ms; the connection may still be open");
+      resolve();
+    }, 100);
   });
   await Promise.race([closeClient(client), deadline]);
   if (timer) clearTimeout(timer);

@@ -3,8 +3,26 @@ import { currentCwd } from "./request-context.js";
 import { findWorkingTree, isAnswerFromWrongTree } from "../utils/worktree.js";
 import { getCallCount, getSessionState } from "../storage/session-state.js";
 const HIGH_CARDINALITY_THRESHOLD = 50;
-/** How many distinct repo names H19 remembers having warned about. See `worktreeMismatchNote`. */
-const H19_REPO_MEMORY_CAP = 200;
+/** How many listed paths H5 remembers. A forgotten one costs a missed hint, never a wrong one. */
+const FILE_TREE_MEMORY_CAP = 1000;
+
+/**
+ * Record `key` as the most recently used and say whether it was already there, forgetting the least
+ * recently used key at `cap`. Bounded because the shared daemon outlives every session, and an
+ * unbounded Set keyed by caller-supplied strings is a leak with a friendly face.
+ */
+function seenBefore(seen: Set<string>, key: string, cap: number): boolean {
+  const known = seen.delete(key);
+  if (!known && seen.size >= cap) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.add(key);
+  return known;
+}
+
+/** How many (caller tree, repo) pairs H19 remembers having warned about. See `worktreeMismatchNote`. */
+const H19_MEMORY_CAP = 200;
 const BATCHABLE_TOOLS = new Set(["search_text", "search_symbols", "find_references", "get_symbol"]);
 const SEQUENTIAL_HINT_THRESHOLD = 3;
 let lastToolName = "";
@@ -119,8 +137,11 @@ function callerNamedThisWorktree(repo: string, root: string): boolean {
  * the process CWD. Returns null in the ordinary case (same checkout), so this
  * costs nothing on the hot path beyond one stat walk.
  *
- * Emitted at most ONCE per repo per session. It used to ride every single call, which is how one
- * 26-hour session collected 932 copies of it — all 932 after that session's first `index_folder`,
+ * Emitted ONCE per caller tree and repo, for as long as the pair is among the last H19_MEMORY_CAP
+ * used. The tree is part of the key because the shared daemon has ONE session state for all its
+ * clients: keyed by repo alone, the first worktree's warning silenced every other worktree of that
+ * repo until the daemon restarted. It used to ride every single call, which is how one 26-hour
+ * session collected 932 copies of it — all 932 after that session's first `index_folder`,
  * because the session was deliberately working across several trees of one repo from one CWD. A
  * banner that repeats 932 times has stopped being information and is teaching the agent to skip
  * hints; the honest form is to say it once and then be quiet.
@@ -137,14 +158,12 @@ function worktreeMismatchNote(args: Record<string, unknown>): string | null {
     if (!root || !isAnswerFromWrongTree(cwd, root)) return null;
     if (callerNamedThisWorktree(repo, root)) return null;
 
-    const state = getSessionState();
-    if (state.h19EmittedFor.has(repo)) return null;
-    // Bounded: this process outlives every session in the shared daemon, and an unbounded Set keyed
-    // by caller-supplied strings is a leak with a friendly face. At the cap the hint simply repeats
-    // again, which is the safe direction to fail.
-    if (state.h19EmittedFor.size < H19_REPO_MEMORY_CAP) state.h19EmittedFor.add(repo);
-
     const tree = findWorkingTree(cwd);
+    const warned = getSessionState().h19EmittedFor;
+    const key = `${tree?.root ?? cwd}\0${repo}`;
+    // Forgetting the least recently used pair costs one repeated warning if that tree comes back.
+    if (seenBefore(warned, key, H19_MEMORY_CAP)) return null;
+
     const what = tree?.linked ? "a linked worktree" : "a different checkout";
     return `⚡H19 answering from "${repo}" (${root}) but your CWD is ${what} (${tree?.root ?? cwd}) `
       + `— results describe DIFFERENT files. Index this tree with index_folder(path="${tree?.root ?? cwd}").`;
@@ -152,11 +171,6 @@ function worktreeMismatchNote(args: Record<string, unknown>): string | null {
     return null;
   }
 }
-
-/**
- * Build optimization hints based on response data + call patterns.
- * Returns compact hint codes (decoded in CLAUDE.md).
- */
 
 // ---------------------------------------------------------------------------
 // Hint reachability — a hint naming a tool the agent cannot call is worse than no hint
@@ -205,173 +219,217 @@ function hintIsActionable(hint: string): boolean {
   return true;
 }
 
+interface HintCall {
+  toolName: string;
+  args: Record<string, unknown>;
+  data: unknown;
+}
+
+/** Returns the hint to emit, or null. A detector may also record per-session state (H5, H12, H19). */
+type HintDetector = (call: HintCall) => string | null;
+
+/** The query of a search_text call; null for any other tool or a non-string query. */
+function textQuery({ toolName, args }: HintCall): string | null {
+  return toolName === "search_text" && typeof args["query"] === "string" ? args["query"] : null;
+}
+
+function stringArg(args: Record<string, unknown>, name: string): string {
+  const value = args[name];
+  return typeof value === "string" ? value : "";
+}
+
+function isEmptyResult(data: unknown): boolean {
+  return Array.isArray(data) && data.length === 0;
+}
+
+function highCardinality({ toolName, args, data }: HintCall): string | null {
+  if (toolName !== "search_text" || !Array.isArray(data) || data.length <= HIGH_CARDINALITY_THRESHOLD) return null;
+  return args["group_by_file"] || args["auto_group"] ? null : `⚡H1(${data.length})`;
+}
+
+// Fire ONCE per streak (=== not >=). With >= it re-fired on the 4th, 5th, 6th…
+// consecutive call, turning advice into wallpaper — telemetry (2026-07-20):
+// H2 emitted 73×, applied 1× (1.4%).
+function sequentialCalls({ toolName }: HintCall): string | null {
+  if (consecutiveCount !== SEQUENTIAL_HINT_THRESHOLD || !BATCHABLE_TOOLS.has(toolName)) return null;
+  const batchTool = toolName === "get_symbol" ? "get_symbols" : "codebase_retrieval";
+  return `⚡H2(${consecutiveCount},${batchTool})`;
+}
+
+function repeatedListRepos({ toolName }: HintCall): string | null {
+  return toolName === "list_repos" && listReposCallCount > 1 ? `⚡H3(${listReposCallCount})` : null;
+}
+
+function sourceWithoutFilePattern({ toolName, args }: HintCall): string | null {
+  return toolName === "search_symbols" && args["include_source"] && !args["file_pattern"] ? `⚡H4` : null;
+}
+
+function duplicateFileTree({ toolName, args }: HintCall): string | null {
+  if (toolName !== "get_file_tree") return null;
+  const pathPrefix = stringArg(args, "path_prefix");
+  const pathKey = `${stringArg(args, "repo")}\0${pathPrefix}`;
+  return seenBefore(fileTreePaths, pathKey, FILE_TREE_MEMORY_CAP) ? `⚡H5(${pathPrefix || "/"})` : null;
+}
+
+function missingDetailLevel({ toolName, args, data }: HintCall): string | null {
+  if (toolName !== "search_symbols" || args["detail_level"]) return null;
+  return Array.isArray(data) && data.length > 5 ? `⚡H6(${data.length})` : null;
+}
+
+// H15: search_symbols("<bare keyword>") returned 0 results → query is likely a
+// substring/concept, not a symbol name. Telemetry showed 98× zero-result calls
+// for queries like "auth", "user", "render" — agents kept retrying instead of
+// switching tool. Detect lowercase ≤8-char queries with no uppercase/underscore
+// (true identifiers conventionally include caps or underscores).
+function keywordAsSymbol({ toolName, args, data }: HintCall): string | null {
+  if (toolName !== "search_symbols" || !isEmptyResult(data)) return null;
+  const q = stringArg(args, "query");
+  if (!/^[a-z]{2,8}$/.test(q)) return null;
+  return `⚡H15 "${q}" returned 0 symbols — looks like a keyword, not a symbol name. Try search_text("${q}") for substring matches.`;
+}
+
+// H11: search_text returned 0 matches → guide next step. Most common causes:
+// file_pattern too narrow, identifier not present as text (only as binding),
+// or concept question that needs semantic search.
+function emptyTextSearch(call: HintCall): string | null {
+  const { args, data } = call;
+  const q = textQuery(call);
+  if (!q || !isEmptyResult(data)) return null;
+  const tips: string[] = [];
+  if (args["file_pattern"]) tips.push(`drop file_pattern`);
+  if (!args["regex"] && /^[A-Za-z_][A-Za-z0-9_]{2,}$/.test(q)) {
+    tips.push(`use search_symbols("${q}") for the declaration`);
+  }
+  if (QUESTION_PATTERN.test(q)) {
+    tips.push(`use semantic_search for concept questions`);
+  } else if (tips.length === 0) {
+    tips.push(`try a broader query or codebase_retrieval(type="semantic")`);
+  }
+  return `⚡H11 0 matches for "${q.slice(0, 60)}" — ${tips.join(", or ")}.`;
+}
+
+// H16: get_file_tree returned an empty list while name_pattern was set →
+// pattern matched nothing. Most common in telemetry: agents trying patterns
+// for extensions the repo doesn't have (e.g. "*.kt" in a JS-only repo).
+function emptyFileTree({ toolName, args, data }: HintCall): string | null {
+  const namePattern = stringArg(args, "name_pattern");
+  if (toolName !== "get_file_tree" || !namePattern) return null;
+  const entries = typeof data === "object" && data !== null && !Array.isArray(data)
+    ? (data as Record<string, unknown>)["entries"]
+    : data;
+  if (!isEmptyResult(entries)) return null;
+  return `⚡H16 0 files match name_pattern="${namePattern}". Try omitting name_pattern, or use get_repo_outline to see file structure.`;
+}
+
+// H17: find_references returned 0 → symbol_name probably misspelled or not a
+// registered symbol. Telemetry showed 94% empty rate for find_references.
+// Agents should verify the symbol exists via search_symbols first.
+function emptyReferences({ toolName, args, data }: HintCall): string | null {
+  const name = stringArg(args, "symbol_name");
+  if (toolName !== "find_references" || !name || !isEmptyResult(data)) return null;
+  return `⚡H17 0 references to "${name}" — verify with search_symbols(query="${name}") first; symbol may be misspelled, external, or only referenced in strings/comments (try search_text).`;
+}
+
+// H18 (Wariant B): search_text with regex matching a known test-antipattern
+// signature → agents are running per-pattern audits one regex at a time.
+// Suggest batching via codebase_retrieval. Catches the bursts of 100+ calls
+// observed in zuvo:test-audit / zuvo:fix-tests sessions.
+function testAntipatternRegex(call: HintCall): string | null {
+  const q = textQuery(call);
+  if (q === null || !call.args["regex"] || !isTestAntipatternQuery(q)) return null;
+  return `⚡H18 query looks like a test-quality pattern — batch multiple via codebase_retrieval(queries=[{type:"text",regex:true,query:"..."}, ...]) to scan once instead of N times.`;
+}
+
+function symbolAfterSearch({ toolName }: HintCall): string | null {
+  return toolName === "get_symbol" && sessionSearchSymbolsCalled ? `⚡H7` : null;
+}
+
+function repeatedGetSymbol({ toolName }: HintCall): string | null {
+  return toolName === "get_symbol" && sessionGetSymbolCount >= 3 ? `⚡H8(${sessionGetSymbolCount})` : null;
+}
+
+function questionQuery(call: HintCall): string | null {
+  const q = textQuery(call);
+  if (q === null || !QUESTION_PATTERN.test(q)) return null;
+  // Auto-reveal semantic_search so agents can use it immediately
+  import("../register-tools.js").then(m => m.enableToolByName("semantic_search")).catch(() => {});
+  return `⚡H9`;
+}
+
+// H10: Session snapshot reminder after 50 calls (read-only check; flag set by wrapTool)
+function snapshotReminder(): string | null {
+  if (getCallCount() < 50 || getSessionState().h10Emitted) return null;
+  return `⚡H10 50+ tool calls this session → call get_session_snapshot to preserve context`;
+}
+
+function routeQuery(call: HintCall): string | null {
+  const q = textQuery(call);
+  return q !== null && ROUTE_PATTERN.test(q)
+    ? `⚡H13 route query → try trace_route(path=) for full endpoint tracing`
+    : null;
+}
+
+function secretQuery(call: HintCall): string | null {
+  const q = textQuery(call);
+  return q !== null && SECRET_PATTERN.test(q) ? `⚡H14 secret pattern → try scan_secrets(min_confidence="high")` : null;
+}
+
+// H12: Repeated search_text with different file_patterns → suggest codebase_retrieval batch.
+// Fire ONCE per session. This counted DISTINCT file_patterns across the whole
+// session, so past the threshold it fired on every subsequent search_text
+// forever — telemetry (2026-07-20): H12 emitted 117×, applied 2× (1.7%).
+// It also advised batching calls that had ALREADY happened, which is not
+// actionable; as a one-shot nudge it lands while the pattern is still live.
+function separateScopes({ toolName, args }: HintCall): string | null {
+  if (toolName !== "search_text" || h12Emitted) return null;
+  sessionSearchTextPatterns.add((args["file_pattern"] as string | undefined) ?? "__none__");
+  const scopes = sessionSearchTextPatterns.size;
+  if (scopes < SEQUENTIAL_HINT_THRESHOLD) return null;
+  h12Emitted = true;
+  return `⚡H12(${scopes}) ${scopes} scopes searched separately → next time batch them: codebase_retrieval(queries=[{type:"text",...}, ...])`;
+}
+
+/**
+ * Every rule runs on every call, in this order, and the order is the order in the response: it is
+ * agent-visible, so append a new rule unless it must be read before an existing one.
+ */
+const HINT_RULES: readonly HintDetector[] = [
+  // H19 first: every other hint is about an answer that may describe a different checkout.
+  // A linked worktree at `<repo>/.worktrees/<task>` has `<repo>` as an ancestor, so before H19
+  // existed an agent in a worktree silently got the main checkout's index: on ResearchShield
+  // `result.service.ts` came back as 4042 lines while the agent's own file was 1415, with the very
+  // methods it had already extracted. An agent cannot detect that from the outside.
+  ({ args }) => worktreeMismatchNote(args), // H19
+  highCardinality,          // H1
+  sequentialCalls,          // H2
+  repeatedListRepos,        // H3
+  sourceWithoutFilePattern, // H4
+  duplicateFileTree,        // H5
+  missingDetailLevel,       // H6
+  keywordAsSymbol,          // H15
+  emptyTextSearch,          // H11
+  emptyFileTree,            // H16
+  emptyReferences,          // H17
+  testAntipatternRegex,     // H18
+  symbolAfterSearch,        // H7
+  repeatedGetSymbol,        // H8
+  questionQuery,            // H9
+  snapshotReminder,         // H10
+  routeQuery,               // H13
+  secretQuery,              // H14
+  separateScopes,           // H12
+];
+
+/**
+ * Build optimization hints based on response data + call patterns.
+ * Returns compact hint codes (decoded in CLAUDE.md).
+ */
 export function buildResponseHint(toolName: string, args: Record<string, unknown>, data: unknown): string | null {
-  const hints: string[] = [];
-
-  // H19 — the answer describes a different checkout than the caller's files.
-  //
-  // A linked worktree at `<repo>/.worktrees/<task>` has `<repo>` as an
-  // ancestor, so before this existed an agent working in a worktree silently
-  // got the main checkout's index. Nothing in the response said so, and the
-  // data looked plausible: on ResearchShield the main tree's
-  // `result.service.ts` came back as 4042 lines while the file in the agent's
-  // own tree was 1415, with the very methods it had already extracted. An
-  // agent cannot detect that from the outside — it has to be told.
-  const worktreeNote = worktreeMismatchNote(args);
-  if (worktreeNote) hints.push(worktreeNote);
-
-  if (toolName === "search_text" && Array.isArray(data) && data.length > HIGH_CARDINALITY_THRESHOLD) {
-    if (!args["group_by_file"] && !args["auto_group"]) {
-      hints.push(`⚡H1(${data.length})`);
-    }
-  }
-
-  // Fire ONCE per streak (=== not >=). With >= it re-fired on the 4th, 5th, 6th…
-  // consecutive call, turning advice into wallpaper — telemetry (2026-07-20):
-  // H2 emitted 73×, applied 1× (1.4%).
-  if (consecutiveCount === SEQUENTIAL_HINT_THRESHOLD && BATCHABLE_TOOLS.has(toolName)) {
-    const batchTool = toolName === "get_symbol" ? "get_symbols" : "codebase_retrieval";
-    hints.push(`⚡H2(${consecutiveCount},${batchTool})`);
-  }
-
-  if (toolName === "list_repos" && listReposCallCount > 1) {
-    hints.push(`⚡H3(${listReposCallCount})`);
-  }
-
-  if (toolName === "search_symbols" && args["include_source"] && !args["file_pattern"]) {
-    hints.push(`⚡H4`);
-  }
-
-  if (toolName === "get_file_tree") {
-    const repo = typeof args["repo"] === "string" ? args["repo"] : "";
-    const pathPrefix = typeof args["path_prefix"] === "string" ? args["path_prefix"] : "";
-    const pathKey = `${repo}\0${pathPrefix}`;
-    if (fileTreePaths.has(pathKey)) {
-      hints.push(`⚡H5(${pathPrefix || "/"})`);
-    }
-    fileTreePaths.add(pathKey);
-  }
-
-  if (toolName === "search_symbols" && !args["detail_level"]) {
-    const resultCount = Array.isArray(data) ? data.length : 0;
-    if (resultCount > 5) {
-      hints.push(`⚡H6(${resultCount})`);
-    }
-  }
-
-  // H15: search_symbols("<bare keyword>") returned 0 results → query is likely a
-  // substring/concept, not a symbol name. Telemetry showed 98× zero-result calls
-  // for queries like "auth", "user", "render" — agents kept retrying instead of
-  // switching tool. Detect lowercase ≤8-char queries with no uppercase/underscore
-  // (true identifiers conventionally include caps or underscores).
-  if (toolName === "search_symbols" && Array.isArray(data) && data.length === 0) {
-    const q = typeof args["query"] === "string" ? args["query"] : "";
-    if (/^[a-z]{2,8}$/.test(q)) {
-      hints.push(`⚡H15 "${q}" returned 0 symbols — looks like a keyword, not a symbol name. Try search_text("${q}") for substring matches.`);
-    }
-  }
-
-  // H11: search_text returned 0 matches → guide next step. Most common causes:
-  // file_pattern too narrow, identifier not present as text (only as binding),
-  // or concept question that needs semantic search.
-  if (toolName === "search_text" && Array.isArray(data) && data.length === 0) {
-    const q = typeof args["query"] === "string" ? args["query"] : "";
-    const hasFilePattern = Boolean(args["file_pattern"]);
-    const isRegex = Boolean(args["regex"]);
-    if (q.length > 0) {
-      const tips: string[] = [];
-      if (hasFilePattern) tips.push(`drop file_pattern`);
-      if (!isRegex && /^[A-Za-z_][A-Za-z0-9_]{2,}$/.test(q)) {
-        tips.push(`use search_symbols("${q}") for the declaration`);
-      }
-      if (QUESTION_PATTERN.test(q)) {
-        tips.push(`use semantic_search for concept questions`);
-      } else if (tips.length === 0) {
-        tips.push(`try a broader query or codebase_retrieval(type="semantic")`);
-      }
-      hints.push(`⚡H11 0 matches for "${q.slice(0, 60)}" — ${tips.join(", or ")}.`);
-    }
-  }
-
-  // H16: get_file_tree returned an empty list while name_pattern was set →
-  // pattern matched nothing. Most common in telemetry: agents trying patterns
-  // for extensions the repo doesn't have (e.g. "*.kt" in a JS-only repo).
-  if (toolName === "get_file_tree" && typeof args["name_pattern"] === "string" && (args["name_pattern"] as string).length > 0) {
-    const isEmpty = Array.isArray(data)
-      ? data.length === 0
-      : (typeof data === "object" && data !== null && Array.isArray((data as Record<string, unknown>)["entries"])
-          ? ((data as Record<string, unknown>)["entries"] as unknown[]).length === 0
-          : false);
-    if (isEmpty) {
-      hints.push(`⚡H16 0 files match name_pattern="${args["name_pattern"]}". Try omitting name_pattern, or use get_repo_outline to see file structure.`);
-    }
-  }
-
-  // H17: find_references returned 0 → symbol_name probably misspelled or not a
-  // registered symbol. Telemetry showed 94% empty rate for find_references.
-  // Agents should verify the symbol exists via search_symbols first.
-  if (toolName === "find_references" && Array.isArray(data) && data.length === 0) {
-    const name = typeof args["symbol_name"] === "string" ? args["symbol_name"] : "";
-    if (name.length > 0) {
-      hints.push(`⚡H17 0 references to "${name}" — verify with search_symbols(query="${name}") first; symbol may be misspelled, external, or only referenced in strings/comments (try search_text).`);
-    }
-  }
-
-  // H18 (Wariant B): search_text with regex matching a known test-antipattern
-  // signature → agents are running per-pattern audits one regex at a time.
-  // Suggest batching via codebase_retrieval. Catches the bursts of 100+ calls
-  // observed in zuvo:test-audit / zuvo:fix-tests sessions.
-  if (toolName === "search_text" && args["regex"] && typeof args["query"] === "string") {
-    if (isTestAntipatternQuery(args["query"] as string)) {
-      hints.push(`⚡H18 query looks like a test-quality pattern — batch multiple via codebase_retrieval(queries=[{type:"text",regex:true,query:"..."}, ...]) to scan once instead of N times.`);
-    }
-  }
-
-  if (toolName === "get_symbol" && sessionSearchSymbolsCalled) {
-    hints.push(`⚡H7`);
-  }
-
-  if (toolName === "get_symbol" && sessionGetSymbolCount >= 3) {
-    hints.push(`⚡H8(${sessionGetSymbolCount})`);
-  }
-
-  if (toolName === "search_text" && typeof args["query"] === "string" && QUESTION_PATTERN.test(args["query"])) {
-    hints.push(`⚡H9`);
-    // Auto-reveal semantic_search so agents can use it immediately
-    import("../register-tools.js").then(m => m.enableToolByName("semantic_search")).catch(() => {});
-  }
-
-  // H10: Session snapshot reminder after 50 calls (read-only check; flag set by wrapTool)
-  if (getCallCount() >= 50 && !getSessionState().h10Emitted) {
-    hints.push(`⚡H10 50+ tool calls this session → call get_session_snapshot to preserve context`);
-  }
-
-  // H13: Route-shaped query → suggest trace_route
-  if (toolName === "search_text" && typeof args["query"] === "string" && ROUTE_PATTERN.test(args["query"])) {
-    hints.push(`⚡H13 route query → try trace_route(path=) for full endpoint tracing`);
-  }
-
-  // H14: Secret/credential pattern → suggest scan_secrets
-  if (toolName === "search_text" && typeof args["query"] === "string" && SECRET_PATTERN.test(args["query"])) {
-    hints.push(`⚡H14 secret pattern → try scan_secrets(min_confidence="high")`);
-  }
-
-  // H12: Repeated search_text with different file_patterns → suggest codebase_retrieval batch
-  if (toolName === "search_text") {
-    const fp = (args["file_pattern"] as string | undefined) ?? "__none__";
-    sessionSearchTextPatterns.add(fp);
-    // Fire ONCE per session. This counted DISTINCT file_patterns across the whole
-    // session, so past the threshold it fired on every subsequent search_text
-    // forever — telemetry (2026-07-20): H12 emitted 117×, applied 2× (1.7%).
-    // It also advised batching calls that had ALREADY happened, which is not
-    // actionable; as a one-shot nudge it lands while the pattern is still live.
-    if (!h12Emitted && sessionSearchTextPatterns.size >= SEQUENTIAL_HINT_THRESHOLD) {
-      h12Emitted = true;
-      hints.push(`⚡H12(${sessionSearchTextPatterns.size}) ${sessionSearchTextPatterns.size} scopes searched separately → next time batch them: codebase_retrieval(queries=[{type:"text",...}, ...])`);
-    }
-  }
-
-  const actionable = hints.filter(hintIsActionable);
+  const call: HintCall = { toolName, args, data };
+  const actionable = HINT_RULES
+    .map((detect) => detect(call))
+    .filter((hint): hint is string => hint !== null)
+    .filter(hintIsActionable);
   return actionable.length > 0 ? actionable.join(" ") : null;
 }
 

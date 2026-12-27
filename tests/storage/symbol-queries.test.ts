@@ -11,8 +11,9 @@ import { DatabaseSync } from "node:sqlite";
 import { SCHEMA_SQL } from "../../src/storage/sqlite/schema.js";
 import { INSERT_SYMBOL_SQL, symbolToRow } from "../../src/storage/sqlite/rows.js";
 import {
-  findSymbolsSqlite, streamSymbolsSqlite, getIndexMetaSqlite,
+  findSymbolsSqlite, streamSymbolsSqlite, getIndexMetaSqlite, type SymbolQuery,
 } from "../../src/storage/sqlite/queries.js";
+import { filterBySymbolQuery } from "../../src/storage/narrow-filters.js";
 import { closeAllIndexDbs } from "../../src/storage/sqlite/connection.js";
 import type { CodeSymbol } from "../../src/types.js";
 
@@ -151,6 +152,19 @@ describe("streamSymbolsSqlite", () => {
 });
 
 describe("streamSymbolsSqlite early stop", () => {
+  // Bug it catches: a stop honoured only on the first page, so a scan out of budget is handed every page.
+  it("stops on the page that returned false, not only on the first", async () => {
+    // The second page is at most 2,500 rows (50 rows, grown by the 50 ms page budget).
+    seed(Array.from({ length: 4000 }, (_, i) => sym({ id: `s${i}`, name: `n${i}` })));
+    const pages: number[] = [];
+    await streamSymbolsSqlite(dbPath, { withSource: false }, (batch) => {
+      pages.push(batch.length);
+      return pages.length < 2;
+    });
+    expect(pages).toHaveLength(2);
+    expect(pages[0]! + pages[1]!).toBeLessThan(4000);
+  });
+
   // Bug it catches: returning false stopped only the current 900-id chunk, so a caller that had
   // found what it wanted was handed the next chunk anyway (and the native stream copied the loop).
   it("stops the whole stream when onBatch returns false, across id chunks", async () => {
@@ -179,6 +193,33 @@ describe("streamSymbolsSqlite early stop", () => {
       },
     );
     expect(delivered).toBe(7);
+  });
+});
+
+describe("an id list too long for one statement answers like the in-memory filter", () => {
+  // Bug it catches: each 900-id chunk was answered on its own, so rows came back in the order the ids
+  // were ASKED for, `limit` kept other rows than the resident index does, and an id repeated in two
+  // chunks was returned twice.
+  const symbols = Array.from({ length: 2000 }, (_, i) =>
+    sym({ id: `s${i}`, name: `n${i}`, kind: i % 3 === 0 ? "class" : "function", source: `body ${i}` }));
+  const reversed = symbols.map((s) => s.id).reverse();
+
+  it.each([
+    ["order", { withSource: false, ids: reversed }],
+    ["limit", { withSource: true, ids: reversed, limit: 7 }],
+    ["limit above one chunk", { withSource: false, ids: reversed, limit: 1200 }],
+    ["limit 0", { withSource: false, ids: reversed, limit: 0 }],
+    ["another predicate", { withSource: false, ids: reversed, kind: "class", limit: 5 }],
+    ["an id repeated across chunks", { withSource: false, ids: [...reversed, ...reversed] }],
+    ["one id repeated past the limit", { withSource: false, ids: Array.from({ length: 1000 }, () => "s5") }],
+  ] satisfies Array<[string, SymbolQuery]>)("%s", async (_label, query) => {
+    seed(symbols);
+    const expected = filterBySymbolQuery(symbols, query);
+    const streamed: CodeSymbol[] = [];
+    await streamSymbolsSqlite(dbPath, query, (batch) => { streamed.push(...batch); });
+
+    expect(await findSymbolsSqlite(dbPath, query)).toEqual(expected);
+    expect(streamed).toEqual(expected);
   });
 });
 

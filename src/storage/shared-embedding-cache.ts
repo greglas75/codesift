@@ -531,7 +531,7 @@ export function appendSharedCache(entries: Array<{ key: string; vec: Float32Arra
 }
 
 /** Test-only: forget the in-memory copy so a fresh path is picked up. */
-export function _resetSharedCacheForTests(): void {
+export function resetSharedCacheForTesting(): void {
   memory = null;
   loadedFrom = null;
   warnedWriteFailure = false;

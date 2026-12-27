@@ -49,6 +49,12 @@ async function configRuleHandler(index: RouteIndex, route: string, method: strin
   return handler ? { ...handler, method } : null;
 }
 
+/** Drop PHP comments, keeping string literals (a URL rule may contain `//` or `#`). */
+function withoutPhpComments(source: string): string {
+  return source.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*/g,
+    (_match, quoted: string | undefined) => quoted ?? "");
+}
+
 async function findYii2HandlersFromConfig(
   index: RouteIndex,
   searchPath: string,
@@ -63,7 +69,7 @@ async function findYii2HandlersFromConfig(
   const pattern = /['"](?:(GET|POST|PUT|DELETE|PATCH)\s+)?([^'"]+)['"]\s*=>\s*['"]([^'"]+)['"]/g;
   const handlers: RouteHandler[] = [];
   for (const config of configs) {
-    for (const match of config.source.matchAll(pattern)) {
+    for (const match of withoutPhpComments(config.source).matchAll(pattern)) {
       const rulePath = match[2]!.replace(/<\w+(?::[^>]+)?>/g, "[param]").toLowerCase();
       if (!matchPath(rulePath, normalizedSearch)) continue;
 

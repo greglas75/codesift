@@ -9,7 +9,12 @@ import { STUB_LANGUAGES } from "./stub-languages.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-let initialized = false;
+/**
+ * One start of the WASM runtime, shared by every caller. `Parser.init()` does not share it: overlapping
+ * calls each instantiate a runtime and the last to finish replaces the module-wide one, so a parser
+ * created in between points into memory the library no longer uses and returns no tree, silently.
+ */
+let runtimeStart: Promise<void> | undefined;
 const parserCache = new Map<string, Parser>();
 
 const EXTENSION_MAP: Record<string, string> = {
@@ -72,9 +77,11 @@ const EXTENSION_MAP: Record<string, string> = {
 };
 
 export async function initParser(): Promise<void> {
-  if (initialized) return;
-  await Parser.init();
-  initialized = true;
+  runtimeStart ??= Parser.init().catch((err: unknown) => {
+    runtimeStart = undefined; // a failed start may be retried
+    throw err;
+  });
+  await runtimeStart;
 }
 
 export async function getParser(language: string): Promise<Parser | null> {

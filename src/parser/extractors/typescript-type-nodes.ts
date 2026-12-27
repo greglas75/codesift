@@ -43,6 +43,11 @@ function emitNamedTypeSymbol(
   }));
 }
 
+/**
+ * An enum yields 1 + N symbols: the `enum` itself and one `constant` per member, whose
+ * `parent` is the enum's id. Consumers that count declarations must not count members as
+ * top-level constants.
+ */
 export function handleEnumDeclaration(
   ctx: TypeScriptExtractorContext,
   node: TSNode,

@@ -142,11 +142,14 @@ H19 fires once per repo per session, only when a BARE name or an absolute path r
 ## Release & Install
 
 ### Building and publishing a new version
+
+Release from a clean worktree off `origin/main`: `npm version` refuses while another session has uncommitted files
+in the shared checkout, and a release commit must never include them.
 ```bash
-npm run build                    # compile TypeScript → dist/
-npm version patch                # or: minor / major (bumps package.json + git tag)
-npm publish --ignore-scripts     # publish to npm (requires OTP)
-git push origin main --tags      # push commits + tag to GitHub
+npm version patch --no-git-tag-version              # or minor / major; no commit, no tag
+git add package.json package-lock.json CHANGELOG.md # explicit paths only, never -A
+# commit → PR → merge, then tag the merge commit:
+git tag v<version> <merge-sha> && git push origin v<version>   # release.yml builds, tests and publishes to npm
 ```
 
 ### Installing (for users)

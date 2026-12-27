@@ -234,3 +234,20 @@ tune `model2vec-tokenize.ts` or change the default before this is fixed:
 - Loading `embeddings` alone would give wrong vectors: Model2Vec inference looks a token id up through
   `mapping` and scales its row by `weights`.
 - Its tokenizer is `BertNormalizer` + `BertPreTokenizer` + WordPiece (not unigram).
+
+## Two ways the conversation fast paths kept old text (2026-12-25)
+
+- **Same-mtime rewrites.** The skip compared mtimes only. Sizes are now compared too, stored in the repo's
+  `<hash>.snapshot.json` as `<mtime>:<size>` per session (`tools/conversation-file-stamps.ts`), not in a
+  `files` column: the column would touch the Rust store, overlay bases and every existing database for one
+  consumer. A size counts only for the mtime it was observed at, and is written after the index, so a crash
+  between the two writes degrades to mtime-only. An index without sizes is not rebuilt; the next unchanged
+  pass records them. A rewrite that keeps BOTH mtime and size is still invisible.
+- **A foreign write inside an incremental pass.** `updated_at` ties the BM25 file to the index, and the pass
+  reads it back after its own writes. If another process had indexed a session since the pass loaded the
+  index, the header got that process's timestamp while the BM25 content lacked its session; with equal symbol
+  and file counts every search on the TypeScript engine accepted the file and could not find the session. The
+  pass now checks that the stored file rows are the ones it expects before stamping, and otherwise does a
+  full pass. A write landing after the check moves `updated_at` past the header and costs a rebuild only
+  (unless it falls in the same millisecond with equal counts, which the header cannot tell apart). Still
+  invisible to the check: a foreign write during the pass that ALSO kept the mtime and the symbol count.

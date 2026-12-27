@@ -81,7 +81,7 @@ export function machineId(): string {
 }
 
 /** Test-only — drop the memoised value. */
-export function _resetMachineIdForTests(): void {
+export function resetMachineIdForTesting(): void {
   machineIdCache = null;
 }
 

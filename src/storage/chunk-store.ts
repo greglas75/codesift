@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import type { CodeChunk } from "../types.js";
 import { isVectorFile, readVectorFile, shouldWriteVectorFile, writeVectorFile } from "./vector-file.js";
 import { cleanupOrphanTempFiles } from "./_shared.js";
+import { indexArtifactPath } from "./index-paths.js";
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -17,7 +18,7 @@ import { cleanupOrphanTempFiles } from "./_shared.js";
  * {hash}.index.json → {hash}.chunks.ndjson
  */
 export function getChunkPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".chunks.ndjson");
+  return indexArtifactPath(indexPath, ".chunks.ndjson");
 }
 
 /**
@@ -25,7 +26,7 @@ export function getChunkPath(indexPath: string): string {
  * {hash}.index.json → {hash}.chunk-embeddings.ndjson
  */
 export function getChunkEmbeddingPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".chunk-embeddings.ndjson");
+  return indexArtifactPath(indexPath, ".chunk-embeddings.ndjson");
 }
 
 /**
@@ -37,7 +38,7 @@ export function getChunkEmbeddingPath(indexPath: string): string {
  * hours after the symbol pass, and every restart of the machine or the daemon threw it all away.
  */
 export function getPartialChunkEmbeddingPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".chunk-embeddings.partial.ndjson");
+  return indexArtifactPath(indexPath, ".chunk-embeddings.partial.ndjson");
 }
 
 // ---------------------------------------------------------------------------

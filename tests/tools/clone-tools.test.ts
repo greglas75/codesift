@@ -11,8 +11,8 @@ const mockGetCodeIndex = vi.fn<(repo: string) => Promise<CodeIndex | null>>();
 // clone detection now streams symbols (ADR-004 stage 2); the helper derives every narrow read from
 // this one stub so the fixture cannot drift between shapes.
 vi.mock("../../src/tools/index-tools.js", async () => {
-  const { narrowIndexMock } = await import("../helpers/narrow-index-mock.js");
-  return narrowIndexMock((...args: unknown[]) => mockGetCodeIndex(args[0] as string));
+  const { withDerivedIndexAccessors } = await import("../helpers/index-accessors-from-fixture.js");
+  return withDerivedIndexAccessors({ getCodeIndex: (...args: unknown[]) => mockGetCodeIndex(args[0] as string) });
 });
 
 // ---------------------------------------------------------------------------

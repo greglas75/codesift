@@ -4,7 +4,7 @@
 // extracting its imports is 14.8 s — 95% of the graph build. Parsing is a pure function of the
 // content, and most files do not change between two calls.
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -89,6 +89,20 @@ describe("import edge cache", () => {
     await saveEdgeCache(indexPath, FILES, cacheOf());
     expect(existsSync(edgeCachePathFor(indexPath))).toBe(true);
     expect(existsSync(`${edgeCachePathFor(indexPath)}.tmp.${process.pid}`)).toBe(false);
+  });
+
+  // Bug it catches: a writer killed mid-save leaves a `.tmp.` half that `prune` skips (its hash is a
+  // live repo's), so only the next save can remove it.
+  it("removes the temp half an earlier, killed save left behind", async () => {
+    const orphan = `${edgeCachePathFor(indexPath)}.tmp.1780000000000`;
+    writeFileSync(orphan, "half a graph");
+    const fiveHoursAgo = new Date(Date.now() - 5 * 3600_000);
+    utimesSync(orphan, fiveHoursAgo, fiveHoursAgo);
+
+    await saveEdgeCache(indexPath, FILES, cacheOf());
+
+    expect(existsSync(orphan)).toBe(false);
+    expect(await loadEdgeCache(indexPath, FILES)).not.toBeNull();
   });
 
   it("derives its path from either index naming", () => {

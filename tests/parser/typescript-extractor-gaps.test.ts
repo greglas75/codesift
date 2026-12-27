@@ -42,6 +42,28 @@ describe("L4 heritage — extends / implements", () => {
     expect(cls?.extends).toEqual(["ns.Base"]);
   });
 
+  // Mixin bases were dropped, so class-hierarchy lookups lost the real superclass.
+  it.each([
+    ["class A extends Mixin(Base) {}", ["Mixin", "Base"]],
+    ["class A extends PartialType(OmitType(Dto, ['id'])) {}", ["PartialType", "OmitType", "Dto"]],
+    ["class A extends mixin(Base, options, ns.Other, cfg.proto) {}", ["mixin", "Base", "ns.Other"]],
+  ])("records the factory and its class arguments: %s", (source, expected) => {
+    expect(ext(source).find((s) => s.name === "A")?.extends).toEqual(expected);
+  });
+
+  // The JavaScript grammar has no extends_clause: .js classes had no heritage at all.
+  it("reads extends from a JavaScript class and classifies a React component", async () => {
+    const parser = await getParser("javascript");
+    const source = `class A extends React.Component {}`;
+    const [cls] = extractTypeScriptSymbols(parser!.parse(source)!, "a.js", source, "test-repo");
+    expect(cls).toMatchObject({ kind: "component", extends: ["React.Component"] });
+  });
+
+  // `x => x` has no parameter list node, so the arrow had no signature.
+  it("gives a bare-parameter arrow a signature", () => {
+    expect(ext(`const id = x => x;`).find((s) => s.name === "id")?.signature).toBe("(x)");
+  });
+
   it("expands intersection type implements I & J", () => {
     const syms = ext(`class A implements I & J {}`);
     const cls = syms.find((s) => s.name === "A");

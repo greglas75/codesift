@@ -35,6 +35,20 @@ export abstract class Base<T> extends Parent<T> implements IThing, Other.Iface {
 }
 const Anon = class extends React.PureComponent { render() { return null; } };
 `],
+  ["mixin heritage and bare arrows", "a2.ts", `
+class A extends Mixin(Base) {}
+class B extends mixin(Foo, ns.Bar, 'lit', { o: 1 }) implements I {}
+class C extends PartialType(OmitType(Dto, ['id'])) {}
+const id = x => x;
+export const later = async x => x;
+`],
+  ["javascript heritage", "a3.js", `
+class A extends React.Component {}
+class B extends Mixin(Base) {}
+class C extends ns.Base<T> {}
+class D extends (cond ? X : Y) {}
+const id = x => x;
+`],
   ["functions and overloads", "b.ts", `
 // leading line comment
 export function over(a: string): string;

@@ -58,7 +58,10 @@ import {
   invalidateEmbeddingCaches, rememberBM25Index, touchBM25Index, BM25_PERSIST_MIN_BUILD_MS, rememberCodeIndex, touchCodeIndex } from "./state.js";
 import type { CodeIndex, RepoMeta, CodeSymbol } from "../../types.js";
 import { findWorkingTree } from "../../utils/worktree.js";
-import { symbolMatchesScanPredicates } from "../../storage/narrow-filters.js";
+import { filterBySymbolQuery } from "../../storage/narrow-filters.js";
+
+/** The name the tool layer (route index, its tests) knows the shared predicate by. */
+export { filterBySymbolQuery as filterCachedSymbols };
 
 export interface RepoSummary {
   name: string;
@@ -320,18 +323,6 @@ export async function getCodeIndex(
 }
 
 /**
- * Files + metadata for a repo, without constructing its symbols (ADR-004 stage 2).
- *
- * Same resolution, staleness and unreadable semantics as `getCodeIndex` — a storage fault must
- * still surface as a fault here, not as a repo with nothing in it. The difference is only what is
- * built: a full load of the tgm-survey-platform index costs ~1.0 s and 349 MB of heap, effectively
- * all of it symbol objects, and `index_status` — which reports counts it reads from metadata and
- * never touches `index.symbols` — was paying that in full.
- *
- * Returns `IndexSummary`, which has no `symbols` field at all rather than an empty one: a caller
- * that needs symbols must fail to compile, not read an empty array as "this repo has none".
- */
-/**
  * Symbols matching a predicate, without materialising the index.
  *
  * The tool-layer face of `findSymbols` (ADR-004 stage 2), resolving the repo name the same way
@@ -356,7 +347,7 @@ export async function findRepoSymbols(
   }
 
   const cached = codeIndexes.get(resolvedName);
-  if (cached) return filterCachedSymbols(cached.symbols, query);
+  if (cached) return filterBySymbolQuery(cached.symbols, query);
 
   return findSymbols(meta.index_path, query);
 }
@@ -387,7 +378,7 @@ export async function streamRepoSymbols(
   // strictly more work than walking what is already in memory.
   const cached = codeIndexes.get(resolvedName);
   if (cached) {
-    await onBatch(filterCachedSymbols(cached.symbols, query));
+    await onBatch(filterBySymbolQuery(cached.symbols, query));
     return;
   }
 
@@ -395,37 +386,17 @@ export async function streamRepoSymbols(
 }
 
 /**
- * The in-memory equivalent of the SQL predicate, for when the index is already resident.
+ * Files + metadata for a repo, without constructing its symbols (ADR-004 stage 2).
  *
- * Kept beside its caller rather than shared with the storage layer's JSON branch: they answer the
- * same question over different inputs, and a shared helper would have to be exported from storage
- * into tools purely to be reused, which is how a "narrow read" acquires a dependency on the wide
- * one. Both are asserted against the SQL by the backend-parity tests.
+ * Same resolution, staleness and unreadable semantics as `getCodeIndex` — a storage fault must
+ * still surface as a fault here, not as a repo with nothing in it. The difference is only what is
+ * built: a full load of the tgm-survey-platform index costs ~1.0 s and 349 MB of heap, effectively
+ * all of it symbol objects, and `index_status` — which reports counts it reads from metadata and
+ * never touches `index.symbols` — was paying that in full.
+ *
+ * Returns `IndexSummary`, which has no `symbols` field at all rather than an empty one: a caller
+ * that needs symbols must fail to compile, not read an empty array as "this repo has none".
  */
-export function filterCachedSymbols(symbols: CodeSymbol[], query: SymbolQuery): CodeSymbol[] {
-  const ids = query.ids === undefined ? null : new Set(query.ids);
-  const out: CodeSymbol[] = [];
-  for (const symbol of symbols) {
-    if (query.limit !== undefined && out.length >= query.limit) break;
-    if (query.file !== undefined && symbol.file !== query.file) continue;
-    if (query.name !== undefined && symbol.name !== query.name) continue;
-    if (query.namePrefix !== undefined && !symbol.name.startsWith(query.namePrefix)) continue;
-    if (query.kind !== undefined && symbol.kind !== query.kind) continue;
-    if (query.parent !== undefined && symbol.parent !== query.parent) continue;
-    if (ids !== null && !ids.has(symbol.id)) continue;
-    if (!symbolMatchesScanPredicates(symbol, query)) continue;
-    if (query.withSource) {
-      out.push(symbol);
-    } else {
-      // Same contract as the SQL projection: the key is ABSENT, not undefined. A symbol carrying
-      // `source: undefined` reads as one whose source is genuinely empty.
-      const { source: _dropped, ...rest } = symbol;
-      out.push(rest as CodeSymbol);
-    }
-  }
-  return out;
-}
-
 export async function getIndexSummary(
   repoName: string,
   options?: { skipFreshness?: boolean },
