@@ -125,6 +125,8 @@ export async function pickSeedDonor(
   trackedSourceFiles = Number.POSITIVE_INFINITY,
 ): Promise<{
   name: string; root: string; index_path: string; commit: string | null; sameCommit: boolean; distance?: number;
+  /** The parent, returned for want of a better donor, holds only part of the tree: not to be copied. */
+  partial?: boolean;
 }> {
   const fallback = {
     name: parentName,
@@ -158,32 +160,28 @@ export async function pickSeedDonor(
   // unrelated repo made every index of a smaller one "partial". It is capped by what git tracks here,
   // because an old index can hold several times the tree's files (195k against 48k on rdesigner) and
   // would rule out every correct one.
-  const { hasCurrentExtractors } = await import("./worktree-overlay.js");
-  const usable: Candidate[] = [];
-  let largest = 0;
-  for (const candidate of pool) {
-    if (candidate.name !== parentName && distanceOf(candidate.last_git_commit) === undefined) continue;
-    largest = Math.max(largest, candidate.file_count ?? 0);
+  const present = pool.filter((c) =>
+    (c.name === parentName || distanceOf(c.last_git_commit) !== undefined)
     // A registry row is not an index: copying from a database that is not there fails after the
     // decision, when another donor was available all along.
-    if (!existsSync(sqlitePathFor(candidate.index_path))) continue;
+    && existsSync(sqlitePathFor(c.index_path))
     // A removed worktree stays registered until prune, and its base snapshot runs `git status` in its
     // root: measured 2026-10-23, a caretaker worktree picked a deleted sibling, the seed failed with
     // "spawn git ENOENT" and the tree paid a full index of 31k files.
-    if (!existsSync(candidate.root)) continue;
-    // After an upgrade the nearest index is often one nobody has refreshed yet; a farther current one wins.
-    if (!(await hasCurrentExtractors(sqlitePathFor(candidate.index_path)))) continue;
-    usable.push(candidate);
-  }
+    && existsSync(c.root));
+  const largest = Math.max(0, ...present.map((c) => c.file_count ?? 0));
   const fullSize = Math.min(largest, trackedSourceFiles);
   const isPartial = (c: Candidate): boolean => c.file_count !== undefined && c.file_count < fullSize / 2;
 
+  const { hasCurrentExtractors } = await import("./worktree-overlay.js");
   let best: { candidate: Candidate; distance: number } | undefined;
-  for (const candidate of usable) {
+  for (const candidate of present) {
     const distance = distanceOf(candidate.last_git_commit);
     if (distance === undefined) continue;
     if (best && distance > best.distance) continue;
     if (isPartial(candidate)) continue;
+    // After an upgrade the nearest index is often one nobody has refreshed yet; a farther current one wins.
+    if (!(await hasCurrentExtractors(sqlitePathFor(candidate.index_path)))) continue;
     if (best && distance === best.distance) {
       const { hasSymbolEmbeddings } = await import("./worktree-seed-embeddings.js");
       if (await hasSymbolEmbeddings(best.candidate.index_path)) continue;
@@ -191,7 +189,7 @@ export async function pickSeedDonor(
     }
     best = { candidate, distance };
   }
-  if (!best) return fallback;
+  if (!best) return isPartial(pool[0]!) ? { ...fallback, partial: true } : fallback;
   return {
     name: best.candidate.name,
     root: best.candidate.root,
@@ -328,6 +326,10 @@ export async function seedWorktreeIndexFromParent(
     ),
     await countTrackedSourceFiles(worktreeRoot),
   );
+
+  if (donor.partial) {
+    return { seeded: false, reason: `${donor.name} is indexed only in part and no other index is usable` };
+  }
 
   const parentDb = sqlitePathFor(donor.index_path);
   const targetDb = sqlitePathFor(worktreeIndexPath);

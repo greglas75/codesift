@@ -374,7 +374,7 @@ describe("seedWorktreeIndexFromParent", () => {
 
   // Bug it catches: after an upgrade the only current index is a scoped one of a few files. Copied, it would
   // pass for the whole tree, since the catch-up adds only what differs between the two commits.
-  itWithOverlay("does not seed from a scoped index when every full one is of another extractor version", async () => {
+  itWithOverlay.each(["sibling", "parent"])("does not seed from a scoped %s when every full index is of another extractor version", async (scoped) => {
     for (const name of ["b", "c", "d"]) writeFileSync(join(parentRoot, "src", `${name}.ts`), `export const ${name} = 1;\n`);
     git(["add", "-A"], parentRoot);
     git(["commit", "-q", "-m", "more"], parentRoot);
@@ -387,15 +387,12 @@ describe("seedWorktreeIndexFromParent", () => {
       .run(JSON.stringify({ ...EXTRACTOR_VERSIONS, typescript: "0.0.1" }));
     db.close();
     makeParentIndex(join(dataDir, "cccccccccccc.index.db"), [["src/a.ts", "a"]]);
+    const full = { root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`), last_git_commit: commit, file_count: 4 };
+    const partial = { root: parentRoot, index_path: join(dataDir, "cccccccccccc.index.json"), last_git_commit: commit, file_count: 1 };
+    const sibling = `${PARENT_NAME}@sibling`;
     registry({
-      [PARENT_NAME]: {
-        name: PARENT_NAME, root: parentRoot, index_path: join(dataDir, `${PARENT_HASH}.index.json`),
-        last_git_commit: commit, file_count: 4,
-      },
-      [`${PARENT_NAME}@scoped`]: {
-        name: `${PARENT_NAME}@scoped`, root: parentRoot, index_path: join(dataDir, "cccccccccccc.index.json"),
-        last_git_commit: commit, file_count: 1,
-      },
+      [PARENT_NAME]: { name: PARENT_NAME, ...(scoped === "parent" ? partial : full) },
+      [sibling]: { name: sibling, ...(scoped === "parent" ? full : partial) },
     });
 
     expect((await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX())).seeded).toBe(false);
