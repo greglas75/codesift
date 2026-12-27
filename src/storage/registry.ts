@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, existsSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -315,6 +315,30 @@ export async function getRepo(
 ): Promise<RepoMeta | null> {
   const registry = await loadRegistry(registryPath);
   return registry.repos[name] ?? null;
+}
+
+/**
+ * The registry name of a conversation directory: `conversations/<folder>`, plus a hash of the path when
+ * another directory with the same folder name already holds that name. `registered` is false until this
+ * directory has been indexed under the returned name.
+ *
+ * Two directories indexed for the first time at the same moment can both get the plain name; the later
+ * one keeps it, and the other gets its own on its next pass, which `registered: false` makes a full one.
+ */
+export async function resolveConversationRepoName(
+  registryPath: string,
+  rootPath: string,
+): Promise<{ name: string; registered: boolean }> {
+  const { repos } = await loadRegistryForResolution(registryPath);
+  const plain = `conversations/${basename(rootPath)}`;
+  const suffixed = `${plain}@${createHash("sha256").update(rootPath).digest("hex").slice(0, 8)}`;
+  // Checked first, so the name stays the same after the other directory is removed.
+  if (repos[suffixed]?.root === rootPath) return { name: suffixed, registered: true };
+  const holder = repos[plain];
+  if (!holder) return { name: plain, registered: false };
+  return holder.root === rootPath
+    ? { name: plain, registered: true }
+    : { name: suffixed, registered: false };
 }
 
 /**

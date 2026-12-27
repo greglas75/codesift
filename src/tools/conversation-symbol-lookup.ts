@@ -6,6 +6,7 @@ import type { ConversationSearchResult } from "./conversation-search-results.js"
 export interface FindConversationsForSymbolResult {
   symbol: { name: string; file: string; kind: string };
   conversations: ConversationSearchResult[];
+  /** Sessions the returned `conversations` come from — not every session that mentions the symbol. */
   session_count: number;
 }
 
@@ -21,7 +22,13 @@ export async function findConversationsForSymbol(
   limit?: number,
 ): Promise<FindConversationsForSymbolResult> {
   let resolvedSymbol = { name: symbolName, file: "", kind: "" };
-  let projectPath: string | undefined;
+
+  // Checked first: without a repo there is no project to search, and the current directory's
+  // conversations would be an answer about something else.
+  const { getRepo } = await import("../storage/registry.js");
+  const repoMeta = await getRepo(loadConfig().registryPath, repo);
+  if (!repoMeta) throw new Error(`Repository "${repo}" not found. Index it first with index_folder.`);
+  const projectPath = getClaudeConversationProjectPath(repoMeta.root);
 
   try {
     const { searchSymbols } = await import("./search-tools.js");
@@ -30,10 +37,10 @@ export async function findConversationsForSymbol(
       detail_level: "compact",
       top_k: 10,
     });
+    // Only the name that was asked for: the closest other symbol would be searched under its own name.
     const bestMatch =
       symbolResults.find((r) => r.symbol.name === symbolName) ??
-      symbolResults.find((r) => r.symbol.name.toLowerCase() === symbolName.toLowerCase()) ??
-      symbolResults[0];
+      symbolResults.find((r) => r.symbol.name.toLowerCase() === symbolName.toLowerCase());
 
     if (bestMatch) {
       resolvedSymbol = {
@@ -44,17 +51,6 @@ export async function findConversationsForSymbol(
     }
   } catch {
     // Fall back to plain-text search using the provided symbol name.
-  }
-
-  try {
-    const { getRepo } = await import("../storage/registry.js");
-    const config = loadConfig();
-    const repoMeta = await getRepo(config.registryPath, repo);
-    if (repoMeta) {
-      projectPath = getClaudeConversationProjectPath(repoMeta.root);
-    }
-  } catch {
-    // Fall back to the current project's conversations if repo lookup fails.
   }
 
   const { results } = await searchConversations(resolvedSymbol.name, projectPath, limit ?? 5);
