@@ -14,9 +14,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { EXTRACTOR_VERSIONS } from "../../src/tools/index-shared.js";
 import { headHistory, pickSeedDonor, withDivergedDistances } from "../../src/tools/index-tools/worktree-seed.js";
 import { registerRepo } from "../../src/storage/registry.js";
-import { HAS_NODE_SQLITE } from "../helpers/node-sqlite.js";
+import { DatabaseSync } from "node:sqlite";
 import { sqlitePathFor } from "../../src/storage/index-store.js";
 
 const HEAD = "a".repeat(40);
@@ -29,12 +30,22 @@ function indexPathFor(name: string): string {
   return join(dir, `${name}.index.json`);
 }
 
+function stamp(indexPath: string, versions: Record<string, string> | string | null): void {
+  const db = new DatabaseSync(sqlitePathFor(indexPath));
+  db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); DELETE FROM meta");
+  if (versions !== null) {
+    db.prepare("INSERT INTO meta (key, value) VALUES ('extractor_version', ?)")
+      .run(typeof versions === "string" ? versions : JSON.stringify(versions));
+  }
+  db.close();
+}
+
 /** A donor is only usable if its database actually exists, so the fixture creates one. */
 async function register(
   name: string, commit: string | undefined, withDb = true, fileCount?: number, rootExists = true,
 ): Promise<string> {
   const index_path = indexPathFor(name);
-  if (withDb) writeFileSync(sqlitePathFor(index_path), "");
+  if (withDb) stamp(index_path, { ...EXTRACTOR_VERSIONS });
   if (rootExists) mkdirSync(join(dir, name), { recursive: true });
   await registerRepo(registryPath, {
     name,
@@ -187,22 +198,33 @@ describe("pickSeedDonor — nearest commit in HEAD's history", () => {
   });
 
   // Bug it catches: after an upgrade the nearest index is one nobody re-extracted, and a copy of it is stale.
-  it.skipIf(!HAS_NODE_SQLITE)("passes over a nearer index of an older extractor", async () => {
-    const { DatabaseSync } = await import("node:sqlite");
-    const { EXTRACTOR_VERSIONS } = await import("../../src/tools/index-shared.js");
-    const stamp = (indexPath: string, versions: Record<string, string>) => {
-      const db = new DatabaseSync(sqlitePathFor(indexPath));
-      db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-      db.prepare("INSERT INTO meta (key, value) VALUES ('extractor_version', ?)").run(JSON.stringify(versions));
-      db.close();
-    };
+  it("passes over a nearer index of an older extractor", async () => {
     await register("parent", PARENT_COMMIT);
-    stamp(await register("old", near), { ...EXTRACTOR_VERSIONS, typescript: "0.0.1" });
-    stamp(await register("current", far), { ...EXTRACTOR_VERSIONS });
+    // Three times the files: seeds of the old version kept files the tree does not have.
+    stamp(await register("old", near, true, 90_000), { ...EXTRACTOR_VERSIONS, typescript: "0.0.1" });
+    await register("current", far, true, 30_000);
 
-    const donor = await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history);
+    const donor = await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history, 31_000);
 
     expect(donor.name).toBe("current");
+  });
+
+  // Bug it catches: a version stamp that cannot be read taken as "current".
+  it.each([["no stamp", null], ["a malformed stamp", "{"]])("passes over an index with %s", async (_case, raw) => {
+    await register("parent", PARENT_COMMIT);
+    stamp(await register("unknown", near), raw);
+
+    expect((await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history)).name).toBe("parent");
+  });
+
+  // Bug it catches: the size limit taken from the whole registry, so a big unrelated repo ruled out every
+  // sibling of a smaller one.
+  it("judges a partial index against its own repository only", async () => {
+    await register("parent", PARENT_COMMIT, true, 1_000);
+    await register("near", near, true, 1_000);
+    await register("unrelated", "f".repeat(40), true, 200_000);
+
+    expect((await pickSeedDonor(registryPath, "parent", parentEntry(), HEAD, history)).name).toBe("near");
   });
 
   it("falls back to the parent when the only close sibling is near-empty", async () => {

@@ -29,6 +29,7 @@
  * borrowed from a different question. It also excludes deletions by design (`--diff-filter=ACMR`)
  * and never looks at untracked files, both of which matter far more here than in its own use.
  */
+import { getLanguageForPath } from "../../parser/parser-manager.js";
 import { runGit } from "../git-exec.js";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -121,6 +122,7 @@ export async function pickSeedDonor(
   parent: { root: string; index_path: string; last_git_commit?: string | undefined },
   worktreeHead: string | null,
   history?: ReadonlyMap<string, number>,
+  trackedSourceFiles = Number.POSITIVE_INFINITY,
 ): Promise<{
   name: string; root: string; index_path: string; commit: string | null; sameCommit: boolean; distance?: number;
 }> {
@@ -151,16 +153,17 @@ export async function pickSeedDonor(
   // found nothing holds none — at the nearest commit they still won. Measured 2026-10-23 on the
   // sessions host: from 08:36 every new caretaker worktree of rdesigner picked a 0-file index, the seed
   // declined ("parent index is empty") and each paid a full index of 31k files, 35–70 min at ~7 cores.
-  const largest = Math.max(0, ...pool.map((c) => c.file_count ?? 0));
-  const isPartial = (c: Candidate): boolean => c.file_count !== undefined && c.file_count < largest / 2;
-
-  const { isFromOlderExtractor } = await import("./worktree-overlay.js");
-  let best: { candidate: Candidate; distance: number } | undefined;
+  //
+  // The size to compare with is the largest index of THIS repository: over the whole registry, one big
+  // unrelated repo made every index of a smaller one "partial". It is capped by what git tracks here,
+  // because an old index can hold several times the tree's files (195k against 48k on rdesigner) and
+  // would rule out every correct one.
+  const { hasCurrentExtractors } = await import("./worktree-overlay.js");
+  const usable: Candidate[] = [];
+  let largest = 0;
   for (const candidate of pool) {
-    const distance = distanceOf(candidate.last_git_commit);
-    if (distance === undefined) continue;
-    if (best && distance > best.distance) continue;
-    if (isPartial(candidate)) continue;
+    if (candidate.name !== parentName && distanceOf(candidate.last_git_commit) === undefined) continue;
+    largest = Math.max(largest, candidate.file_count ?? 0);
     // A registry row is not an index: copying from a database that is not there fails after the
     // decision, when another donor was available all along.
     if (!existsSync(sqlitePathFor(candidate.index_path))) continue;
@@ -169,7 +172,18 @@ export async function pickSeedDonor(
     // "spawn git ENOENT" and the tree paid a full index of 31k files.
     if (!existsSync(candidate.root)) continue;
     // After an upgrade the nearest index is often one nobody has refreshed yet; a farther current one wins.
-    if (await isFromOlderExtractor(sqlitePathFor(candidate.index_path)).catch(() => false)) continue;
+    if (!(await hasCurrentExtractors(sqlitePathFor(candidate.index_path)))) continue;
+    usable.push(candidate);
+  }
+  const fullSize = Math.min(largest, trackedSourceFiles);
+  const isPartial = (c: Candidate): boolean => c.file_count !== undefined && c.file_count < fullSize / 2;
+
+  let best: { candidate: Candidate; distance: number } | undefined;
+  for (const candidate of usable) {
+    const distance = distanceOf(candidate.last_git_commit);
+    if (distance === undefined) continue;
+    if (best && distance > best.distance) continue;
+    if (isPartial(candidate)) continue;
     if (best && distance === best.distance) {
       const { hasSymbolEmbeddings } = await import("./worktree-seed-embeddings.js");
       if (await hasSymbolEmbeddings(best.candidate.index_path)) continue;
@@ -244,6 +258,14 @@ export async function headHistory(worktreeRoot: string): Promise<Map<string, num
   return history;
 }
 
+/** Files HEAD tracks that an index could hold, for `pickSeedDonor`. Undefined when git cannot list them. */
+async function countTrackedSourceFiles(worktreeRoot: string): Promise<number | undefined> {
+  const out = await runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], {
+    cwd: worktreeRoot, timeout: 15_000, maxBuffer: 256 * 1024 * 1024,
+  }).catch(() => undefined);
+  return out?.split("\0").filter((path) => getLanguageForPath(path) !== null).length;
+}
+
 export async function seedWorktreeIndexFromParent(
   worktreeRoot: string,
   worktreeName: string,
@@ -304,6 +326,7 @@ export async function seedWorktreeIndexFromParent(
     await withDivergedDistances(
       worktreeRoot, await headHistory(worktreeRoot), await familyCommits(config.registryPath, parentName),
     ),
+    await countTrackedSourceFiles(worktreeRoot),
   );
 
   const parentDb = sqlitePathFor(donor.index_path);
@@ -322,9 +345,9 @@ export async function seedWorktreeIndexFromParent(
   }
 
   // `pickSeedDonor` falls back to the parent when nothing current is indexed.
-  const { isFromOlderExtractor } = await import("./worktree-overlay.js");
-  if (await isFromOlderExtractor(parentDb).catch(() => false)) {
-    return { seeded: false, reason: `${donor.name} was indexed by an older extractor — run index_folder on ${donor.root}` };
+  const { hasCurrentExtractors } = await import("./worktree-overlay.js");
+  if (!(await hasCurrentExtractors(parentDb))) {
+    return { seeded: false, reason: `${donor.name} was indexed by another extractor version — run index_folder on ${donor.root}` };
   }
 
   // Write to a temp sibling and rename, so an interrupted seed never leaves a half-copied database

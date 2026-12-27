@@ -134,22 +134,32 @@ async function recordedExtractorVersions(dbPath: string): Promise<string | null>
 }
 
 /**
- * Whether an index was written by an older extractor than this process runs.
+ * Whether an index holds the output of exactly the extractors this process runs.
  *
  * Copying one hands its version stamp to the new worktree: `index_folder` reports success and every
  * tool then refuses the index as stale. Judged without reading the file list, so a key the index
- * lacks counts as a mismatch even if the tree holds no such file.
+ * lacks counts as a mismatch even if the tree holds no such file. An index that records no versions,
+ * or cannot be read, is not current: the alternative is another donor or a full index, both correct.
  */
-export async function isFromOlderExtractor(dbPath: string): Promise<boolean> {
-  const raw = await recordedExtractorVersions(dbPath);
+export async function hasCurrentExtractors(dbPath: string): Promise<boolean> {
+  const raw = await recordedExtractorVersions(dbPath).catch((err: unknown) => {
+    console.error(`[codesift] ${dbPath}: not usable as a seed (${err instanceof Error ? err.message : String(err)})`);
+    return null;
+  });
   if (raw === null) return false;
+  let recorded: Record<string, string>;
+  try {
+    recorded = JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return false;
+  }
   return collectExtractorVersionMismatches(
     {
-      extractor_version: JSON.parse(raw) as Record<string, string>,
+      extractor_version: recorded,
       files: Object.keys(EXTRACTOR_VERSIONS).map((language) => ({ language })) as CodeIndex["files"],
     },
     { ...EXTRACTOR_VERSIONS },
-  ).length > 0;
+  ).length === 0;
 }
 
 function readBase(path: string, db: DatabaseSyncType): BaseSnapshot {
@@ -225,6 +235,11 @@ export async function baseForDonor(
     const prefix = `${familyName}:`;
     const copy = new Db(temp, { open: true });
     try {
+      // The donor was re-extracted between reading its versions and copying it: published under this key,
+      // the copy would be handed to later donors of the other version.
+      if ((meta(copy, "extractor_version") ?? "null") !== (versions ?? "null")) {
+        throw new Error(`donor ${donor.name} was re-indexed while its base was being copied`);
+      }
       copy.exec("BEGIN IMMEDIATE");
       const from = `${donor.name}:`;
       if (from !== prefix) renamePrefix(copy, from, prefix);
