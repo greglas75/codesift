@@ -122,7 +122,7 @@ export async function pickSeedDonor(
   parent: { root: string; index_path: string; last_git_commit?: string | undefined },
   worktreeHead: string | null,
   history?: ReadonlyMap<string, number>,
-  trackedSourceFiles = Number.POSITIVE_INFINITY,
+  trackedSourceFiles?: number,
 ): Promise<{
   name: string; root: string; index_path: string; commit: string | null; sameCommit: boolean; distance?: number;
   /** The parent, returned for want of a better donor, holds only part of the tree: not to be copied. */
@@ -156,10 +156,10 @@ export async function pickSeedDonor(
   // sessions host: from 08:36 every new caretaker worktree of rdesigner picked a 0-file index, the seed
   // declined ("parent index is empty") and each paid a full index of 31k files, 35–70 min at ~7 cores.
   //
-  // The size to compare with is the largest index of THIS repository: over the whole registry, one big
-  // unrelated repo made every index of a smaller one "partial". It is capped by what git tracks here,
-  // because an old index can hold several times the tree's files (195k against 48k on rdesigner) and
-  // would rule out every correct one.
+  // The size to compare with is what git tracks here. Measured 2026-12-28 on 89 checkouts: a full index
+  // holds about as many files, and those under half were all partial. The largest index of the repository,
+  // used when git cannot list the files, is weaker: it may itself be partial, or hold several times the
+  // tree's files (195k against 48k on rdesigner).
   const present = pool.filter((c) =>
     (c.name === parentName || distanceOf(c.last_git_commit) !== undefined)
     // A registry row is not an index: copying from a database that is not there fails after the
@@ -169,8 +169,7 @@ export async function pickSeedDonor(
     // root: measured 2026-10-23, a caretaker worktree picked a deleted sibling, the seed failed with
     // "spawn git ENOENT" and the tree paid a full index of 31k files.
     && existsSync(c.root));
-  const largest = Math.max(0, ...present.map((c) => c.file_count ?? 0));
-  const fullSize = Math.min(largest, trackedSourceFiles);
+  const fullSize = trackedSourceFiles ?? Math.max(0, ...present.map((c) => c.file_count ?? 0));
   const isPartial = (c: Candidate): boolean => c.file_count !== undefined && c.file_count < fullSize / 2;
 
   const { hasCurrentExtractors } = await import("./worktree-overlay.js");

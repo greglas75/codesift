@@ -374,7 +374,7 @@ describe("seedWorktreeIndexFromParent", () => {
 
   // Bug it catches: after an upgrade the only current index is a scoped one of a few files. Copied, it would
   // pass for the whole tree, since the catch-up adds only what differs between the two commits.
-  itWithOverlay.each(["sibling", "parent"])("does not seed from a scoped %s when every full index is of another extractor version", async (scoped) => {
+  itWithOverlay.each(["sibling", "parent", "only index"])("does not seed from a scoped %s when no full index is current", async (scoped) => {
     for (const name of ["b", "c", "d"]) writeFileSync(join(parentRoot, "src", `${name}.ts`), `export const ${name} = 1;\n`);
     git(["add", "-A"], parentRoot);
     git(["commit", "-q", "-m", "more"], parentRoot);
@@ -391,8 +391,8 @@ describe("seedWorktreeIndexFromParent", () => {
     const partial = { root: parentRoot, index_path: join(dataDir, "cccccccccccc.index.json"), last_git_commit: commit, file_count: 1 };
     const sibling = `${PARENT_NAME}@sibling`;
     registry({
-      [PARENT_NAME]: { name: PARENT_NAME, ...(scoped === "parent" ? partial : full) },
-      [sibling]: { name: sibling, ...(scoped === "parent" ? full : partial) },
+      [PARENT_NAME]: { name: PARENT_NAME, ...(scoped === "sibling" ? full : partial) },
+      ...(scoped === "only index" ? {} : { [sibling]: { name: sibling, ...(scoped === "parent" ? full : partial) } }),
     });
 
     expect((await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX())).seeded).toBe(false);
