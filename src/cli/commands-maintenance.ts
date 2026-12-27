@@ -10,7 +10,7 @@ import type { PruneContext } from "./prune/shared.js";
  * deleted — each leaves multi-GB embedding files behind. Use --dry-run to
  * preview. Regenerable: re-indexing recreates anything still needed.
  *
- * The jobs live in `./prune/`, one per kind of garbage; this file only orders them.
+ * The jobs live in `./prune/` (overlay bases: worktree-overlay.ts); this file only orders them.
  */
 async function handlePrune(_args: string[], flags: Flags): Promise<void> {
   const { loadConfig } = await import("../config.js");

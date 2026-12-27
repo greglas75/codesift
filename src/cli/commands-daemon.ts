@@ -6,13 +6,11 @@ import { getFlag, getNumFlag, output, die } from "./args.js";
 import { scheduleAutoPrune } from "./auto-prune.js";
 import { startDaemonErrorLogRotation } from "./service.js";
 import { loadConfig } from "../config.js";
+import { stopGracefullyOnSignals } from "../server-helpers/graceful-stop.js";
 import { fileURLToPath } from "node:url";
 
 /** Default daemon port — clients point here via `setup --http`. */
 export const DEFAULT_DAEMON_PORT = 7077;
-
-/** How long a stopping daemon waits for running calls. New ones are refused meanwhile, so keep it short. */
-const SHUTDOWN_DRAIN_MS = 5_000;
 
 export type DaemonHandle = HttpServerHandle;
 
@@ -201,17 +199,7 @@ async function handleServe(_args: string[], flags: Flags): Promise<void> {
     dataDir: loadConfig().dataDir,
     cliEntry: fileURLToPath(new URL("../cli.js", import.meta.url)),
   });
-  let stopping = false;
-  const shutdown = (signal: NodeJS.Signals): void => {
-    const running = handle.sessionCount();
-    console.error(`${new Date().toISOString()} [codesift] ${signal}: stopping, ${running} call(s) running`);
-    if (stopping) process.exit(0);
-    stopping = true;
-    // A connection that never ends must not outlast launchd's 20 s, after which it sends SIGKILL.
-    setTimeout(() => process.exit(0), SHUTDOWN_DRAIN_MS + 2_000).unref();
-    void handle.close({ drainMs: SHUTDOWN_DRAIN_MS }).finally(() => process.exit(0));
-  };
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, shutdown);
+  stopGracefullyOnSignals(handle);
 }
 
 export { handleServe };

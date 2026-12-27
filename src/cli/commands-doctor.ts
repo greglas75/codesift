@@ -22,9 +22,11 @@ export async function handleDoctor(_args: string[], flags: Flags): Promise<void>
   const broken: CwdFinding[] = [];
   const unused: CwdFinding[] = [];
   for (const { file, project, url } of entries) {
-    const cwd = cwdParameter(url);
-    // `${workspaceFolder}` is correct in a config: the client expands it per window.
-    if (cwd === undefined || isClientPlaceholder(cwd)) continue;
+    const query = /^[^?#]*\?([^#]*)/.exec(url)?.[1] ?? "";
+    const cwd = new URLSearchParams(query).get("cwd");
+    // `${workspaceFolder}` is correct in a config: the client expands it per window. Clients match the
+    // literal text, so a percent-encoded one is never expanded and is reported.
+    if (!cwd || (isClientPlaceholder(cwd) && query.includes(cwd))) continue;
     const { problem } = inspectCwdValue(cwd);
     if (problem === undefined) continue;
     // An entry for a project directory that is gone as well reaches no session: litter, not a fault.
@@ -33,7 +35,7 @@ export async function handleDoctor(_args: string[], flags: Flags): Promise<void>
   }
 
   output({
-    status: broken.length > 0 ? "problems" : "ok",
+    status: broken.length > 0 ? "problems" : unreadable.length > 0 ? "incomplete" : "ok",
     http_entries_checked: entries.length,
     broken_cwd: broken,
     unused_entries: unused,
@@ -42,10 +44,5 @@ export async function handleDoctor(_args: string[], flags: Flags): Promise<void>
       ? { fix: "In the project's main checkout run `codesift setup <client> --http --project`, or edit the cwd in the listed file." }
       : {}),
   }, flags);
-  if (broken.length > 0) process.exitCode = 1;
-}
-
-function cwdParameter(url: string): string | undefined {
-  const query = url.indexOf("?");
-  return query < 0 ? undefined : new URLSearchParams(url.slice(query + 1)).get("cwd") ?? undefined;
+  if (broken.length > 0 || unreadable.length > 0) process.exitCode = 1;
 }

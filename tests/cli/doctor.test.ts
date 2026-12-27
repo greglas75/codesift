@@ -72,8 +72,28 @@ describe("codesift doctor", () => {
     write(".cursor/mcp.json", { mcpServers: { codesift: { url: "http://127.0.0.1:7077/mcp?cwd=${workspaceFolder}" } } });
     const broken = write(".gemini/settings.json", "{ not json");
     const report = await doctor();
-    expect(report).toMatchObject({ status: "ok", broken_cwd: [], unreadable_configs: [broken] });
-    expect(process.exitCode).toBeUndefined();
+    expect(report).toMatchObject({ status: "incomplete", broken_cwd: [], unreadable_configs: [broken] });
+    expect(process.exitCode).toBe(1);
     expect(readFileSync(broken, "utf-8")).toBe("{ not json");
+  });
+
+  it.each([
+    // Clients replace the literal text only, so every window would send this same dead value.
+    ["a percent-encoded variable", "cwd=%24%7BworkspaceFolder%7D", 1],
+    ["a deleted directory behind a fragment", "cwd=/nonexistent/project#notes", 1],
+    ["cwd= that is only in the fragment", "client=x#?cwd=/nonexistent/project", 0],
+  ])("reads the URL as the daemon receives it: %s", async (_name, query, broken) => {
+    write(".cursor/mcp.json", { mcpServers: { codesift: { url: `http://127.0.0.1:7077/mcp?${query}` } } });
+    const report = await doctor();
+    expect(report.broken_cwd).toHaveLength(broken);
+    expect(JSON.stringify(report.broken_cwd)).not.toContain("#notes");
+  });
+
+  it("checks the home directory's own .mcp.json, and no file twice", async () => {
+    write(".claude.json", { projects: { [home]: {} } });
+    const cursor = write(".cursor/mcp.json", servers(gone));
+    const mcp = write(".mcp.json", servers(gone));
+    const report = await doctor();
+    expect(report.broken_cwd.map((entry: { file: string }) => entry.file)).toEqual([cursor, mcp]);
   });
 });

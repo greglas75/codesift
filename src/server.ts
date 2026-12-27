@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { isLoopbackHost } from "./utils/loopback.js";
 import { currentCwd, currentRequestContext, runWithRequestContext } from "./server-helpers/request-context.js";
 import { declaredCwdFromUrl, serveWithUnusableCwd } from "./server-helpers/client-directory.js";
+import { stopGracefullyOnSignals } from "./server-helpers/graceful-stop.js";
 import { envelopeClientName, observeInbound } from "./server-helpers/stdio-envelope.js";
 import { enableShownSourceLedger } from "./server-helpers/shown-source.js";
 import { installStdioDiagnostics } from "./server-helpers/stdio-diagnostics.js";
@@ -126,7 +127,8 @@ export interface HttpServerHandle {
   sessionCount: () => number;
   /**
    * Stop serving. `drainMs` lets calls already running finish first: clients do not reconnect on
-   * their own after a reset, so every call cut here is an agent left without its tools.
+   * their own after a reset, so every call cut here is an agent left without its tools. A call still
+   * running after `drainMs` (default 0) is cut.
    */
   close: (opts?: { drainMs?: number }) => Promise<void>;
 }
@@ -472,6 +474,8 @@ export async function startHttpServer(
       while (inFlight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
       await handler.close();
       httpServer.closeIdleConnections();
+      // A client that stalled mid-request holds an active socket, and `closed` would wait for it forever.
+      if (inFlight > 0) httpServer.closeAllConnections();
       await closed;
     },
   };
@@ -607,10 +611,6 @@ function startStdioTransport(startTs: number, onClientIdentified: (clientName: s
 
 async function main(): Promise<void> {
   const startTs = Date.now();
-  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-    process.on(sig, () => shutdownOnParentGone(sig));
-  }
-
   // Shared HTTP daemon mode: one process serves all editor windows, embeddings
   // load once. `codesift serve` (Task 7) sets CODESIFT_TRANSPORT=http.
   if (process.env["CODESIFT_TRANSPORT"] === "http") {
@@ -620,6 +620,7 @@ async function main(): Promise<void> {
     const { enableOutOfProcessIndexing } = await import("./tools/index-tools/out-of-process.js");
     enableOutOfProcessIndexing();
     const handle = await startHttpServer({ port });
+    stopGracefullyOnSignals(handle);
     console.error(`CodeSift MCP HTTP server on ${handle.url}`);
     autoEnableFrameworkToolsFromPackageJson(process.cwd()).catch(() => {});
     autoIndexCurrentRepo(process.cwd()).catch((err: unknown) => {
@@ -633,6 +634,9 @@ async function main(): Promise<void> {
 
   installStdioDiagnostics(loadConfig().dataDir);
 
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.on(sig, () => shutdownOnParentGone(sig));
+  }
   // stdio only: stdin EOF/close is the canonical "parent died" signal. Attached
   // here (not globally) so the HTTP daemon path is unaffected.
   process.stdin.on("end", () => shutdownOnParentGone("stdin end"));

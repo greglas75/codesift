@@ -59,8 +59,11 @@ export function readClientEntries(home: string = homedir()): ClientEntries {
   const add = (file: string, url: string | undefined, project?: string): void => {
     if (url !== undefined) entries.push({ file, url, ...(project === undefined ? {} : { project }) });
   };
+  // The home directory can be a project too; its Cursor, Gemini and Codex files are then the user-wide ones.
+  const seen = new Set<string>();
   const read = (file: string, use: (content: string) => void): void => {
-    if (!existsSync(file)) return;
+    if (seen.has(file) || !existsSync(file)) return;
+    seen.add(file);
     try {
       use(readFileSync(file, "utf-8"));
     } catch {
@@ -85,7 +88,6 @@ export function readClientEntries(home: string = homedir()): ClientEntries {
     for (const project of codexProjectDirectories(content)) projects.add(project);
   });
 
-  projects.delete(home);
   for (const project of projects) {
     for (const relative of PROJECT_JSON_CONFIGS) {
       const file = join(project, relative);

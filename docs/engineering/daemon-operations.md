@@ -55,7 +55,7 @@ Projects with no `codesift` entry in `~/.claude.json` inherit the **global** con
 `?cwd=`, which the daemon needs.
 
 **A stopping daemon finishes the calls it is running (2026-12-25).** On SIGTERM, SIGINT or SIGHUP it refuses
-new connections, waits up to 5 s for calls in flight, then exits; a second signal exits at once. Until
+new connections, waits up to 5 s for calls in flight, cuts what is left, then exits (7 s at most); a second signal exits at once. Until
 0.26.12 `server.ts` installed an exit handler on import, ahead of the daemon's own, so every restart
 reset all calls in flight. The log shows it as `parent gone (SIGTERM)`: 13 of the 16 boots in the
 retained logs that day followed one, and none followed an out-of-memory abort or an uncaught error.

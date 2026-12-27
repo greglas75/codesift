@@ -1,4 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { once } from "node:events";
+import { request } from "node:http";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
 
 /** Read an MCP response that may be JSON or an SSE `data:` frame. */
@@ -53,6 +55,18 @@ describe("HTTP transport (Task 6 spike)", () => {
     const tools = (listJson.result?.["tools"] as unknown[]) ?? [];
     expect(tools.length).toBeGreaterThanOrEqual(50);
   });
+
+  // Bug caught: close() waited forever for a client that stopped sending in the middle of a request.
+  it("closes although a client stalled mid-request", async () => {
+    h = await startHttpServer({ port: 0 });
+    const stalled = request(h.url, { method: "POST", headers: { "content-type": "application/json", "content-length": 100 } });
+    const cut = once(stalled, "error");
+    stalled.write("{");
+    await vi.waitFor(() => expect(h!.sessionCount()).toBe(1));
+    await h.close({ drainMs: 50 });
+    h = null;
+    expect((await cut)[0]).toMatchObject({ code: "ECONNRESET" });
+  }, 10_000);
 
   it("answers GET /health with ok", async () => {
     h = await startHttpServer({ port: 0 });

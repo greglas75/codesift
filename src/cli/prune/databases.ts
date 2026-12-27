@@ -48,9 +48,11 @@ export async function checkpointAbandonedWals(ctx: PruneContext): Promise<{ chec
     // artifacts. Raised by the cross-model review of this release.
     if (!existsSync(dbPath)) continue;
     try {
-      if (truncateWal(DatabaseSync, dbPath)) checkpointed++;
+      if (!truncateWal(DatabaseSync, dbPath)) continue;
+      checkpointed++;
+      // Only here: a refused log that its writer grew meanwhile would count as negative savings.
+      freedBytes += size - sizeOf(wal);
     } catch { /* locked, or unreadable — leave the log alone */ }
-    freedBytes += size - sizeOf(wal);
   }
   return { checkpointed, freedBytes };
 }

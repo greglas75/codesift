@@ -26,8 +26,8 @@ export function isAbsence(error: unknown): boolean {
 }
 
 /**
- * True only when the path is definitively absent. An unreadable path (a permissions error, an
- * unmounted volume mid-check) counts as present: keeping a dead entry costs disk, dropping a live one
+ * True only when the path is definitively absent. An unreadable path (a permissions or I/O
+ * error) counts as present: keeping a dead entry costs disk, dropping a live one
  * costs a re-index.
  */
 export function isGone(path: string): boolean {

@@ -34,7 +34,7 @@ export interface RequestContext {
   cwd: string;
   /** Why `cwd` cannot be used. While set, `currentCwd()` throws instead of guessing. */
   cwdProblem?: string;
-  /** Said once to the caller: `cwd` did not come from the URL it configured. */
+  /** Said to the caller in every reply: `cwd` did not come from the URL it configured. */
   cwdNote?: string;
   /**
    * Which client is asking, from `?client=` in the URL.
@@ -94,16 +94,9 @@ export function currentCwd(): string {
   return ctx?.cwd ?? process.cwd();
 }
 
-const notesGiven = new Set<string>();
-const MAX_NOTES_GIVEN = 256;
-
-/** The request's `cwdNote`, the first time it is asked for; repeats teach agents to skip notes. */
-export function takeCwdNote(): string | undefined {
-  const note = storage.getStore()?.cwdNote;
-  if (!note || notesGiven.has(note)) return undefined;
-  // Bounded: at the cap the note repeats, which is the safe direction to fail.
-  if (notesGiven.size < MAX_NOTES_GIVEN) notesGiven.add(note);
-  return note;
+/** The request's `cwdNote`. Never deduplicated: the daemon cannot tell one session from the next. */
+export function currentCwdNote(): string | undefined {
+  return storage.getStore()?.cwdNote;
 }
 
 /** Which client this request belongs to, when its URL said so. */

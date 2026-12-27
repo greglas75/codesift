@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,21 +24,33 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+async function freePort(): Promise<number> {
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+
 /**
  * Bug caught: importing server.ts installed a signal handler that exited at once, ahead of the
  * daemon's own. Every restart reset the calls in flight, and left daemon.pid behind.
  */
-it("finishes a call that is already running when it is told to stop", async () => {
-  daemon = spawn(
-    process.execPath,
-    ["--import", resolve("node_modules/tsx/dist/loader.mjs"), resolve("src/cli.ts"), "serve", "--port", "0"],
-    { cwd: dir, env: { ...process.env, CODESIFT_DATA_DIR: dir, CODESIFT_AUTO_PRUNE: "0" }, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let stdout = "";
-  daemon.stdout!.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+it.each([
+  ["codesift serve", (port: number) => [resolve("src/cli.ts"), "serve", "--port", String(port)], {}],
+  ["server.ts with CODESIFT_TRANSPORT=http", () => [resolve("src/server.ts")], { CODESIFT_TRANSPORT: "http" }],
+] as const)("%s finishes a call that is already running when it is told to stop", async (_name, args, extraEnv) => {
+  const port = await freePort();
+  daemon = spawn(process.execPath, ["--import", resolve("node_modules/tsx/dist/loader.mjs"), ...args(port)], {
+    cwd: dir,
+    env: {
+      ...process.env, HOME: dir, CODESIFT_DATA_DIR: dir, CODESIFT_AUTO_PRUNE: "0",
+      CODESIFT_HTTP_PORT: String(port), ...extraEnv,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   daemon.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
-  await vi.waitFor(() => expect(stdout).toContain('"serving"'), { timeout: 40_000, interval: 50 });
-  const { port } = JSON.parse(stdout) as { port: number };
+  await vi.waitFor(() => fetch(`http://127.0.0.1:${port}/health?caches=0`), { timeout: 40_000, interval: 50 });
 
   // A request whose body is still arriving is a running call for as long as the test needs one.
   const body = JSON.stringify({

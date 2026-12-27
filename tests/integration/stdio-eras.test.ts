@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 /**
  * The stdio startup path of the BUILT server, spoken to at the wire in both protocol eras.
@@ -19,12 +19,9 @@ interface Reply {
   error?: { code: number; message: string };
 }
 
-let home: string;
-beforeAll(() => { home = mkdtempSync(join(tmpdir(), "codesift-eras-")); });
-afterAll(() => rmSync(home, { recursive: true, force: true }));
-
 /** Run `use` against a fresh server; its HOME is empty, so hook auto-install touches nothing real. */
 async function withServer<T>(use: (peer: Peer) => Promise<T>): Promise<T> {
+  const home = mkdtempSync(join(tmpdir(), "codesift-eras-"));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODESIFT_DATA_DIR: join(home, "data") };
   // Set by an agent that runs this suite, and they would decide the platform instead of the client.
   for (const name of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODESIFT_TRANSPORT", "CODESIFT_VISIBLE_TOOLS", "CODESIFT_TOOL_SURFACE"]) {
@@ -37,6 +34,7 @@ async function withServer<T>(use: (peer: Peer) => Promise<T>): Promise<T> {
   } finally {
     child.kill("SIGKILL");
     await exited;
+    rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -46,14 +44,23 @@ class Peer {
 
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
     let stderr = "";
+    const failAll = (why: string): void => {
+      for (const { fail } of this.waiting.values()) fail(new Error(`${why}: ${stderr.slice(-2000)}`));
+    };
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const message = JSON.parse(line) as Reply & { id?: number };
+      let message: Reply & { id?: number };
+      try {
+        message = JSON.parse(line) as typeof message;
+      } catch {
+        return failAll(`not JSON on stdout: ${line.slice(0, 200)}`);
+      }
       if (message.id !== undefined) this.waiting.get(message.id)?.done(message);
     });
-    child.on("exit", (code) => {
-      for (const { fail } of this.waiting.values()) fail(new Error(`server exited (${code}): ${stderr.slice(-2000)}`));
-    });
+    child.on("exit", (code) => failAll(`server exited (${code})`));
+    child.stdin.on("error", (error) => failAll(`stdin: ${error.message}`));
+    // Below the test's own timeout, which would skip `withServer`'s cleanup.
+    setTimeout(() => failAll("no answer within 50 s"), 50_000).unref();
   }
 
   notify(method: string): void {

@@ -4,7 +4,7 @@
  * The directory is declared in the connection URL (`/mcp?cwd=/abs/path`), because statelessness
  * leaves no session to hang it on. A declared directory can stop existing: `setup --http` run inside
  * a git worktree pinned that worktree, and the entry outlived it (57 such entries in one
- * `~/.claude.json`, 2026-12-25). Then, and only then, the client is asked for its MCP roots.
+ * `~/.claude.json`, 2026-12-25). When the declared directory is unusable, and only then, the client is asked for its MCP roots.
  *
  * The rule everything here follows: a daemon that is not sure where the client works answers with an
  * error, never from a repository it guessed. So a root is taken only when the client reports exactly
@@ -15,6 +15,7 @@ import { statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as pathResolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   CLIENT_CAPABILITIES_META_KEY,
@@ -41,7 +42,7 @@ function warnUnusableCwd(value: string, why: string): void {
   if (warnedCwdValues.has(value) || warnedCwdValues.size >= MAX_WARNED_CWD_VALUES) return;
   warnedCwdValues.add(value);
   console.error(
-    `[codesift] ignoring ?cwd=${value} — ${why}. Repo auto-resolution needs the client's MCP roots `
+    `[codesift] ignoring ?cwd=${value.replace(/[\r\n]/g, " ")} — ${why}. Repo auto-resolution needs the client's MCP roots `
       + "or an explicit repo argument. `codesift doctor` lists entries like this.",
   );
 }
@@ -183,7 +184,8 @@ function deliverRootsAnswer(message: JsonObject): boolean {
 async function readBody(req: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
+  // Leaving a plain `for await (… of req)` early destroys the socket, and the 413 with it.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += (chunk as Buffer).length;
     if (size > DEFAULT_MAX_REQUEST_BODY_SIZE) return null;
     chunks.push(chunk as Buffer);
@@ -271,7 +273,7 @@ export async function serveWithUnusableCwd(
   } catch (err) {
     // The head is already sent, so the caller's 500 path cannot answer; an open stream would hang the client.
     const message500 = `Internal error: ${err instanceof Error ? err.message : String(err)}`;
-    res.write(sseMessage({ ...rpcError(-32603, message500), id: message["id"] }));
+    if (!res.destroyed) res.write(sseMessage({ ...rpcError(-32603, message500), id: message["id"] }));
   } finally {
     res.end();
   }
@@ -282,6 +284,6 @@ async function writeAsSse(response: Response, res: ServerResponse): Promise<void
     res.write(sseMessage(await response.json()));
     return;
   }
-  if (!response.body) return;
-  for await (const chunk of response.body) res.write(chunk);
+  // `pipeline`, not a write loop: it waits for a slow client instead of buffering the whole result here.
+  if (response.body) await pipeline(response.body, res, { end: false });
 }

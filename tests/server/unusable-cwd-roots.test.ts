@@ -3,10 +3,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { DEFAULT_MAX_REQUEST_BODY_SIZE } from "@modelcontextprotocol/server";
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
 import { directoryFromRoots } from "../../src/server-helpers/client-directory.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
@@ -65,7 +68,7 @@ const textOf = (result: unknown): string =>
   (result as { content: Array<{ text: string }> }).content.map((c) => c.text).join("\n");
 
 describe("a ?cwd= that no longer exists — 2025-era client", () => {
-  it("answers from the one root the client reports, and says so once", async () => {
+  it("answers from the one root the client reports, and says so every time", async () => {
     const { client, asked } = await connect([beta]);
     const first = await client.callTool({ name: "get_file_tree", arguments: {} });
     expect(textOf(first)).toContain("betaOnly.ts");
@@ -73,7 +76,7 @@ describe("a ?cwd= that no longer exists — 2025-era client", () => {
     expect(textOf(first)).toContain(`used your client's workspace root ${beta}`);
     const second = await client.callTool({ name: "get_file_tree", arguments: {} });
     expect(textOf(second)).toContain("betaOnly.ts");
-    expect(textOf(second)).not.toContain("workspace root");
+    expect(textOf(second)).toContain("workspace root"); // another session may be asking
     expect(asked()).toBe(2); // never remembered: the next caller at this URL may work elsewhere
   }, 60_000);
 
@@ -94,11 +97,10 @@ describe("a ?cwd= that no longer exists — 2025-era client", () => {
   // The cached path resolves its key before the handler runs, so it could serve another repo's entry.
   it("refuses a cacheable tool too", async () => {
     const { client } = await connect(null);
-    const result = await client.callTool({ name: "find_dead_code", arguments: {} }).catch((e: Error) => ({
-      isError: true, content: [{ text: e.message }],
-    }));
+    await client.callTool({ name: "get_repo_outline", arguments: { repo: "local/alpha" } });
+    const result = await client.callTool({ name: "get_repo_outline", arguments: {} });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).not.toContain("alphaOnly");
+    expect(textOf(result)).toContain(deadCwd);
   }, 60_000);
 
   it("does not ask when the call names its repository", async () => {
@@ -165,6 +167,19 @@ describe("a ?cwd= that no longer exists — 2026-07-28 client", () => {
     expect(textOf(result)).toContain(deadCwd);
   }, 60_000);
 });
+
+// Bug caught: giving up on the body destroyed the socket, so the client saw a reset instead of the reason.
+it("answers 413 to a body over the limit", async () => {
+  const req = request(deadUrl(), {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-length": DEFAULT_MAX_REQUEST_BODY_SIZE * 2 },
+  });
+  const answered = once(req, "response");
+  req.write(Buffer.alloc(DEFAULT_MAX_REQUEST_BODY_SIZE + 1, " "));
+  const [response] = await answered as [IncomingMessage];
+  expect(response.statusCode).toBe(413);
+  req.on("error", () => {}).destroy();
+}, 30_000);
 
 describe("directoryFromRoots", () => {
   it.each([
