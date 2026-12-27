@@ -50,6 +50,19 @@ describe("trace_route real-world route forms", () => {
     ["object-form Nest @Controller without its prefix", {
       "u.controller.ts": "@Controller({ path: 'users' })\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
     }, "/me", []],
+    ["Nest @Controller with a constant from another file", {
+      "paths.ts": "export const USERS = 'users';\n",
+      "u.controller.ts": "import { USERS } from './paths';\n@Controller(USERS)\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
+    }, "/users/me", ["me"]],
+    ["Nest @Controller with an unreadable prefix", {
+      "u.controller.ts": "@Controller(paths.users)\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
+    }, "/me", []],
+    ["Nest @Controller with a computed constant", {
+      "u.controller.ts": "const BASE = 'users' + VERSION;\n@Controller(BASE)\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
+    }, "/users/me", []],
+    ["Nest @All with an array of paths", {
+      "u.controller.ts": "@Controller('u')\nexport class U {\n  @All(['a', 'b'])\n  any() {}\n}\n",
+    }, "/u/b", ["any"]],
     ["a directory merely ending in app", { "src/myapp/route.ts": "export function GET() {}\n" }, "/", []],
     ["keyword-path FastAPI decorator", {
       "api.py": "from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get(path=\"/items\")\ndef items():\n    return []\n",
@@ -71,6 +84,20 @@ describe("trace_route real-world route forms", () => {
     }, "/admin/users", ["users"]],
     ["Spring argument-less mapping under a path= prefix", spring("  @GetMapping\n  fun list() = 1"), "/users", ["list"]],
     ["Spring path= mapping", spring("  @GetMapping(path = \"/me\")\n  fun me() = 1"), "/users/me", ["me"]],
+    ["Spring mapping with only a comment in the parentheses", spring("  @GetMapping(/* the list */)\n  fun list() = 1"), "/users", ["list"]],
+    ["Spring controller with a list of prefixes", {
+      "L.kt": "@RestController\n@RequestMapping(path = [\"/v1\", \"/v2\"])\nclass L {\n  @GetMapping(\"/x\")\n  fun lx() = 1\n}\n",
+    }, "/v2/x", ["lx"]],
+    // Bug caught: exponential backtracking on a malformed list hung the scan.
+    ["Spring prefix list without commas", {
+      "L.kt": `@RestController\n@RequestMapping([${'"" '.repeat(40)}x])\nclass L {\n  @GetMapping("/x")\n  fun lx() = 1\n}\n`,
+    }, "/x", []],
+    ["Spring controller with an unreadable prefix", {
+      "L.kt": "@RestController\n@RequestMapping(BASE)\nclass L {\n  @GetMapping(\"/x\")\n  fun lx() = 1\n}\n",
+    }, "/x", []],
+    ["second Spring controller in one file", {
+      "All.kt": "@RestController\n@RequestMapping(\"/a\")\nclass A {\n  @GetMapping(\"/x\")\n  fun ax() = 1\n}\n\n@RestController\n@RequestMapping(\"/b\")\nclass B(val s: S) {\n  @GetMapping(\"/x\")\n  fun bx() = 1\n}\n",
+    }, "/b/x", ["bx"]],
     ["commented-out Spring class prefix", spring("  @GetMapping(\"/me\")\n  fun me() = 1"), "/old/me", []],
     ["commented-out Yii2 URL rule", {
       "config/web.php": "<?php\nreturn ['rules' => [\n  // 'GET legacy' => 'user/list',\n  /* 'GET legacy' => 'user/list', */\n]];\n",
@@ -79,6 +106,14 @@ describe("trace_route real-world route forms", () => {
   ])("handles %s", async (_case, files, path, handlers) => {
     const result = await trace(files, path);
     expect(result.handlers.map((h) => h.symbol.name)).toEqual(handlers);
+  });
+
+  // Bug caught: both routes were answered with the first function of that name.
+  it("tells apart two Spring controllers with a function of the same name", async () => {
+    const result = await trace({
+      "All.kt": "@RestController\n@RequestMapping(\"/a\")\nclass A {\n  @GetMapping\n  fun list() = 1\n}\n\n@RestController\n@RequestMapping(\"/b\")\nclass B {\n  @GetMapping\n  fun list() = 2\n}\n",
+    }, "/b");
+    expect(result.handlers.map((h) => h.symbol.start_line)).toEqual([11]);
   });
 
   // Bug caught: Flask's @app.get shortcut was reported as a FastAPI route.
