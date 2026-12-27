@@ -315,20 +315,33 @@ export function findNestObjectProperty(objectSource: string, property: string): 
 export function readNestPaths(args: string, source: string): string[] | undefined {
   const value = stripLeadingNestComments(firstNestDecoratorArgument(args)).trim();
   if (value === "") return [""];
-  const literal = /^(['"`])([^'"`$]*)\1$/.exec(value);
-  if (literal) return [literal[2]!];
+  const literal = readStringLiteral(value);
+  if (literal !== undefined) return [literal];
   if (value.startsWith("[") && value.endsWith("]")) {
     const paths = splitTopLevelNestArguments(value.slice(1, -1)).map((item) => readNestPaths(item, source));
     return paths.includes(undefined) ? undefined : (paths as string[][]).flat();
   }
   if (value.startsWith("{")) {
     const path = findNestObjectProperty(value, "path");
-    return path === undefined ? [""] : readNestPaths(path, source);
+    if (path !== undefined) return readNestPaths(path, source);
+    return /\bpath\b|\.\.\./.test(maskNestSource(value)) ? undefined : [""]; // `{ path }`, `{ ...options }`
   }
   if (!/^[A-Za-z_$][\w$]*$/.test(value)) return undefined;
-  const constant = new RegExp(`\\bconst\\s+${value.replace(/\$/g, "\\$")}\\s*(?::[^=]+)?=\\s*(['"\`])([^'"\`$]*)\\1`);
-  const match = constant.exec(source);
-  return match && maskNestSource(source).startsWith("const", match.index) ? [match[2]!] : undefined;
+  const masked = maskNestSource(source);
+  const declarations = [...source.matchAll(new RegExp(`\\bconst\\s+${value.replace(/\$/g, "\\$")}\\b[^\\n;]*`, "g"))]
+    .filter((match) => masked.startsWith("const", match.index));
+  const constant = declarations.length === 1 ? readConstantString(declarations[0]![0]) : undefined;
+  return constant === undefined ? undefined : [constant];
+}
+
+function readStringLiteral(value: string): string | undefined {
+  return /^(['"])((?:(?!\1)[^\\\n])*)\1$/.exec(value)?.[2] ?? /^`([^`$\\]*)`$/.exec(value)?.[1];
+}
+
+/** The string a `const X = "..."` declaration holds; undefined when it is computed. */
+export function readConstantString(declaration: string): string | undefined {
+  const value = /^[^=]*=\s*([\s\S]*)$/.exec(declaration)?.[1];
+  return value && readStringLiteral(value.replace(/\s*\/\/.*$/, "").replace(/[\s;]*$/, "").replace(/\s+as\s+const$/, ""));
 }
 
 export function findTopLevelStringProperty(

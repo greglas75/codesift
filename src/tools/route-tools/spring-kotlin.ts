@@ -17,7 +17,8 @@ interface ControllerClass {
   start: number;
   bodyStart: number;
   end: number;
-  prefix: string;
+  /** Undefined when the class has a path that cannot be read. */
+  prefixes: string[] | undefined;
 }
 
 interface SpringScanContext {
@@ -67,12 +68,29 @@ function afterAnnotation(code: string, at: number, name: string): number {
   return code[cursor] === "(" ? afterAnnotationArguments(code, cursor) : cursor;
 }
 
+function annotationArguments(text: string, start: number, end: number): string {
+  return /^@\w+\s*\(([\s\S]*)\)$/.exec(text.slice(start, end).trim())?.[1]?.trim() ?? "";
+}
+
+/**
+ * The paths of a mapping annotation: a string, or a list as `["/a", "/b"]` or `arrayOf(...)`, given first or as
+ * `value =` / `path =`. No path at all is the class prefix itself. Undefined when it cannot be read.
+ */
+function readMappingPaths(args: string): string[] | undefined {
+  const value = /(?:^|,)\s*(?:value|path)\s*=\s*([\s\S]*)$/.exec(args)?.[1] ?? args.trim();
+  if (value === "" || /^\w+\s*=/.test(value)) return [""];
+  const literal = /^"([^"$]*)"/.exec(value);
+  if (literal) return [literal[1]!];
+  const list = /^(?:\[|arrayOf\s*\()\s*((?:"[^"$]*"\s*,?\s*)+)[\])]/.exec(value)?.[1];
+  return list ? [...list.matchAll(/"([^"]*)"/g)].map((match) => match[1]!) : undefined;
+}
+
 /** Every class with a body, in source order, with the path of its own @RequestMapping. */
 function findControllerClasses(text: string, code: string): ControllerClass[] {
-  const prefixes = new Map<number, string>();
-  for (const match of text.matchAll(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["']([^"']*)["']/g)) {
-    if (code[match.index] !== "@") continue;
-    prefixes.set(declarationAfter(code, afterAnnotation(code, match.index, "RequestMapping")), match[1]!);
+  const prefixes = new Map<number, string[] | undefined>();
+  for (const match of code.matchAll(/@RequestMapping\b/g)) {
+    const end = afterAnnotation(code, match.index, "RequestMapping");
+    prefixes.set(declarationAfter(code, end), readMappingPaths(annotationArguments(text, match.index, end)));
   }
   const classes: ControllerClass[] = [];
   for (const match of code.matchAll(/\bclass\s+\w+/g)) {
@@ -88,7 +106,10 @@ function findControllerClasses(text: string, code: string): ControllerClass[] {
       if (code[end] === "{") depth++;
       else if (code[end] === "}" && --depth === 0) break;
     }
-    classes.push({ start: match.index, bodyStart, end, prefix: prefixes.get(match.index) ?? "" });
+    classes.push({
+      start: match.index, bodyStart, end,
+      prefixes: prefixes.has(match.index) ? prefixes.get(match.index) : [""],
+    });
   }
   return classes;
 }
@@ -98,24 +119,22 @@ async function scanMapping(
   mapping: typeof MAPPINGS[number],
 ): Promise<RouteHandler[]> {
   const { index, file, text, code, classes, searchPath } = context;
-  // A quoted path (positional, `value =` or `path =`), or no arguments at all — the latter maps the
-  // class prefix itself. Other argument forms are not guessed at.
-  const pattern = new RegExp(
-    `@${mapping.annotation}\\b(?:\\s*\\(\\s*(?:(?:value|path)\\s*=\\s*)?["']([^"']*)["']|\\s*\\(\\s*\\)|(?!\\s*\\())`,
-    "g",
-  );
   const handlers: RouteHandler[] = [];
-  for (const match of text.matchAll(pattern)) {
+  for (const match of code.matchAll(new RegExp(`@${mapping.annotation}\\b`, "g"))) {
+    const end = afterAnnotation(code, match.index, mapping.annotation);
     // The innermost class, which is the last one declared before the mapping.
-    const classPrefix = classes.filter((c) => c.bodyStart < match.index && match.index < c.end).at(-1)?.prefix ?? "";
-    const fullPath = `${classPrefix}/${match[1] ?? ""}`.replace(/\/+/g, "/");
-    if (!matchPath(fullPath, searchPath)) continue;
+    const owner = classes.filter((c) => c.bodyStart < match.index && match.index < c.end).at(-1);
+    const prefixes = owner ? owner.prefixes : [""];
+    const paths = readMappingPaths(annotationArguments(text, match.index, end));
+    if (!prefixes?.some((prefix) => paths?.some((path) =>
+      matchPath(`${prefix}/${path}`.replace(/\/+/g, "/"), searchPath)))) continue;
 
-    if (code[match.index] !== "@") continue;
-    const declaration = declarationAfter(code, afterAnnotation(code, match.index, mapping.annotation));
+    const declaration = declarationAfter(code, end);
     const functionName = /^fun\s+(\w+)/.exec(code.slice(declaration))?.[1];
     if (!functionName) continue;
-    const [symbol] = await index.find({ file, name: functionName, withSource: false, limit: 1 });
+    const line = code.slice(0, declaration).split("\n").length;
+    const symbols = await index.find({ file, name: functionName, withSource: false });
+    const symbol = symbols.find((s) => s.start_line <= line && line <= s.end_line) ?? symbols[0];
     handlers.push({
       symbol: symbol
         ? stripSource(symbol)

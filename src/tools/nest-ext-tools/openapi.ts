@@ -300,11 +300,11 @@ export async function nestOpenAPIExtract(
   };
 }
 
-/** `type:` names a DTO, or an array of it as `[Dto]`. */
+/** `type:` names a DTO, or an array of it as `[Dto]` or with `isArray: true`. */
 function describeResponse(args: string): ResponseObject {
   const description = stringOption(args, "description");
   const type = /^(\[\s*)?(\w+)/.exec(findNestObjectProperty(args, "type") ?? "");
-  const schema = type && mapTsTypeToOpenAPISchema(type[1] ? `${type[2]}[]` : type[2]!);
+  const schema = type && mapTsTypeToOpenAPISchema(type[1] || findNestObjectProperty(args, "isArray")?.trim() === "true" ? `${type[2]}[]` : type[2]!);
   return {
     ...(description ? { description } : {}),
     ...(schema ? { content: { "application/json": { schema } } } : {}),

@@ -271,6 +271,7 @@ const BASE = 'users';
 export class UsersController {
   @Get(['all', 'list'])
   @ApiResponse({ status: 200, type: [UserDto] })
+  @ApiResponse({ status: 201, type: UserDto, isArray: true })
   list(@Query('ids') ids: string[]) {}
 
   @Get(paths.one)
@@ -281,10 +282,11 @@ export class UsersController {
 
     const result = await nestOpenAPIExtract("test-repo");
 
+    const users = { content: { "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/UserDto" } } } } };
     expect(Object.keys(result.paths)).toEqual(["/users/all", "/users/list"]);
     expect(result.paths["/users/list"]!.get).toMatchObject({
       parameters: [{ name: "ids", schema: { type: "array", items: { type: "string" } } }],
-      responses: { 200: { content: { "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/UserDto" } } } } } },
+      responses: { 200: users, 201: users },
     });
     expect(result.errors).toEqual([{ file: "src/users/users.controller.ts", reason: "Could not read the path of @Get(paths.one)" }]);
   });

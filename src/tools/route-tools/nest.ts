@@ -1,6 +1,6 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
-import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter, readNestPaths } from "../nest-ext-tools/shared.js";
+import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter, readConstantString, readNestPaths } from "../nest-ext-tools/shared.js";
 import { asRouteIndex, type RouteIndex, type RouteIndexInput } from "./route-index.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
@@ -36,14 +36,19 @@ async function resolveNestHandler(input: NestHandlerInput): Promise<RouteHandler
 
 const ROUTE_DECORATORS = ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "All"];
 
-/** `readNestPaths`, falling back to an exported constant of that name anywhere in the repository. */
+/**
+ * `readNestPaths`, falling back to the repository for a constant the file imports. The import is not
+ * followed, so every declaration of that name must hold the same string.
+ */
 async function resolvePaths(index: RouteIndex, args: string, source: string): Promise<string[]> {
   const local = readNestPaths(args, source);
-  if (local || !/^[A-Za-z_$][\w$]*$/.test(args)) return local ?? [];
-  const declarations = await index.find({ name: args, withSource: true });
-  const values = new Set(declarations.flatMap((symbol) =>
-    /^[^=]*=\s*(['"`])([^'"`$]*)\1/.exec(symbol.source ?? "")?.[2] ?? []));
-  return values.size === 1 ? [...values] : []; // two different values: not known which one is imported
+  if (local) return local;
+  if (!/^\w+$/.test(args) || !new RegExp(`\\bimport\\b[^;]*\\b${args}\\b[^;]*\\bfrom\\b`).test(source)) return [];
+  const declarations = (await index.find({ name: args, withSource: true }))
+    .filter((symbol) => !/\.(?:spec|test)\./.test(symbol.file));
+  const values = new Set(declarations.map((symbol) => readConstantString(symbol.source ?? "")));
+  const [value] = values;
+  return values.size === 1 && value !== undefined ? [value] : [];
 }
 
 async function scanNestFile(
