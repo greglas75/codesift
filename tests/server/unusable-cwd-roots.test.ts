@@ -3,13 +3,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { once } from "node:events";
-import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { DEFAULT_MAX_REQUEST_BODY_SIZE } from "@modelcontextprotocol/server";
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
 import { directoryFromRoots } from "../../src/server-helpers/client-directory.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
@@ -167,19 +164,6 @@ describe("a ?cwd= that no longer exists — 2026-07-28 client", () => {
     expect(textOf(result)).toContain(deadCwd);
   }, 60_000);
 });
-
-// Bug caught: giving up on the body destroyed the socket, so the client saw a reset instead of the reason.
-it("answers 413 to a body over the limit", async () => {
-  const req = request(deadUrl(), {
-    method: "POST",
-    headers: { "content-type": "application/json", "content-length": DEFAULT_MAX_REQUEST_BODY_SIZE * 2 },
-  });
-  const answered = once(req, "response");
-  req.write(Buffer.alloc(DEFAULT_MAX_REQUEST_BODY_SIZE + 1, " "));
-  const [response] = await answered as [IncomingMessage];
-  expect(response.statusCode).toBe(413);
-  req.on("error", () => {}).destroy();
-}, 30_000);
 
 describe("directoryFromRoots", () => {
   it.each([

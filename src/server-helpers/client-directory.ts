@@ -184,8 +184,7 @@ function deliverRootsAnswer(message: JsonObject): boolean {
 async function readBody(req: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
   let size = 0;
-  // Leaving a plain `for await (… of req)` early destroys the socket, and the 413 with it.
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of req) {
     size += (chunk as Buffer).length;
     if (size > DEFAULT_MAX_REQUEST_BODY_SIZE) return null;
     chunks.push(chunk as Buffer);
