@@ -4,8 +4,9 @@
 
 ## [0.26.13] — 2026-12-28
 
-TypeScript and JavaScript files are re-extracted once after this upgrade (extractors `typescript` 3.1.0,
-`javascript` 1.1.0), so the first index run of each such repository takes longer than usual.
+**Existing indexes must be refreshed once after this upgrade** (extractors `typescript` 3.1.0, `javascript` 1.1.0,
+`sql` 1.1.0). Until `index_folder` has run on a repository, tools treat its index as stale and do not read it.
+Refresh the main checkout first: new worktrees are then copied from it.
 
 ### Fixed (worktree indexing)
 
@@ -45,8 +46,13 @@ TypeScript and JavaScript files are re-extracted once after this upgrade (extrac
   diagnostics no longer overstate requirements (#157).
 - Kotlin extension, KMP and sealed-hierarchy tools accept `max_results` and report `truncated` (#160).
 
+- `trace_route` joins `APIRouter(prefix=)` and `Blueprint(url_prefix=)`. SQL statements no longer end at a `;` or
+  `)` inside a block comment or a `$$` body (#171).
+
 ### Changed
 
+- Response hints are counted per caller instead of per process, and two conversation directories with the same
+  folder name no longer replace each other (#171).
 - Usage telemetry classifies operational failures that were logged as `other` or not at all (#159).
 - Tools that can call a remote embedding provider advertise `openWorldHint: true` (#157).
 
