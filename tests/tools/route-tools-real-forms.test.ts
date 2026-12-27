@@ -50,6 +50,16 @@ describe("trace_route real-world route forms", () => {
     ["object-form Nest @Controller without its prefix", {
       "u.controller.ts": "@Controller({ path: 'users' })\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
     }, "/me", []],
+    ["Nest @Controller with a constant from another file", {
+      "paths.ts": "export const USERS = 'users';\n",
+      "u.controller.ts": "import { USERS } from './paths';\n@Controller(USERS)\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
+    }, "/users/me", ["me"]],
+    ["Nest @Controller with an unreadable prefix", {
+      "u.controller.ts": "@Controller(paths.users)\nexport class U {\n  @Get('me')\n  me() {}\n}\n",
+    }, "/me", []],
+    ["Nest @All with an array of paths", {
+      "u.controller.ts": "@Controller('u')\nexport class U {\n  @All(['a', 'b'])\n  any() {}\n}\n",
+    }, "/u/b", ["any"]],
     ["a directory merely ending in app", { "src/myapp/route.ts": "export function GET() {}\n" }, "/", []],
     ["keyword-path FastAPI decorator", {
       "api.py": "from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get(path=\"/items\")\ndef items():\n    return []\n",
@@ -71,6 +81,10 @@ describe("trace_route real-world route forms", () => {
     }, "/admin/users", ["users"]],
     ["Spring argument-less mapping under a path= prefix", spring("  @GetMapping\n  fun list() = 1"), "/users", ["list"]],
     ["Spring path= mapping", spring("  @GetMapping(path = \"/me\")\n  fun me() = 1"), "/users/me", ["me"]],
+    ["Spring mapping with only a comment in the parentheses", spring("  @GetMapping(/* the list */)\n  fun list() = 1"), "/users", ["list"]],
+    ["second Spring controller in one file", {
+      "All.kt": "@RestController\n@RequestMapping(\"/a\")\nclass A {\n  @GetMapping(\"/x\")\n  fun ax() = 1\n}\n\n@RestController\n@RequestMapping(\"/b\")\nclass B(val s: S) {\n  @GetMapping(\"/x\")\n  fun bx() = 1\n}\n",
+    }, "/b/x", ["bx"]],
     ["commented-out Spring class prefix", spring("  @GetMapping(\"/me\")\n  fun me() = 1"), "/old/me", []],
     ["commented-out Yii2 URL rule", {
       "config/web.php": "<?php\nreturn ['rules' => [\n  // 'GET legacy' => 'user/list',\n  /* 'GET legacy' => 'user/list', */\n]];\n",

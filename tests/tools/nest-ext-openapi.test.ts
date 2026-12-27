@@ -263,6 +263,32 @@ class AdminController {
     expect(result.paths["/admin/users"]!.post!.security).toBeUndefined();
   });
 
+  it("reads array responses, array paths and array parameters, and reports a path it cannot read", async () => {
+    await writeFile(join(tmpRoot, "src/users/users.controller.ts"), `
+const BASE = 'users';
+
+@Controller(BASE)
+export class UsersController {
+  @Get(['all', 'list'])
+  @ApiResponse({ status: 200, type: [UserDto] })
+  list(@Query('ids') ids: string[]) {}
+
+  @Get(paths.one)
+  one() {}
+}
+`);
+    mockedGetCodeIndex.mockResolvedValue(mockIndexWithRoot(tmpRoot, ["src/users/users.controller.ts"]));
+
+    const result = await nestOpenAPIExtract("test-repo");
+
+    expect(Object.keys(result.paths)).toEqual(["/users/all", "/users/list"]);
+    expect(result.paths["/users/list"]!.get).toMatchObject({
+      parameters: [{ name: "ids", schema: { type: "array", items: { type: "string" } } }],
+      responses: { 200: { content: { "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/UserDto" } } } } } },
+    });
+    expect(result.errors).toEqual([{ file: "src/users/users.controller.ts", reason: "Could not read the path of @Get(paths.one)" }]);
+  });
+
   it("returns precise read errors for missing OpenAPI source files", async () => {
     mockedGetCodeIndex.mockResolvedValue(
       mockIndexWithRoot(tmpRoot, ["src/users/missing.controller.ts"]),

@@ -308,6 +308,29 @@ export function findNestObjectProperty(objectSource: string, property: string): 
   return undefined;
 }
 
+/**
+ * The paths of a routing decorator (`@Controller`, `@Get`): a literal, an array of them, `{ path }`, or a
+ * constant from `source`. Undefined when it cannot be read — an empty path would name another route.
+ */
+export function readNestPaths(args: string, source: string): string[] | undefined {
+  const value = stripLeadingNestComments(firstNestDecoratorArgument(args)).trim();
+  if (value === "") return [""];
+  const literal = /^(['"`])([^'"`$]*)\1$/.exec(value);
+  if (literal) return [literal[2]!];
+  if (value.startsWith("[") && value.endsWith("]")) {
+    const paths = splitTopLevelNestArguments(value.slice(1, -1)).map((item) => readNestPaths(item, source));
+    return paths.includes(undefined) ? undefined : (paths as string[][]).flat();
+  }
+  if (value.startsWith("{")) {
+    const path = findNestObjectProperty(value, "path");
+    return path === undefined ? [""] : readNestPaths(path, source);
+  }
+  if (!/^[A-Za-z_$][\w$]*$/.test(value)) return undefined;
+  const constant = new RegExp(`\\bconst\\s+${value.replace(/\$/g, "\\$")}\\s*(?::[^=]+)?=\\s*(['"\`])([^'"\`$]*)\\1`);
+  const match = constant.exec(source);
+  return match && maskNestSource(source).startsWith("const", match.index) ? [match[2]!] : undefined;
+}
+
 export function findTopLevelStringProperty(
   objectSource: string,
   property: string,

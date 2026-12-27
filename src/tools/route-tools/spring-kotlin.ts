@@ -3,7 +3,7 @@ import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
-import { maskKotlinSource } from "./kotlin-source.js";
+import { maskKotlinComments, maskKotlinSource } from "./kotlin-source.js";
 
 const MAPPINGS = [
   { annotation: "GetMapping", method: "GET" },
@@ -13,12 +13,21 @@ const MAPPINGS = [
   { annotation: "PatchMapping", method: "PATCH" },
 ];
 
+interface ControllerClass {
+  start: number;
+  bodyStart: number;
+  end: number;
+  prefix: string;
+}
+
 interface SpringScanContext {
   index: RouteIndex;
   file: string;
-  source: string;
-  classPrefix: string;
+  /** The file without comments. */
+  text: string;
+  /** The file without comments and literals. */
   code: string;
+  classes: ControllerClass[];
   searchPath: string;
 }
 
@@ -32,9 +41,10 @@ function afterAnnotationArguments(code: string, start: number): number {
   return cursor;
 }
 
-function functionAfterMapping(code: string, start: number): string | undefined {
+/** Offset of the declaration keyword (`fun`, `class`) that the annotations at `start` belong to. */
+function declarationAfter(code: string, start: number): number {
   const annotation = /^\s*@[\w.]+\s*/;
-  const modifier = /^\s*(?:public|private|protected|internal|open|final|abstract|override|suspend|inline|tailrec|operator|infix|external)\b/;
+  const modifier = /^\s*(?:public|private|protected|internal|open|final|abstract|sealed|data|override|suspend|inline|tailrec|operator|infix|external)\b/;
   let cursor = start;
   while (cursor < code.length) {
     const rest = code.slice(cursor);
@@ -46,16 +56,48 @@ function functionAfterMapping(code: string, start: number): string | undefined {
     }
     const mod = modifier.exec(rest);
     if (mod) { cursor += mod[0].length; continue; }
-    return /^\s*fun\s+(\w+)/.exec(rest)?.[1];
+    return cursor + /^\s*/.exec(rest)![0].length;
   }
-  return undefined;
+  return cursor;
+}
+
+function afterAnnotation(code: string, at: number, name: string): number {
+  let cursor = at + name.length + 1;
+  while (/\s/.test(code[cursor] ?? "")) cursor++;
+  return code[cursor] === "(" ? afterAnnotationArguments(code, cursor) : cursor;
+}
+
+/** Every class with a body, in source order, with the path of its own @RequestMapping. */
+function findControllerClasses(text: string, code: string): ControllerClass[] {
+  const prefixes = new Map<number, string>();
+  for (const match of text.matchAll(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["']([^"']*)["']/g)) {
+    if (code[match.index] !== "@") continue;
+    prefixes.set(declarationAfter(code, afterAnnotation(code, match.index, "RequestMapping")), match[1]!);
+  }
+  const classes: ControllerClass[] = [];
+  for (const match of code.matchAll(/\bclass\s+\w+/g)) {
+    let round = 0;
+    let bodyStart = match.index + match[0].length;
+    for (; bodyStart < code.length && (code[bodyStart] !== "{" || round > 0); bodyStart++) {
+      if (code[bodyStart] === "(") round++;
+      else if (code[bodyStart] === ")") round--;
+    }
+    let depth = 0;
+    let end = bodyStart;
+    for (; end < code.length; end++) {
+      if (code[end] === "{") depth++;
+      else if (code[end] === "}" && --depth === 0) break;
+    }
+    classes.push({ start: match.index, bodyStart, end, prefix: prefixes.get(match.index) ?? "" });
+  }
+  return classes;
 }
 
 async function scanMapping(
   context: SpringScanContext,
   mapping: typeof MAPPINGS[number],
 ): Promise<RouteHandler[]> {
-  const { index, file, source, code, classPrefix, searchPath } = context;
+  const { index, file, text, code, classes, searchPath } = context;
   // A quoted path (positional, `value =` or `path =`), or no arguments at all — the latter maps the
   // class prefix itself. Other argument forms are not guessed at.
   const pattern = new RegExp(
@@ -63,15 +105,15 @@ async function scanMapping(
     "g",
   );
   const handlers: RouteHandler[] = [];
-  for (const match of source.matchAll(pattern)) {
+  for (const match of text.matchAll(pattern)) {
+    // The innermost class, which is the last one declared before the mapping.
+    const classPrefix = classes.filter((c) => c.bodyStart < match.index && match.index < c.end).at(-1)?.prefix ?? "";
     const fullPath = `${classPrefix}/${match[1] ?? ""}`.replace(/\/+/g, "/");
     if (!matchPath(fullPath, searchPath)) continue;
 
     if (code[match.index] !== "@") continue;
-    let cursor = match.index + mapping.annotation.length + 1;
-    while (/\s/.test(code[cursor] ?? "")) cursor++;
-    if (code[cursor] === "(") cursor = afterAnnotationArguments(code, cursor);
-    const functionName = functionAfterMapping(code, cursor);
+    const declaration = declarationAfter(code, afterAnnotation(code, match.index, mapping.annotation));
+    const functionName = /^fun\s+(\w+)/.exec(code.slice(declaration))?.[1];
     if (!functionName) continue;
     const [symbol] = await index.find({ file, name: functionName, withSource: false, limit: 1 });
     handlers.push({
@@ -101,13 +143,9 @@ async function scanSpringFile(
 ): Promise<RouteHandler[]> {
   if (!/@(?:RestController|Controller)\b/.test(source)) return [];
 
-  // `.exec(source)` took the FIRST @RequestMapping anywhere in the file. A method-level mapping
-  // declared above the class annotation therefore became the prefix for every route in it. Anchor
-  // on the one that actually precedes the class declaration.
+  const text = maskKotlinComments(source);
   const code = maskKotlinSource(source);
-  const classPrefix = [...source.matchAll(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["']([^"']*)["'](?=[\s\S]{0,400}?\bclass\b)/g)]
-    .find((match) => code[match.index] === "@")?.[1] ?? "";
-  const context = { index, file, source, code, classPrefix, searchPath };
+  const context = { index, file, text, code, classes: findControllerClasses(text, code), searchPath };
   const handlers: RouteHandler[] = [];
   for (const mapping of MAPPINGS) handlers.push(...await scanMapping(context, mapping));
   return handlers;
