@@ -57,6 +57,15 @@ describe("trace_route real-world route forms", () => {
     ["keyword-rule Flask decorator stacked on a second route", {
       "web.py": "from flask import Flask\napp = Flask(__name__)\n\n@app.route(rule=\"/a\")\n@app.route(\"/b\")\ndef page():\n    return ''\n",
     }, "/a", ["page"]],
+    ["FastAPI route under an APIRouter prefix", {
+      "api.py": "from fastapi import APIRouter\nrouter = APIRouter(\n    dependencies=[Depends(auth(prefix=\"/no\"))],  # prefix=\"/old\"\n    prefix=\"/users\",\n)\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/users/me", ["me"]],
+    ["FastAPI route asked for without its APIRouter prefix", {
+      "api.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/users\")\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/me", []],
+    ["Flask route under a Blueprint url_prefix", {
+      "web.py": "from flask import Blueprint\nbp = Blueprint(\"admin\", __name__, url_prefix=\"/admin\")\n\n@bp.route(\"/users\")\ndef users():\n    return ''\n",
+    }, "/admin/users", ["users"]],
     ["Spring argument-less mapping under a path= prefix", spring("  @GetMapping\n  fun list() = 1"), "/users", ["list"]],
     ["Spring path= mapping", spring("  @GetMapping(path = \"/me\")\n  fun me() = 1"), "/users/me", ["me"]],
     ["commented-out Spring class prefix", spring("  @GetMapping(\"/me\")\n  fun me() = 1"), "/old/me", []],
@@ -67,6 +76,14 @@ describe("trace_route real-world route forms", () => {
   ])("handles %s", async (_case, files, path, handlers) => {
     const result = await trace(files, path);
     expect(result.handlers.map((h) => h.symbol.name)).toEqual(handlers);
+  });
+
+  // Bug caught: Flask's @app.get shortcut was reported as a FastAPI route.
+  it("labels a verb decorator on a Flask app as flask", async () => {
+    const result = await trace({
+      "web.py": "from flask import Flask\napp = Flask(__name__)\n\n@app.get(\"/a\")\ndef page():\n    return ''\n",
+    }, "/a");
+    expect(result.handlers.map((h) => [h.symbol.name, h.framework, h.method])).toEqual([["page", "flask", "GET"]]);
   });
 
   // Bug caught: an unindexed repository answering "no handlers" reads as "no such route".

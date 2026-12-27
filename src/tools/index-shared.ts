@@ -23,7 +23,7 @@ export const EXTRACTOR_VERSIONS = {
   css: "1.0.0",
   markdown: "1.0.0",
   prisma: "1.0.0",
-  sql: "1.0.0",
+  sql: "1.1.0", // 1.1.0: statement ends skip block comments and $$ bodies
   conversation: "1.0.0",
   monorepo: "1.0.0", // workspace resolver - bump forces reindex when workspace schema changes
 } as const;

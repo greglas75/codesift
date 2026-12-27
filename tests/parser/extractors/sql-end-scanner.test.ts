@@ -8,6 +8,9 @@ describe("SQL end finding", () => {
     ["a quoted identifier", 'SELECT "a;b";'],
     ["a backtick identifier", "SELECT `a;b`;"],
     ["a line comment holding a quote", "SELECT 1 -- don't; stop\n;"],
+    ["a block comment", "SELECT 1 /* a; b */;"],
+    ["a $$ body", "CREATE FUNCTION f() AS $$ BEGIN a := 'x'; END; $$ LANGUAGE plpgsql;"],
+    ["a tagged body holding $$", "CREATE FUNCTION f() AS $body$ SELECT $$;$$; $body$;"],
   ])("skips the semicolon inside %s", (_name, sql) => {
     expect(findSemicolonByte(sql, 0)).toBe(sql.length - 1);
   });
@@ -15,7 +18,13 @@ describe("SQL end finding", () => {
   it.each([
     ["a string", "t (a text DEFAULT ')');"],
     ["a line comment", "t (a int, -- )\n b int);"],
+    ["a block comment", "t (a int, /* ) ; */ b int);"],
   ])("skips the closing paren inside %s", (_name, sql) => {
     expect(findClosingParenByte(sql, 0)).toBe(sql.length - 1);
+  });
+
+  it("does not read $ inside an identifier as an opening quote", () => {
+    const sql = "SELECT v$a$ FROM t; SELECT v$a$;";
+    expect(findSemicolonByte(sql, 0)).toBe(sql.indexOf(";"));
   });
 });

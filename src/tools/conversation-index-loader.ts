@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { resolveConversationRepoName } from "../storage/registry.js";
 import { loadIndex, getIndexPath } from "../storage/index-store.js";
 import { buildBM25IndexYielding, nativeBM25Enabled, type BM25Index } from "../search/bm25.js";
 import { loadBM25Index, saveBM25Index } from "../search/bm25-store.js";
@@ -17,8 +17,8 @@ export async function loadConversationIndex(rootPath: string): Promise<{
   indexPath: string;
   symbols: Map<string, CodeSymbol>;
 } | null> {
-  const repoName = `conversations/${basename(rootPath)}`;
   const config = loadConfig();
+  const { name: repoName } = await resolveConversationRepoName(config.registryPath, rootPath);
   const indexPath = getIndexPath(config.dataDir, rootPath);
 
   // Ask the index when it last changed BEFORE trusting a cached build. Without this the first search

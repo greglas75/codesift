@@ -1,6 +1,8 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
 import type { CodeSymbol } from "../../types.js";
+import { readIndexedFiles } from "./file-sources.js";
+import { findPythonRouters, type PythonRouter } from "./python-routers.js";
 import { asRouteIndex, type RouteIndexInput } from "./route-index.js";
 import type { RouteHandler } from "./types.js";
 
@@ -14,7 +16,11 @@ function isPythonTestFile(path: string): boolean {
 }
 
 interface DecoratorRoute {
+  /** The variable the decorator is called on: `router` in `@router.get("/x")`. */
+  receiver: string;
   routePath: string;
+  /** Written as `@x.get(...)`, which Flask and FastAPI share. */
+  verb: boolean;
   handler: Pick<RouteHandler, "framework" | "method">;
 }
 
@@ -40,7 +46,6 @@ async function findDecoratedPythonHandlers(
 
   // One read for every Python file's symbols (no source — decorators are not source), grouped back
   // by file so the walk keeps its order: files in index order, symbols in index order within each.
-  const byFile = new Map<string, CodeSymbol[]>();
   let read = pythonSymbolsByIndex.get(index);
   if (!read) {
     read = index.inFiles(pythonFiles.map((file) => file.path), false);
@@ -48,46 +53,62 @@ async function findDecoratedPythonHandlers(
     // A failed read must not answer the next caller sharing this RouteIndex.
     read.catch(() => pythonSymbolsByIndex.delete(index));
   }
+  const byFile = new Map<string, Array<{ symbol: CodeSymbol; route: DecoratorRoute }>>();
   for (const symbol of await read) {
-    const list = byFile.get(symbol.file);
-    if (list) list.push(symbol);
-    else byFile.set(symbol.file, [symbol]);
+    for (const decorator of symbol.decorators ?? []) {
+      const route = parseDecorator(decorator);
+      if (!route) continue;
+      const list = byFile.get(symbol.file);
+      if (list) list.push({ symbol, route });
+      else byFile.set(symbol.file, [{ symbol, route }]);
+    }
+  }
+  // Only files with routes are read: the prefix and the framework stand where the router is created.
+  const routersByFile = new Map<string, Map<string, PythonRouter>>();
+  for (const { path, source } of await readIndexedFiles(index, (path) => byFile.has(path))) {
+    routersByFile.set(path, findPythonRouters(source));
   }
 
   for (const file of pythonFiles) {
-    for (const symbol of byFile.get(file.path) ?? []) {
-      for (const decorator of symbol.decorators ?? []) {
-        const route = parseDecorator(decorator);
-        if (!route || !matchPath(route.routePath, searchPath)) continue;
-        handlers.push({
-          symbol: stripSource(symbol),
-          file: file.path,
-          ...route.handler,
-        });
-      }
+    for (const { symbol, route } of byFile.get(file.path) ?? []) {
+      const router = routersByFile.get(file.path)?.get(route.receiver);
+      // Flask has @app.get too, so both parsers match it. A router created elsewhere stays unknown.
+      if (route.verb && (router?.framework ?? "fastapi") !== route.handler.framework) continue;
+      if (!matchPath((router?.prefix ?? "") + route.routePath, searchPath)) continue;
+      handlers.push({
+        symbol: stripSource(symbol),
+        file: file.path,
+        ...route.handler,
+      });
     }
   }
 
   return handlers;
 }
 
-/** Find Flask @app.route and @bp.route decorators. */
+function parseVerbDecorator(framework: PythonRouter["framework"]): DecoratorParser {
+  return (decorator) => {
+    const match = /@(\w+)\.(get|post|put|delete|patch|options|head)\s*\(\s*(?:(?:path|rule)\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
+    return match && {
+      receiver: match[1]!, routePath: match[3]!, verb: true,
+      handler: { framework, method: match[2]!.toUpperCase() },
+    };
+  };
+}
+
+const parseFlaskVerb = parseVerbDecorator("flask");
+
+/** Find Flask @app.route / @bp.route decorators and the verb shortcuts (@app.get). */
 export function findFlaskHandlers(index: RouteIndexInput, searchPath: string): Promise<RouteHandler[]> {
   return findDecoratedPythonHandlers(index, searchPath, (decorator) => {
-    const match = /@\w+\.route\s*\(\s*(?:rule\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
-    return match ? { routePath: match[1] ?? "", handler: { framework: "flask" } } : null;
+    const match = /@(\w+)\.route\s*\(\s*(?:rule\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
+    return match
+      ? { receiver: match[1]!, routePath: match[2]!, verb: false, handler: { framework: "flask" } }
+      : parseFlaskVerb(decorator);
   });
 }
 
 /** Find FastAPI verb decorators on app and router instances. */
 export function findFastAPIHandlers(index: RouteIndexInput, searchPath: string): Promise<RouteHandler[]> {
-  return findDecoratedPythonHandlers(index, searchPath, (decorator) => {
-    const match = /@\w+\.(get|post|put|delete|patch|options|head)\s*\(\s*(?:path\s*=\s*)?['"]([^'"]*)['"]/.exec(decorator);
-    return match
-      ? {
-          routePath: match[2] ?? "",
-          handler: { framework: "fastapi", method: match[1]!.toUpperCase() },
-        }
-      : null;
-  });
+  return findDecoratedPythonHandlers(index, searchPath, parseVerbDecorator("fastapi"));
 }
