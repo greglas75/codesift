@@ -34,6 +34,20 @@ describe("yii3MigrationAudit", () => {
     expect(r.by_category.length).toBeGreaterThan(0);
   });
 
+  // A group import is the other way to bring in the console controller.
+  it("counts a console controller imported in a group", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "yii3-console-"));
+    try {
+      await writeFile(join(dir, "JobController.php"),
+        "<?php\nuse yii\\console\\{Controller, ExitCode};\nclass JobController extends Controller {}\n");
+      const meta = await indexFolder(dir, { watch: false });
+      const result = await yii3MigrationAudit(meta.repo);
+      expect(result.by_category.find((c) => c.category === "console")?.count).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   // Catches a category regex that starts or stops matching. The numbers are counted by hand
   // from the fixture. console is SyncController only: UserController also `extends Controller`, but
   // imports it from yii\web. form-model includes the load() call with a leading backslash.

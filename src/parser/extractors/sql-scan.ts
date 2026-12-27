@@ -43,7 +43,7 @@ export function scanSqlCode(
 /** Last index of the PostgreSQL dollar-quoted string opening at `at`, or -1 when none opens there. */
 function dollarQuoteEnd(source: string, at: number): number {
   if (/[\w$]/.test(source[at - 1] ?? "")) return -1; // a$b$c is an identifier
-  const delimiter = /\$(?:[A-Za-z_]\w*)?\$/y;
+  const delimiter = /\$(?:[A-Za-z_]\w*)?\$(?!\.)/y; // $schema$.table is a template placeholder
   delimiter.lastIndex = at;
   const tag = delimiter.exec(source)?.[0];
   if (!tag) return -1;

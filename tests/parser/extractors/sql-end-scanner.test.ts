@@ -23,8 +23,10 @@ describe("SQL end finding", () => {
     expect(findClosingParenByte(sql, 0)).toBe(sql.length - 1);
   });
 
-  it("does not read $ inside an identifier as an opening quote", () => {
-    const sql = "SELECT v$a$ FROM t; SELECT v$a$;";
+  it.each([
+    ["an identifier", "SELECT v$a$ FROM t; SELECT v$a$;"],
+    ["a template placeholder", "SELECT * FROM $db$.a; SELECT * FROM $db$.b;"],
+  ])("does not read $ in %s as an opening quote", (_name, sql) => {
     expect(findSemicolonByte(sql, 0)).toBe(sql.indexOf(";"));
   });
 });

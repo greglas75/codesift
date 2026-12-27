@@ -321,6 +321,9 @@ export async function getRepo(
  * The registry name of a conversation directory: `conversations/<folder>`, plus a hash of the path when
  * another directory with the same folder name already holds that name. `registered` is false until this
  * directory has been indexed under the returned name.
+ *
+ * Two directories indexed for the first time at the same moment can both get the plain name; the later
+ * one keeps it, and the other gets its own on its next pass, which `registered: false` makes a full one.
  */
 export async function resolveConversationRepoName(
   registryPath: string,
@@ -330,7 +333,7 @@ export async function resolveConversationRepoName(
   const plain = `conversations/${basename(rootPath)}`;
   const suffixed = `${plain}@${createHash("sha256").update(rootPath).digest("hex").slice(0, 8)}`;
   // Checked first, so the name stays the same after the other directory is removed.
-  if (repos[suffixed]) return { name: suffixed, registered: true };
+  if (repos[suffixed]?.root === rootPath) return { name: suffixed, registered: true };
   const holder = repos[plain];
   if (!holder) return { name: plain, registered: false };
   return holder.root === rootPath

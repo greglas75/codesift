@@ -40,7 +40,7 @@ const PG_NOT_INSTALLED = "pg not installed. Run: npm install pg";
 
 /** True only when `pg` itself is absent; a missing dependency OF pg names another package. */
 function isPgMissing(err: unknown): boolean {
-  const { code, message } = err as { code?: unknown; message?: unknown };
+  const { code, message } = (err ?? {}) as { code?: unknown; message?: unknown };
   return (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND")
     && /Cannot find (?:package|module) ['"]pg['"]/.test(String(message));
 }

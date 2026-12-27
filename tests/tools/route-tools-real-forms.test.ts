@@ -63,6 +63,9 @@ describe("trace_route real-world route forms", () => {
     ["FastAPI route asked for without its APIRouter prefix", {
       "api.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/users\")\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
     }, "/me", []],
+    ["FastAPI prefix beside a misleading description and a nested router", {
+      "api.py": 'from fastapi import APIRouter\nrouter = APIRouter(description="""say "hi" (now, prefix=\'/no\' """, prefix="/users/")\n\n@router.get("/me")\ndef me():\n    return 1\n\ndef make():\n    router = APIRouter(prefix="/other")\n    return router\n',
+    }, "/users/me", ["me"]],
     ["Flask route under a Blueprint url_prefix", {
       "web.py": "from flask import Blueprint\nbp = Blueprint(\"admin\", __name__, url_prefix=\"/admin\")\n\n@bp.route(\"/users\")\ndef users():\n    return ''\n",
     }, "/admin/users", ["users"]],
