@@ -1,6 +1,6 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
-import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter, findTopLevelStringProperty } from "../nest-ext-tools/shared.js";
+import { findClassAtPosition, findDecoratedClass, findDecoratorCalls, findNestClassRanges, findNestMethodAfter, readConstantString, readNestPaths } from "../nest-ext-tools/shared.js";
 import { asRouteIndex, type RouteIndex, type RouteIndexInput } from "./route-index.js";
 import { readIndexedFiles } from "./file-sources.js";
 import type { RouteHandler } from "./types.js";
@@ -34,8 +34,21 @@ async function resolveNestHandler(input: NestHandlerInput): Promise<RouteHandler
   };
 }
 
-function literalPath(args: string): string | undefined {
-  return args === "" ? "" : /^['"`]([^'"`]*)['"`]$/.exec(args)?.[1];
+const ROUTE_DECORATORS = ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "All"];
+
+/**
+ * `readNestPaths`, falling back to the repository for a constant the file imports. The import is not
+ * followed, so every declaration of that name must hold the same string.
+ */
+async function resolvePaths(index: RouteIndex, args: string, source: string): Promise<string[]> {
+  const local = readNestPaths(args, source);
+  if (local) return local;
+  if (!/^\w+$/.test(args) || !new RegExp(`\\bimport\\b[^;]*\\b${args}\\b[^;]*\\bfrom\\b`).test(source)) return [];
+  const declarations = (await index.find({ name: args, withSource: true }))
+    .filter((symbol) => !/\.(?:spec|test)\./.test(symbol.file));
+  const values = new Set(declarations.map((symbol) => readConstantString(symbol.source ?? "")));
+  const [value] = values;
+  return values.size === 1 && value !== undefined ? [value] : [];
 }
 
 async function scanNestFile(
@@ -45,19 +58,21 @@ async function scanNestFile(
   searchPath: string,
 ): Promise<RouteHandler[]> {
   const classes = findNestClassRanges(source);
-  const controllers = new Map(findDecoratorCalls(source, "Controller").flatMap((call) => {
+  const controllers = new Map<typeof classes[number], string[]>();
+  for (const call of findDecoratorCalls(source, "Controller")) {
     const owner = findDecoratedClass(classes, call);
-    const prefix = literalPath(call.args) ?? findTopLevelStringProperty(call.args, "path") ?? "";
-    return owner ? [[owner, prefix]] as const : [];
-  }));
+    if (owner) controllers.set(owner, await resolvePaths(index, call.args, source));
+  }
 
   const handlers: RouteHandler[] = [];
-  for (const decorator of ["Get", "Post", "Put", "Delete", "Patch"]) {
+  for (const decorator of ROUTE_DECORATORS) {
     for (const call of findDecoratorCalls(source, decorator)) {
       const owner = findClassAtPosition(classes, call.start);
-      if (!owner || !controllers.has(owner)) continue;
-      const routePath = literalPath(call.args);
-      if (routePath === undefined || !matchPath(`/${controllers.get(owner)}/${routePath}`.replace(/\/+/g, "/"), searchPath)) continue;
+      const prefixes = owner && controllers.get(owner);
+      if (!owner || !prefixes) continue;
+      const routePaths = await resolvePaths(index, call.args, source);
+      if (!prefixes.some((prefix) => routePaths.some((path) =>
+        matchPath(`/${prefix}/${path}`.replace(/\/+/g, "/"), searchPath)))) continue;
 
       const method = findNestMethodAfter(source, call.end);
       if (!method || method.start >= owner.end) continue;

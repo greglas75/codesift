@@ -61,11 +61,21 @@ function skipToken(source: string, start: number): number {
 
 /** Blank comments and literals, preserving UTF-16 offsets and line breaks. */
 export function maskKotlinSource(source: string): string {
+  return blankTokens(source, () => true);
+}
+
+/** Blank comments only: a path literal must stay readable beside a commented-out one. */
+export function maskKotlinComments(source: string): string {
+  return blankTokens(source, (start) => source[start] === "/");
+}
+
+function blankTokens(source: string, isBlanked: (start: number) => boolean): string {
   const parts: string[] = [];
   let copied = 0;
   for (let cursor = 0; cursor < source.length;) {
     const end = skipToken(source, cursor);
     if (end === cursor) { cursor++; continue; }
+    if (!isBlanked(cursor)) { cursor = end; continue; }
     parts.push(source.slice(copied, cursor), source.slice(cursor, end).replace(/[^\n]/g, " "));
     copied = end;
     cursor = end;
