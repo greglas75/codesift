@@ -87,8 +87,8 @@ function scaledCacheBudgetMb(divisor: number, cap: number): number {
  */
 function cacheBudgetBytes(envVar: string, divisor: number, capMb: number): number {
   const raw = process.env[envVar];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
+  const n = raw ? Number(raw) : NaN; // not parseInt, which reads "1e3" as 1
+  if (Number.isFinite(n) && n > 0) return Math.floor(n * 1024 * 1024);
   return scaledCacheBudgetMb(divisor, capMb) * 1024 * 1024;
 }
 

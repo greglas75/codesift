@@ -11,7 +11,8 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { buildResponseHint, resetSessionState, trackSequentialCalls } from "../../src/server-helpers.js";
-import { recordCacheHit } from "../../src/storage/session-state.js";
+import { wrapTool } from "../../src/server-helpers.js";
+import { runWithRequestContext } from "../../src/server-helpers/request-context.js";
 
 /**
  * Simulate sequential tool calls by calling buildResponseHint for prior tools.
@@ -661,9 +662,9 @@ describe("hint rules emit exact text in a fixed order", () => {
     {
       name: "search_text with many matches: H1 H2 H18 H9 H10 H13 H14 H12",
       setup: () => {
-        for (let i = 0; i < 50; i++) recordCacheHit("search_text", { repo: "r", query: "q" });
         buildResponseHint("search_text", { query: "plain", file_pattern: "a" }, rows(1));
         buildResponseHint("search_text", { query: "plain", file_pattern: "b" }, rows(1));
+        repeat("index_status", 50);
         repeat("search_text", 3);
       },
       call: ["search_text", { query: "how does /api/ password toBeTruthy", regex: true }, rows(60)],
@@ -737,5 +738,24 @@ describe("hint rules emit exact text in a fixed order", () => {
     }
     trackSequentialCalls("search_text");
     expect(buildResponseHint("search_text", { query: "plain", file_pattern: "d" }, rows(1))).toBeNull();
+  });
+
+  // The shared daemon serves many sessions: agent B was told to stop repeating what agent A had done.
+  it("counts each caller's calls separately", () => {
+    const as = <T>(cwd: string, fn: () => T): T => runWithRequestContext({ cwd }, fn);
+    as("/a", () => repeat("list_repos", 2));
+    as("/b", () => repeat("list_repos", 1));
+
+    expect(as("/b", () => buildResponseHint("list_repos", {}, rows(1)))).toBeNull();
+    expect(as("/a", () => buildResponseHint("list_repos", {}, rows(1)))).toBe("⚡H3(2)");
+  });
+
+  // The flag used to be set before the hint was built, so H10 never reached an agent.
+  it("delivers H10 in the response of the 50th call, once", async () => {
+    const call = async (n: number): Promise<string> =>
+      (await wrapTool("index_status", { repo: "local/x", n }, async () => "ok")()).content[0]!.text;
+    for (let n = 1; n < 50; n++) expect(await call(n)).not.toContain("H10");
+    expect(await call(50)).toContain("⚡H10");
+    expect(await call(51)).not.toContain("H10");
   });
 });

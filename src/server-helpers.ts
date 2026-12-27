@@ -1,5 +1,5 @@
 import { trackToolCall, addSavings, extractResultChunks } from "./storage/usage-tracker.js";
-import { recordToolCall as recordSessionCall, recordCacheHit, getCallCount, getSessionState, resetSession, scheduleSidecarFlush } from "./storage/session-state.js";
+import { recordToolCall as recordSessionCall, recordCacheHit, resetSession, scheduleSidecarFlush } from "./storage/session-state.js";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -385,9 +385,6 @@ export function wrapTool<T>(
         trackSequentialCalls(toolName);
         recordSessionCall(toolName, args, extractResultChunks(data), data);
         scheduleSidecarFlush();
-        // Mark H10 emitted after recording (side-effect belongs in wrapTool, not buildResponseHint)
-        const ss = getSessionState();
-        if (getCallCount() >= 50 && !ss.h10Emitted) ss.h10Emitted = true;
 
         // Invalidate response cache after index mutations so subsequent
         // search/symbol reads see fresh data. Without this, the 30s-5min

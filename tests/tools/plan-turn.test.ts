@@ -281,7 +281,6 @@ function baseSession() {
     exploredFiles: new Map(),
     queries: [] as Array<{ tool: string; query: string; repo: string; ts: number; resultCount: number }>,
     negativeEvidence: [] as Array<{ tool: string; query: string; repo: string; ts: number; stale: boolean; filePattern?: string }>,
-    h10Emitted: false,
   };
 }
 

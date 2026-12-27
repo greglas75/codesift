@@ -375,25 +375,11 @@ describe("findConversationsForSymbol", () => {
     expect(result.session_count).toBe(0);
   });
 
-  it("falls back gracefully when code repo not found", async () => {
-    const { indexConversations, findConversationsForSymbol } = await import(
-      "../../src/tools/conversation-tools.js"
-    );
-
-    // Index a conversation so search has data
-    const convDir = await mkdtemp(join(tmpDir, "fallback-"));
-    await writeFile(
-      join(convDir, "session.jsonl"),
-      makeConversationJsonl([{ user: "Fix the parseConfig function", assistant: "Added null check." }]),
-    );
-    await indexConversations(convDir);
-
-    // Search with a nonexistent code repo — should not throw
-    const result = await findConversationsForSymbol("parseConfig", "local/nonexistent-repo", 5);
-    expect(result.symbol.name).toBe("parseConfig");
-    // May or may not find results (depends on CWD resolution), but should not throw
-    expect(result).toHaveProperty("conversations");
-    expect(result).toHaveProperty("session_count");
+  // It used to answer from the current directory's conversations, which are about another project.
+  it("rejects a repo that is not registered", async () => {
+    const { findConversationsForSymbol } = await import("../../src/tools/conversation-tools.js");
+    await expect(findConversationsForSymbol("parseConfig", "local/nonexistent-repo", 5))
+      .rejects.toThrow('Repository "local/nonexistent-repo" not found');
   });
 });
 
