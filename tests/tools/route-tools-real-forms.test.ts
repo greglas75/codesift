@@ -88,6 +88,10 @@ describe("trace_route real-world route forms", () => {
     ["Spring controller with a list of prefixes", {
       "L.kt": "@RestController\n@RequestMapping(path = [\"/v1\", \"/v2\"])\nclass L {\n  @GetMapping(\"/x\")\n  fun lx() = 1\n}\n",
     }, "/v2/x", ["lx"]],
+    // Bug caught: exponential backtracking on a malformed list hung the scan.
+    ["Spring prefix list without commas", {
+      "L.kt": `@RestController\n@RequestMapping([${'"" '.repeat(40)}x])\nclass L {\n  @GetMapping("/x")\n  fun lx() = 1\n}\n`,
+    }, "/x", []],
     ["Spring controller with an unreadable prefix", {
       "L.kt": "@RestController\n@RequestMapping(BASE)\nclass L {\n  @GetMapping(\"/x\")\n  fun lx() = 1\n}\n",
     }, "/x", []],

@@ -81,7 +81,7 @@ function readMappingPaths(args: string): string[] | undefined {
   if (value === "" || /^\w+\s*=/.test(value)) return [""];
   const literal = /^"([^"$]*)"/.exec(value);
   if (literal) return [literal[1]!];
-  const list = /^(?:\[|arrayOf\s*\()\s*((?:"[^"$]*"\s*,?\s*)+)[\])]/.exec(value)?.[1];
+  const list = /^(?:\[|arrayOf\s*\()\s*("[^"$]*"(?:\s*,\s*"[^"$]*")*)\s*(?:,\s*)?[\])]/.exec(value)?.[1];
   return list ? [...list.matchAll(/"([^"]*)"/g)].map((match) => match[1]!) : undefined;
 }
 

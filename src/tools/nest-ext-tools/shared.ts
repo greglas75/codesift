@@ -328,8 +328,8 @@ export function readNestPaths(args: string, source: string): string[] | undefine
   }
   if (!/^[A-Za-z_$][\w$]*$/.test(value)) return undefined;
   const masked = maskNestSource(source);
-  const declarations = [...source.matchAll(new RegExp(`\\bconst\\s+${value.replace(/\$/g, "\\$")}\\b[^\\n;]*`, "g"))]
-    .filter((match) => masked.startsWith("const", match.index));
+  const declarations = [...source.matchAll(/\bconst\s+([\w$]+)[^\n;]*/g)]
+    .filter((match) => match[1] === value && masked.startsWith("const", match.index));
   const constant = declarations.length === 1 ? readConstantString(declarations[0]![0]) : undefined;
   return constant === undefined ? undefined : [constant];
 }
