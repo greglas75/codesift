@@ -32,9 +32,17 @@ describe("loadPgClient", () => {
     // import("pg") rejects (the file-level mock). The function must catch that and return an object.
     const result = await loadPgClient();
     // Must not throw — result is always an object.
-    expect(result).toBeTypeOf("object");
-    expect(result).toHaveProperty("error");
-    expect((result as { error: string }).error).toContain("pg not installed");
+    expect(result).toEqual({ error: expect.stringMatching(/^pg failed to load: /) });
+  });
+
+  // A broken pg install used to be reported as "not installed", so the user reinstalled a package they had.
+  it.each([
+    ["pg itself is absent", "Cannot find package 'pg' imported from /x/pg-driver.js", "pg not installed. Run: npm install pg"],
+    ["a dependency of pg is absent", "Cannot find package 'pg-types' imported from /x/pg/lib/index.js",
+      "pg failed to load: Cannot find package 'pg-types' imported from /x/pg/lib/index.js"],
+  ])("names the real cause when %s", async (_name, message, expected) => {
+    const failure = Object.assign(new Error(message), { code: "ERR_MODULE_NOT_FOUND" });
+    await expect(loadPgClient(() => Promise.reject(failure))).resolves.toEqual({ error: expected });
   });
 });
 
@@ -163,11 +171,10 @@ describe("introspectPgSchema", () => {
     expect(result).toEqual({ error: "PostgreSQL introspection failed" });
   });
 
-  // Loader failure must reach the caller as the install hint, not as a generic query failure.
-  // (`pg` is not installed in this repo.)
+  // Loader failure must reach the caller as it is, not as a generic query failure.
   it("returns the loader's error when the pg driver cannot be loaded", async () => {
     await expect(introspectPgSchema(CONN)).resolves.toEqual({
-      error: "pg not installed. Run: npm install pg",
+      error: expect.stringMatching(/^pg failed to load: /),
     });
   });
 

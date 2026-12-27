@@ -117,5 +117,7 @@ describe("cache budgets scale past the old 32 GB ceiling", () => {
     mockedTotal = 128 * GIB;
     process.env["CODESIFT_MAX_INDEX_CACHE_MB"] = "777";
     expect(MB(indexCacheMemBudgetBytes())).toBe(777);
+    process.env["CODESIFT_MAX_INDEX_CACHE_MB"] = "1e3"; // was read as 1 MB
+    expect(MB(indexCacheMemBudgetBytes())).toBe(1000);
   });
 });

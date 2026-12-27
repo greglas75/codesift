@@ -153,5 +153,9 @@ describe("conversation path resolution", () => {
     expect(result.conversations).toHaveLength(1);
     expect(result.conversations[0]!.user_question).toContain("processPayment");
     expect(result.session_count).toBe(1);
+
+    // The closest other symbol used to be searched instead of the name that was asked for.
+    const missing = await findConversationsForSymbol("processRefund", "local/test-repo");
+    expect(missing.symbol).toEqual({ name: "processRefund", file: "", kind: "" });
   });
 });

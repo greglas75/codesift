@@ -48,7 +48,6 @@ export interface SessionState {
   exploredFiles: Map<string, FileEntry>;
   queries: QueryEntry[];
   negativeEvidence: NegativeEntry[];
-  h10Emitted: boolean;
   /**
    * Repo names H19 has already warned about, so the hint is said once instead of on every call
    * (one session collected 932 copies of it). Deliberately NOT part of the sidecar: if a restored
@@ -71,7 +70,6 @@ function createInitialState(): SessionState {
     exploredFiles: new Map(),
     queries: [],
     negativeEvidence: [],
-    h10Emitted: false,
     h19EmittedFor: new Set(),
   };
 }
@@ -454,7 +452,6 @@ function serializeState(): Record<string, unknown> {
     exploredFiles: Object.fromEntries(state.exploredFiles),
     queries: state.queries,
     negativeEvidence: state.negativeEvidence,
-    h10Emitted: state.h10Emitted,
   };
 }
 
@@ -468,7 +465,6 @@ export function deserializeState(raw: Record<string, unknown>): SessionState {
     exploredFiles: new Map(Object.entries((raw["exploredFiles"] ?? {}) as Record<string, FileEntry>)),
     queries: (raw["queries"] ?? []) as QueryEntry[],
     negativeEvidence: (raw["negativeEvidence"] ?? []) as NegativeEntry[],
-    h10Emitted: Boolean(raw["h10Emitted"] ?? false),
     // Not carried in the sidecar — see SessionState.h19EmittedFor.
     h19EmittedFor: new Set(),
   };
