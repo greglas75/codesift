@@ -93,6 +93,17 @@ describe("trace_route real-world route forms", () => {
     ["FastAPI sub-application", {
       "main.py": "from fastapi import FastAPI\napp = FastAPI()\nadmin = FastAPI()\napp.mount(\"/admin\", admin)\n\n@admin.get(\"/me\")\ndef me():\n    return 1\n",
     }, "/admin/me", ["me"]],
+    ["Flask blueprint registered under a prefix that is not a literal", {
+      "web.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__, url_prefix=\"/auth\")\n\ndef setup(app):\n    app.register_blueprint(bp, url_prefix=settings.PREFIX)\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",
+    }, "/login", ["login"]],
+    ["Flask blueprint that another function imports under the same name", {
+      "app.py": "from cart import bp\n\ndef first(app):\n    from auth import bp\n    app.register_blueprint(bp, url_prefix=\"/a\")\n\ndef second(app):\n    app.register_blueprint(bp, url_prefix=\"/b\")\n",
+      "auth.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__)\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",
+      "cart.py": "from flask import Blueprint\nbp = Blueprint(\"cart\", __name__)\n\n@bp.route(\"/login\")\ndef cart_login():\n    return ''\n",
+    }, "/b/login", ["cart_login"]],
+    ["FastAPI router mounted into itself", {
+      "api.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/a\")\nrouter.include_router(router, prefix=\"/b\")\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/a/me", ["me"]],
     ["Flask blueprint registered under a prefix that replaces its own", {
       "backend/shop/__init__.py": "from flask import Flask\n\ndef create_app():\n    app = Flask(__name__)\n    from . import auth\n    from .cart import bp\n    app.register_blueprint(auth.bp, url_prefix=\"/account\")\n    app.register_blueprint(bp)\n    return app\n",
       "backend/shop/auth.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__, url_prefix=\"/auth\")\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",

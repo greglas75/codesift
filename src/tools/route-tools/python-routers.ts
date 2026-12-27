@@ -19,6 +19,7 @@ interface RouterMount {
 /** A name an import brings in: `path` in module `module`, `level` dots up. */
 interface ImportBinding {
   position: number;
+  scopeEnd: number;
   name: string;
   level: number;
   module: string[];
@@ -39,22 +40,27 @@ export interface PythonRouters {
 
 const ROUTER_ASSIGNMENT =
   /^([ \t]*)(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*(?:\w+\.)*(FastAPI|APIRouter|Flask|Blueprint)[ \t]*\(/gm;
-const MOUNT_CALL = /\b([A-Za-z_][\w.]*)\.(include_router|register_blueprint|mount)[ \t]*\(/g;
-const FROM_IMPORT = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]*(\([^)]*\)|(?:\\\r?\n|[^\n\\;(])+)/gm;
+const MOUNT_CALL = /(?<![\w.])([A-Za-z_][\w.]*)\.(include_router|register_blueprint|mount)[ \t]*\(/g;
+const FROM_IMPORT = /^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]*(\([^()]*\)|(?:\\\r?\n|[^\n\\;(])+)/gm;
 const MODULE_IMPORT = /^[ \t]*import[ \t]+([^\n;]+)/gm;
+const ROUTING_HINT =
+  /FastAPI|APIRouter|Flask|Blueprint|include_router|register_blueprint|@\w+\.(?:route|get|post|put|delete|patch|options|head)\b/;
+const NO_ROUTERS: PythonFile = { routers: new Map(), mounts: [], imports: [] };
 const READ_BATCH = 64;
 const MAX_REEXPORTS = 8;
 
 /**
  * The routers of a repository and how they are mounted into each other, across files. A prefix that is not a
- * literal (`prefix=settings.API`) counts as absent, so the route is still found by the rest of its path.
+ * literal (`prefix=settings.API`) counts as empty, so the route is still found by the rest of its path.
  */
 export async function loadPythonRouters(index: RouteIndex, paths: readonly string[]): Promise<PythonRouters> {
   const files = new Map<string, PythonFile>();
   for (let start = 0; start < paths.length; start += READ_BATCH) {
     const batch = new Set(paths.slice(start, start + READ_BATCH));
     for (const { path, source } of await readIndexedFiles(index, (path) => batch.has(path))) {
-      files.set(path, scanPythonFile(source));
+      // Scanning costs far more than reading, and most files of a large repository have no part in routing.
+      const relevant = path.endsWith("__init__.py") || ROUTING_HINT.test(source);
+      files.set(path, relevant ? scanPythonFile(source) : NO_ROUTERS);
     }
   }
 
@@ -69,24 +75,28 @@ export async function loadPythonRouters(index: RouteIndex, paths: readonly strin
     }
   }
 
-  const prefixesOf = (router: PythonRouter, seen: readonly PythonRouter[]): string[] => {
-    const mounted = mounts.get(router);
-    if (!mounted) return [router.prefix];
-    return [...new Set(mounted.flatMap(({ file, mount }) => {
+  const known = new Map<PythonRouter, string[]>();
+  const prefixesOf = (router: PythonRouter): string[] => {
+    const cached = known.get(router);
+    if (cached) return cached;
+    known.set(router, []); // a router mounted into itself adds nothing
+    const prefixes = new Set((mounts.get(router) ?? []).flatMap(({ file, mount }) => {
       const parent = resolveRouter(files, file, mount.parent, mount.position);
-      if (parent && (parent === router || seen.includes(parent))) return [];
       // Flask replaces the blueprint's own prefix with the one given at registration; FastAPI joins them.
       const own = mount.framework === "flask"
         ? mount.prefix ?? router.prefix
         : (mount.prefix ?? "") + router.prefix;
-      return (parent ? prefixesOf(parent, [...seen, router]) : [""]).map((prefix) => prefix + own);
-    }))];
+      return (parent ? prefixesOf(parent) : [""]).map((prefix) => prefix + own);
+    }));
+    const result = prefixes.size > 0 ? [...prefixes] : [router.prefix];
+    known.set(router, result);
+    return result;
   };
 
   return {
     lookup(file, name) {
       const router = resolveRouter(files, file, name, Infinity);
-      return router && { framework: router.framework, prefixes: prefixesOf(router, []) };
+      return router && { framework: router.framework, prefixes: prefixesOf(router) };
     },
   };
 }
@@ -100,9 +110,9 @@ function resolveRouter(
   const [head, ...rest] = expression.split(".");
   if (rest.length === 0 && scanned.routers.has(head!)) return scanned.routers.get(head!);
 
-  // The nearest import above, as each function of an app factory may import its own `bp`.
+  // The nearest visible import above, as each function of an app factory may import its own `bp`.
   const named = scanned.imports.filter((binding) => binding.name === head);
-  const binding = named.filter((candidate) => candidate.position < position).at(-1) ?? named[0];
+  const binding = named.filter((it) => it.position < position && position <= it.scopeEnd).at(-1) ?? named[0];
   if (!binding) return undefined;
   if (rest.length === 0) {
     if (binding.member === undefined) return undefined;
@@ -118,13 +128,13 @@ function findModule(
   files: ReadonlyMap<string, PythonFile>, importer: string, level: number, module: readonly string[],
 ): string | undefined {
   const directory = importer.split("/").slice(0, -1);
-  // An absolute import starts at the repository, at `src`, or at a directory above the importer (`backend/`).
+  // An absolute import starts at the repository, at `src`, or at the importer's directory or one above it.
   const roots = level > 0
     ? level - 1 <= directory.length ? [directory.slice(0, directory.length - (level - 1))] : []
     : [[], ["src"], ...directory.map((_, i) => directory.slice(0, directory.length - i))];
   for (const root of roots) {
     const path = [...root, ...module].join("/");
-    const found = [`${path}.py`, path === "" ? "__init__.py" : `${path}/__init__.py`].find((name) => files.has(name));
+    const found = [path === "" ? "__init__.py" : `${path}/__init__.py`, `${path}.py`].find((name) => files.has(name));
     if (found) return found;
   }
   return undefined;
@@ -168,13 +178,23 @@ function findMounts(text: string, code: string): RouterMount[] {
   return mounts;
 }
 
+/** An indented import is visible up to the next line that starts at the margin. */
+function scopeOf(code: string, match: RegExpExecArray): Pick<ImportBinding, "position" | "scopeEnd"> {
+  const position = match.index;
+  if (!/^[ \t]/.test(match[0])) return { position, scopeEnd: Infinity };
+  const margin = /\n[^\s)]/g;
+  margin.lastIndex = position + match[0].length;
+  return { position, scopeEnd: margin.exec(code)?.index ?? code.length };
+}
+
 function findImports(code: string): ImportBinding[] {
   const bindings: ImportBinding[] = [];
   for (const match of code.matchAll(FROM_IMPORT)) {
-    const module = match[2] ? match[2].split(".") : [];
-    for (const item of match[3]!.replace(/[()\\]/g, " ").split(",")) {
+    const level = match[1]!.search(/[^.]|$/);
+    const module = match[1]!.slice(level).split(".").filter(Boolean);
+    for (const item of match[2]!.replace(/[()\\]/g, " ").split(",")) {
       const [, member, alias] = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(item) ?? [];
-      if (member) bindings.push({ position: match.index, name: alias ?? member, level: match[1]!.length, module, member });
+      if (member) bindings.push({ ...scopeOf(code, match), name: alias ?? member, level, module, member });
     }
   }
   for (const match of code.matchAll(MODULE_IMPORT)) {
@@ -183,7 +203,7 @@ function findImports(code: string): ImportBinding[] {
       if (!path) continue;
       const module = path.split(".");
       // `import a.b` binds only `a`; `import a.b as c` binds the module itself.
-      bindings.push({ position: match.index, name: alias ?? module[0]!, level: 0, module: alias ? module : [module[0]!] });
+      bindings.push({ ...scopeOf(code, match), name: alias ?? module[0]!, level: 0, module: alias ? module : [module[0]!] });
     }
   }
   return bindings.sort((a, b) => a.position - b.position);
@@ -197,9 +217,10 @@ function readKeyword(args: readonly string[], name: string): string | undefined 
   return args.map((arg) => /^(\w+)\s*=(?!=)\s*([\s\S]*)$/.exec(arg)).find((match) => match?.[1] === name)?.[2];
 }
 
+/** Undefined when no path is given, "" when it is not a literal. */
 function readPath(value: string | undefined): string | undefined {
-  const literal = value && /^(['"])([^'"\\\n]*)\1$/.exec(value)?.[2];
-  if (literal === undefined || value === undefined) return undefined;
+  if (value === undefined) return undefined;
+  const literal = /^"([^"\\\n]*)"$/.exec(value)?.[1] ?? /^'([^'\\\n]*)'$/.exec(value)?.[1] ?? "";
   let end = literal.length;
   while (literal[end - 1] === "/") end--;
   return literal.slice(0, end);
