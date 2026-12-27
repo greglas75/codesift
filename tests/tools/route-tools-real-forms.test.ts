@@ -35,6 +35,12 @@ const spring = (body: string): Record<string, string> => ({
   "Users.kt": `@RestController\n// @RequestMapping("/old")\n@RequestMapping(path = "/users")\nclass Users {\n${body}\n}\n`,
 });
 
+const mountedApi: Record<string, string> = {
+  "backend/app/main.py": "from fastapi import FastAPI\nfrom app.api import (\n    api_router as api,  # all routes\n)\napp = FastAPI()\napp.include_router(api, prefix=\"/api\")\n",
+  "backend/app/api/__init__.py": "from fastapi import APIRouter\nfrom app.api import items\napi_router = APIRouter(prefix=\"/v1\")\napi_router.include_router(items.router, prefix=\"/items\", tags=[\"items\"])\n",
+  "backend/app/api/items.py": "from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get(\"/{id}\")\ndef item(id):\n    return id\n",
+};
+
 // Each row is a wrong answer trace_route gave: a commented-out route reported, or a real one missed.
 describe("trace_route real-world route forms", () => {
   it.each<[string, Record<string, string>, string, string[]]>([
@@ -79,6 +85,30 @@ describe("trace_route real-world route forms", () => {
     ["FastAPI prefix beside a misleading description and a nested router", {
       "api.py": 'from fastapi import APIRouter\nrouter = APIRouter(description="""say "hi" (now, prefix=\'/no\' """, prefix="/users/")\n\n@router.get("/me")\ndef me():\n    return 1\n\ndef make():\n    router = APIRouter(prefix="/other")\n    return router\n',
     }, "/users/me", ["me"]],
+    ["FastAPI router mounted with a prefix in another file", mountedApi, "/api/v1/items/{id}", ["item"]],
+    ["FastAPI mounted route asked for without the mount prefix", mountedApi, "/{id}", []],
+    ["FastAPI router mounted only in a docstring", {
+      "api.py": "from fastapi import APIRouter\nrouter = APIRouter()\n\ndef setup(app):\n    \"\"\"\n    app.include_router(router, prefix='/no')\n    \"\"\"\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/me", ["me"]],
+    ["FastAPI sub-application", {
+      "main.py": "from fastapi import FastAPI\napp = FastAPI()\nadmin = FastAPI()\napp.mount(\"/admin\", admin)\n\n@admin.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/admin/me", ["me"]],
+    ["Flask blueprint registered under a prefix that is not a literal", {
+      "web.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__, url_prefix=\"/auth\")\n\ndef setup(app):\n    app.register_blueprint(bp, url_prefix=settings.PREFIX)\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",
+    }, "/login", ["login"]],
+    ["Flask blueprint that another function imports under the same name", {
+      "app.py": "from cart import bp\n\ndef first(app):\n    from auth import bp\n    app.register_blueprint(bp, url_prefix=\"/a\")\n\ndef second(app):\n    app.register_blueprint(bp, url_prefix=\"/b\")\n",
+      "auth.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__)\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",
+      "cart.py": "from flask import Blueprint\nbp = Blueprint(\"cart\", __name__)\n\n@bp.route(\"/login\")\ndef cart_login():\n    return ''\n",
+    }, "/b/login", ["cart_login"]],
+    ["FastAPI router mounted into itself", {
+      "api.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/a\")\nrouter.include_router(router, prefix=\"/b\")\n\n@router.get(\"/me\")\ndef me():\n    return 1\n",
+    }, "/a/me", ["me"]],
+    ["Flask blueprint registered under a prefix that replaces its own", {
+      "backend/shop/__init__.py": "from flask import Flask\n\ndef create_app():\n    app = Flask(__name__)\n    from . import auth\n    from .cart import bp\n    app.register_blueprint(auth.bp, url_prefix=\"/account\")\n    app.register_blueprint(bp)\n    return app\n",
+      "backend/shop/auth.py": "from flask import Blueprint\nbp = Blueprint(\"auth\", __name__, url_prefix=\"/auth\")\n\n@bp.route(\"/login\")\ndef login():\n    return ''\n",
+      "backend/shop/cart.py": "from flask import Blueprint\nbp = Blueprint(\"cart\", __name__, url_prefix=\"/cart\")\n\n@bp.route(\"/login\")\ndef cart_login():\n    return ''\n",
+    }, "/account/login", ["login"]],
     ["Flask route under a Blueprint url_prefix", {
       "web.py": "from flask import Blueprint\nbp = Blueprint(\"admin\", __name__, url_prefix=\"/admin\")\n\n@bp.route(\"/users\")\ndef users():\n    return ''\n",
     }, "/admin/users", ["users"]],
@@ -114,6 +144,15 @@ describe("trace_route real-world route forms", () => {
       "All.kt": "@RestController\n@RequestMapping(\"/a\")\nclass A {\n  @GetMapping\n  fun list() = 1\n}\n\n@RestController\n@RequestMapping(\"/b\")\nclass B {\n  @GetMapping\n  fun list() = 2\n}\n",
     }, "/b");
     expect(result.handlers.map((h) => h.symbol.start_line)).toEqual([11]);
+  });
+
+  // Bug caught: a Flask app imported from another file was reported as FastAPI.
+  it("labels a verb route on an imported Flask app as Flask", async () => {
+    const result = await trace({
+      "web.py": "from flask import Flask\napp = Flask(__name__)\n",
+      "views.py": "from web import app\n\n@app.get(\"/me\")\ndef me():\n    return ''\n",
+    }, "/me");
+    expect(result.handlers.map((h) => h.framework)).toEqual(["flask"]);
   });
 
   // Bug caught: Flask's @app.get shortcut was reported as a FastAPI route.

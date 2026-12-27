@@ -1,8 +1,7 @@
 import { stripSource } from "../graph-tools.js";
 import { matchPath } from "../route-shared.js";
 import type { CodeSymbol } from "../../types.js";
-import { readIndexedFiles } from "./file-sources.js";
-import { findPythonRouters, type PythonRouter } from "./python-routers.js";
+import { loadPythonRouters, type PythonRouter, type PythonRouters } from "./python-routers.js";
 import { asRouteIndex, type RouteIndexInput } from "./route-index.js";
 import type { RouteHandler } from "./types.js";
 
@@ -31,6 +30,18 @@ type DecoratorParser = (decorator: string) => DecoratorRoute | null;
  * one read per RouteIndex serves both.
  */
 const pythonSymbolsByIndex = new WeakMap<object, Promise<CodeSymbol[]>>();
+const pythonRoutersByIndex = new WeakMap<object, Promise<PythonRouters>>();
+
+/** One load per RouteIndex; a failed one must not answer the next caller sharing it. */
+function loadOnce<T>(cache: WeakMap<object, Promise<T>>, index: object, load: () => Promise<T>): Promise<T> {
+  let loaded = cache.get(index);
+  if (!loaded) {
+    loaded = load();
+    cache.set(index, loaded);
+    loaded.catch(() => cache.delete(index));
+  }
+  return loaded;
+}
 
 async function findDecoratedPythonHandlers(
   input: RouteIndexInput,
@@ -46,15 +57,10 @@ async function findDecoratedPythonHandlers(
 
   // One read for every Python file's symbols (no source — decorators are not source), grouped back
   // by file so the walk keeps its order: files in index order, symbols in index order within each.
-  let read = pythonSymbolsByIndex.get(index);
-  if (!read) {
-    read = index.inFiles(pythonFiles.map((file) => file.path), false);
-    pythonSymbolsByIndex.set(index, read);
-    // A failed read must not answer the next caller sharing this RouteIndex.
-    read.catch(() => pythonSymbolsByIndex.delete(index));
-  }
+  const pythonPaths = pythonFiles.map((file) => file.path);
+  const symbols = await loadOnce(pythonSymbolsByIndex, index, () => index.inFiles(pythonPaths, false));
   const byFile = new Map<string, Array<{ symbol: CodeSymbol; route: DecoratorRoute }>>();
-  for (const symbol of await read) {
+  for (const symbol of symbols) {
     for (const decorator of symbol.decorators ?? []) {
       const route = parseDecorator(decorator);
       if (!route) continue;
@@ -63,18 +69,16 @@ async function findDecoratedPythonHandlers(
       else byFile.set(symbol.file, [{ symbol, route }]);
     }
   }
-  // Only files with routes are read: the prefix and the framework stand where the router is created.
-  const routersByFile = new Map<string, Map<string, PythonRouter>>();
-  for (const { path, source } of await readIndexedFiles(index, (path) => byFile.has(path))) {
-    routersByFile.set(path, findPythonRouters(source));
-  }
+  if (byFile.size === 0) return handlers;
+  const routers = await loadOnce(pythonRoutersByIndex, index, () => loadPythonRouters(index, pythonPaths));
 
   for (const file of pythonFiles) {
     for (const { symbol, route } of byFile.get(file.path) ?? []) {
-      const router = routersByFile.get(file.path)?.get(route.receiver);
-      // Flask has @app.get too, so both parsers match it. A router created elsewhere stays unknown.
+      const router = routers.lookup(file.path, route.receiver);
+      // Flask has @app.get too, so both parsers match it. A router that cannot be found is FastAPI's.
       if (route.verb && (router?.framework ?? "fastapi") !== route.handler.framework) continue;
-      if (!matchPath((router?.prefix ?? "") + route.routePath, searchPath)) continue;
+      const prefixes = router?.prefixes ?? [""];
+      if (!prefixes.some((prefix) => matchPath(prefix + route.routePath, searchPath))) continue;
       handlers.push({
         symbol: stripSource(symbol),
         file: file.path,
