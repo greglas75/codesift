@@ -50,7 +50,7 @@ export async function findNextJSHandlers(input: RouteIndexInput, searchPath: str
     // `(.*?)/route.` required at least one segment between `app/` and the file, so the ROOT route
     // `app/route.ts` — a real and common Next.js route for `/` — could never match. The segment
     // group is now optional, and an absent group means the root path.
-    const routeMatch = /app\/(?:(.*)\/)?route\.[jt]sx?$/.exec(file.path);
+    const routeMatch = /(?:^|\/)app\/(?:(.*)\/)?route\.[jt]sx?$/.exec(file.path);
     if (!routeMatch) continue;
     const routePath = (routeMatch[1] ?? "").replace(/\([^)]+\)\/?/g, "");
     if (matchPath(routePath, normalizedSearch)) {

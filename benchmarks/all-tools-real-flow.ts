@@ -44,7 +44,7 @@ import {
   formatCallTree, formatTraceRoute, formatKnowledgeMap, formatImpactAnalysis, formatDiffOutline, formatChangedSymbols,
   formatConversations, formatSecrets,
 } from "../src/formatters.js";
-import { formatSymbolCompact, formatSymbolsCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
+import { formatSymbolCompact, formatRefsCompact, formatBundleCompact } from "../src/tools/symbol-tools.js";
 
 type RepoDef = { id: string; root: string; label: string };
 
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
         const sr = await searchSymbols(repo.id, "create", { top_k: 5, kind: "function", include_source: false, detail_level: "compact" });
         const ids = sr.map(r => r.symbol.id);
         let tok = 0;
-        if (ids.length > 0) { const syms = await getSymbols(repo.id, ids); tok = tokStr(formatSymbolsCompact(syms)); }
+        if (ids.length > 0) { const syms = await getSymbols(repo.id, ids); tok = tokStr(syms.map(formatSymbolCompact).join("\n\n")); }
         return { tok, ms: Math.round(performance.now()-t) };
       },
     );

@@ -405,8 +405,8 @@ describe("index-store", () => {
       // v3.0.0: Tasks 7-12 of TS extractor expansion — heritage, generics,
       // enum members, is_async, modifiers, namespace/ambient, anon defaults,
       // AST import-graph branch + tsconfig paths.
-      expect(EXTRACTOR_VERSIONS.typescript).toBe("3.0.0");
-      expect(EXTRACTOR_VERSIONS.javascript).toBe("1.0.0");
+      expect(EXTRACTOR_VERSIONS.typescript).toBe("3.1.0");
+      expect(EXTRACTOR_VERSIONS.javascript).toBe("1.1.0");
       // Index written by older code (no typescript field) WITH typescript
       // files must trigger cache miss — symbols were extracted by the old
       // extractor and are genuinely stale.
@@ -415,6 +415,20 @@ describe("index-store", () => {
         files: [makeFile("src/a.ts", "typescript")],
       });
       expect(isExtractorVersionCurrent(index, { ...EXTRACTOR_VERSIONS })).toBe(false);
+    });
+
+    // Go, Markdown, SQL and others got their version entry long after they were indexed. Reading the
+    // missing key as a mismatch would turn nearly every index on a machine stale on upgrade.
+    it("accepts an index from before its language had a version entry, until that entry is bumped", async () => {
+      const { collectExtractorVersionMismatches } = await import("../../src/storage/index-store.js");
+      const { EXTRACTOR_VERSIONS } = await import("../../src/tools/index-shared.js");
+      const index = makeIndex({
+        extractor_version: { typescript: EXTRACTOR_VERSIONS.typescript },
+        files: [makeFile("a.go", "go"), makeFile("README.md", "markdown"), makeFile("m.sql", "sql-jinja")],
+      });
+      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS })).toEqual([]);
+      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS, sql: "2.0.0" }))
+        .toEqual([{ language: "sql", expected: "2.0.0", actual: "1.0.0" }]);
     });
 
     it("loadIndexOrStale flags stale when an indexed language drifts versions", async () => {

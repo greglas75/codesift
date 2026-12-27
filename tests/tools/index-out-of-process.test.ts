@@ -15,8 +15,12 @@ import { indexFolder, getCodeIndex } from "../../src/tools/index-tools.js";
 import { codeIndexes } from "../../src/tools/index-tools/state.js";
 import {
   enableOutOfProcessIndexing,
+  runEmbeddingChildProcess,
+  runIndexChild,
   shouldIndexOutOfProcess,
+  type IndexChildRequest,
 } from "../../src/tools/index-tools/out-of-process.js";
+import { INDEX_CHILD_RESULT_MARKER } from "../../src/cli/embed-child-marker.js";
 import type { CodeIndex } from "../../src/types.js";
 
 const CHILD_TIMEOUT_MS = 90_000;
@@ -180,5 +184,48 @@ describe("indexFolder out of process", () => {
     process.env["CODESIFT_INDEX_OUT_OF_PROCESS"] = "1";
     const child = await outcome();
     expect(child).toBe(inproc);
+  }, CHILD_TIMEOUT_MS);
+
+  it("names a request the child refused", async () => {
+    const request = { path: 5, options: {} } as unknown as IndexChildRequest;
+    await expect(runIndexChild(request)).rejects.toThrow("index-child: bad request (missing path)");
+  }, CHILD_TIMEOUT_MS);
+
+  /** Runs `body` inside every node process `run` starts, before that process does anything else. */
+  async function withSabotagedChild<T>(body: string, run: () => Promise<T>): Promise<T> {
+    const preload = join(scratch, "sabotage.cjs");
+    await writeFile(preload, body);
+    const saved = process.env["NODE_OPTIONS"];
+    process.env["NODE_OPTIONS"] = `--require ${JSON.stringify(preload)}`;
+    try {
+      return await run();
+    } finally {
+      if (saved === undefined) delete process.env["NODE_OPTIONS"];
+      else process.env["NODE_OPTIONS"] = saved;
+    }
+  }
+
+  // An exit code proves nothing here (the orphan guard exits 0 without a result), so each of these
+  // has to fail by name instead of being adopted as an index.
+  it.each([
+    [
+      "a crash, with the child's last words",
+      `require("node:fs").writeSync(2, "simulated crash\\n"); process.kill(process.pid, "SIGKILL");`,
+      /exited \(SIGKILL\) without a result — last stderr: .*simulated crash/,
+    ],
+    ["a clean exit without a result", "process.exit(0);", /exited \(0\) without a result/],
+    [
+      "a result without the fields the daemon adopts",
+      `require("node:fs").writeSync(1, ${JSON.stringify(`${INDEX_CHILD_RESULT_MARKER}{"result":{"repo":"r"}}\n`)}); process.exit(0);`,
+      /returned a malformed result/,
+    ],
+  ])("fails the run on %s", async (_case, body, message) => {
+    const request = { path: join(scratch, "sabotaged"), options: {} };
+    await expect(withSabotagedChild(body, () => runIndexChild(request))).rejects.toThrow(message);
+  }, CHILD_TIMEOUT_MS);
+
+  it("reports an embedding child that exits 0 without its marker as failed", async () => {
+    const run = () => runEmbeddingChildProcess("local/x", scratch, join(scratch, "x.index.json"));
+    expect(await withSabotagedChild("process.exit(0);", run)).toBe(false);
   }, CHILD_TIMEOUT_MS);
 });

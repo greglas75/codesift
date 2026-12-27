@@ -4,8 +4,8 @@ import type { CodeIndex } from "../../src/types.js";
 // Converted tools read through the narrow accessors (ADR-004 stage 2); the helper derives them all
 // from this one getCodeIndex stub so the fixture cannot drift between shapes.
 vi.mock("../../src/tools/index-tools.js", async () => {
-  const { narrowIndexMock } = await import("../helpers/narrow-index-mock.js");
-  return narrowIndexMock(vi.fn());
+  const { withDerivedIndexAccessors } = await import("../helpers/index-accessors-from-fixture.js");
+  return withDerivedIndexAccessors({ getCodeIndex: vi.fn() });
 });
 
 // Mock execFileSync to avoid requiring ruff installation

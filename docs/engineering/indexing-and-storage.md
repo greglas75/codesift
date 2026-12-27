@@ -179,6 +179,18 @@ present**, because an absent field is indistinguishable from "nobody checked". W
 tool output is **prefixed** with an `AMBIGUOUS ID —` banner naming the candidates: the handlers
 return text, so a signal that lives only in the typed result informs nothing.
 
+## A `SymbolQuery` has one in-memory answer, and the SQL must match it (2026-12-25)
+
+`filterBySymbolQuery` (`storage/narrow-filters.ts`) serves the resident index and the JSON backend; the
+SQL is `buildPredicate` in `sqlite/queries.ts` and its copy in `store.rs`. A new predicate goes into all
+of them, or one path returns more rows than asked for without an error.
+
+**More than 900 ids** do not fit one statement. Answering chunk by chunk returned rows in the order the
+ids were asked for, so `limit` kept other symbols than the in-memory filter, and an id repeated in two
+chunks came back twice. `streamManyIds` reads the matching rowids first, then the rows in rowid order.
+It is TypeScript also with the Rust store loaded; the id chunking still in `store.rs` is unreachable
+from the tools.
+
 ## The import graph knew only `import` statements (2026-09-06)
 
 `extractTypeScriptImports` walked `import_statement` and `export_statement` and nothing else, and it
@@ -208,6 +220,39 @@ Three decisions worth keeping:
 The `.js`/`.jsx` path still goes through the regex collector, which catches `import()`/`require()`
 but not mocks. `FORMAT_VERSION` in `edge-cache.ts` is bumped to 2 so existing caches rebuild rather
 than replay the old, smaller call list.
+
+## An extractor version bump did not reach unchanged files (2026-12-25)
+
+`index_folder` reuses a file's stored symbols while its mtime (or sha1) is unchanged, and stamps the
+CURRENT `EXTRACTOR_VERSIONS` on the index it writes. Together that meant a bump was recorded without
+being applied: `getCodeIndex` reported the index stale, the caller ran `index_folder`, every unchanged
+file kept the old extractor's symbols, and the new stamp hid it from then on.
+
+- `snapshot-reuse.ts` now refuses reuse for a language whose stored version differs. A framework key
+  (`react`, `hono`, …) names no file language, so its bump re-extracts everything; `monorepo` does not,
+  because workspaces are resolved on every run.
+- A scoped or capped run saves files it did not walk. Those from an older extractor are marked `stale`,
+  so the next walk that reaches them parses them.
+- **Giving an existing language its first version entry must not invalidate anything.** A missing key on
+  an index that holds the language reads as a mismatch, and nearly every index holds Markdown. Add the
+  language to `VERSIONED_LATER` (`storage/index-version.ts`): its absence then means 1.0.0, and the first
+  real bump works as usual. A language added together with its extractor needs no entry there.
+- `tsx`, `sql-jinja` and `gradle-kts` files follow the `typescript`, `sql` and `kotlin` keys.
+
+The hash snapshot is discarded when the index was written after it (any watcher edit does that). This
+does not cause a full re-parse: unchanged files are still reused by mtime and only hashed again. The
+snapshot cannot be carried forward safely, because its shas are not tied to the content an incremental
+write parsed.
+
+## A file could be indexed with no symbols when parsers started together (2026-12-25)
+
+`Parser.init()` of web-tree-sitter does not share a start in progress: overlapping calls each instantiate
+the WASM runtime, and the last to finish replaces the module-wide one. A parser created before that then
+parses against a runtime that does not hold its grammar, and returns a null or empty tree without an
+error, so the file was stored with zero symbols and nothing was logged. Files are parsed in parallel, so
+this could hit the first batch of any process (or pool worker) that parses through WASM. It explains the
+one-off miss in `pattern-execution-regressions`. Start the runtime only through `initParser()`, which
+keeps one shared promise; `tests/parser/parser-concurrent-init.test.ts` reproduces the overlap.
 
 ## Storage hygiene
 

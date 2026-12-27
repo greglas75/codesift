@@ -53,7 +53,7 @@ import {
   findSymbolsByRequestedIdsSqlite,
   findSymbolsInFilesSqlite,
 } from "./sqlite/narrow-queries.js";
-import { filterByFiles, filterByRequestedIds, symbolMatchesScanPredicates } from "./narrow-filters.js";
+import { filterByFiles, filterByRequestedIds, filterBySymbolQuery } from "./narrow-filters.js";
 import { awaitExternalWriter } from "./external-writers.js";
 export {
   getIndexCacheBytesForTesting,
@@ -174,7 +174,7 @@ export async function findSymbols(
   warnIfRollbackIsStale(indexPath);
   const index = await loadJsonIndex(indexPath);
   if (index === null) return [];
-  return applySymbolQuery(index.symbols, query);
+  return filterBySymbolQuery(index.symbols, query);
 }
 
 /**
@@ -256,7 +256,7 @@ export async function streamSymbols(
   if (index === null) return;
   // One batch on JSON: the whole document is already parsed, so paging it would add ceremony
   // without removing a single byte from memory. Parity, not a speedup — same contract as above.
-  await onBatch(applySymbolQuery(index.symbols, query));
+  await onBatch(filterBySymbolQuery(index.symbols, query));
 }
 
 /**
@@ -282,39 +282,6 @@ export async function getIndexMeta(indexPath: string): Promise<IndexMeta | null>
     symbolCount: index.symbols.length,
     fileCount: index.files.length,
   };
-}
-
-/**
- * The JSON backend's equivalent of the WHERE clause.
- *
- * Kept beside the SQL rather than in the query module so the two shapes are read together: any
- * predicate added to `SymbolQuery` has to be answered here as well, or the JSON backend silently
- * ignores it and returns MORE rows than asked for — a filter that fails open.
- *
- * `withSource: false` deletes the key rather than setting it to undefined, matching what the SQL
- * projection produces. A symbol carrying `source: undefined` is indistinguishable from one whose
- * source is genuinely absent, and callers would read that as a fact about the code.
- */
-function applySymbolQuery(symbols: CodeSymbol[], query: SymbolQuery): CodeSymbol[] {
-  const ids = query.ids === undefined ? null : new Set(query.ids);
-  const out: CodeSymbol[] = [];
-  for (const symbol of symbols) {
-    if (query.limit !== undefined && out.length >= query.limit) break;
-    if (query.file !== undefined && symbol.file !== query.file) continue;
-    if (query.name !== undefined && symbol.name !== query.name) continue;
-    if (query.namePrefix !== undefined && !symbol.name.startsWith(query.namePrefix)) continue;
-    if (query.kind !== undefined && symbol.kind !== query.kind) continue;
-    if (query.parent !== undefined && symbol.parent !== query.parent) continue;
-    if (ids !== null && !ids.has(symbol.id)) continue;
-    if (!symbolMatchesScanPredicates(symbol, query)) continue;
-    if (query.withSource) {
-      out.push(symbol);
-    } else {
-      const { source: _dropped, ...rest } = symbol;
-      out.push(rest as CodeSymbol);
-    }
-  }
-  return out;
 }
 
 /**

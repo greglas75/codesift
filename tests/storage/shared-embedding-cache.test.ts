@@ -8,7 +8,7 @@ import {
   contentKey,
   loadSharedCache,
   appendSharedCache,
-  _resetSharedCacheForTests,
+  resetSharedCacheForTesting,
 } from "../../src/storage/shared-embedding-cache.js";
 
 /**
@@ -43,12 +43,12 @@ function corpus(size: number): Map<string, string> {
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "cs-shared-emb-"));
   process.env["CODESIFT_DATA_DIR"] = dataDir;
-  _resetSharedCacheForTests();
+  resetSharedCacheForTesting();
   calls = 0;
 });
 
 afterEach(async () => {
-  _resetSharedCacheForTests();
+  resetSharedCacheForTesting();
   await rm(dataDir, { recursive: true, force: true });
 });
 
@@ -108,7 +108,7 @@ describe("embeddings are shared across repositories by content", () => {
     appendSharedCache([{ key: contentKey(MODEL.model, MODEL.dimensions, "x"), vec: new Float32Array([1, 2, 3, 4]) }]);
     const { appendFileSync } = await import("node:fs");
     appendFileSync(join(dataDir, "shared-embeddings.v1.ndjson"), "{not json\n", "utf-8");
-    _resetSharedCacheForTests();
+    resetSharedCacheForTesting();
 
     const cache = await loadSharedCache();
     expect(cache.size).toBe(1); // the good line survived, the bad one was skipped

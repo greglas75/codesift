@@ -98,11 +98,11 @@ export function findNestClassRanges(source: string): NestClassRange[] {
   return ranges;
 }
 
-export function findNestMethodAfter(
-  source: string,
-  position: number,
-): NestMethodMatch | undefined {
-  const masked = maskNestSource(source);
+/**
+ * Offset of the first code after `position` that is not a decorator, on a MASKED source (comments
+ * are blanks there, so they are skipped too). Undefined when a decorator's arguments never close.
+ */
+export function skipNestDecorators(masked: string, position: number): number | undefined {
   let cursor = position;
   const skipWhitespace = (): void => {
     while (cursor < masked.length && /\s/.test(masked[cursor]!)) cursor++;
@@ -125,6 +125,19 @@ export function findNestMethodAfter(
     }
     skipWhitespace();
   }
+  return cursor;
+}
+
+export function findNestMethodAfter(
+  source: string,
+  position: number,
+): NestMethodMatch | undefined {
+  const masked = maskNestSource(source);
+  let cursor = skipNestDecorators(masked, position);
+  if (cursor === undefined) return undefined;
+  const skipWhitespace = (): void => {
+    while (cursor! < masked.length && /\s/.test(masked[cursor!]!)) cursor!++;
+  };
 
   const method = /^(?:(?:public|private|protected|static|abstract|readonly|override)\s+)*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*/.exec(
     masked.slice(cursor),
@@ -281,6 +294,18 @@ export function stripLeadingNestComments(value: string): string {
     /^\s*(?:(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))\s*)*/,
     "",
   );
+}
+
+/** Source text of a top-level property of an object literal; nested objects and string contents are not searched. */
+export function findNestObjectProperty(objectSource: string, property: string): string | undefined {
+  const trimmed = stripLeadingNestComments(objectSource).trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  const named = new RegExp(`^["']?${property}["']?\\s*:\\s*([\\s\\S]+)$`);
+  for (const part of splitTopLevelNestArguments(trimmed.slice(1, trimmed.lastIndexOf("}")))) {
+    const value = named.exec(stripLeadingNestComments(part))?.[1];
+    if (value) return value;
+  }
+  return undefined;
 }
 
 export function findTopLevelStringProperty(

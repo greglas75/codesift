@@ -73,10 +73,41 @@ export function localEmbeddingsDisabled(): boolean {
  */
 function scaledCacheBudgetMb(divisor: number, cap: number): number {
   const total = totalmem();
+  // Inclusive boundaries: a 16 GB machine reports ~16·GiB, and it must get the small budget, not the
+  // next tier up.
   if (total <= 16 * GIB) return 256;
   if (total <= 32 * GIB) return 512;
   const totalMb = total / (1024 * 1024);
   return Math.min(cap, Math.max(1024, Math.floor(totalMb / divisor)));
+}
+
+/**
+ * A resident-cache budget in bytes: `envVar` (in MB) when it is a positive number, else the RAM-scaled
+ * default. The caches differ only in their share of RAM (`1/divisor`) and their cap.
+ */
+function cacheBudgetBytes(envVar: string, divisor: number, capMb: number): number {
+  const raw = process.env[envVar];
+  const n = raw ? parseInt(raw, 10) : NaN;
+  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
+  return scaledCacheBudgetMb(divisor, capMb) * 1024 * 1024;
+}
+
+/**
+ * Budget for the Rust call graphs `graph-native.ts` keeps resident. They live outside the V8 heap, so
+ * nothing else bounds them: a count cap of four let two graphs of one 1.4M-symbol repo (tests in and
+ * out) hold 6.6 GB on 2026-10-10, half the daemon's RSS. The most recently used graph is always kept.
+ */
+export function callGraphCacheBudgetBytes(): number {
+  return cacheBudgetBytes("CODESIFT_MAX_CALL_GRAPH_CACHE_MB", 32, 8192);
+}
+
+/**
+ * Resident budget for native vector sets (ADR-006 stage 11): vectors in Rust memory, which V8 cannot
+ * see. Sized like the call graph rather than the embedding cache: one rdesigner worktree is 463k ×
+ * 768 floats = 1.42 GB, more than the embedding budget lets the TypeScript fallback hold.
+ */
+export function vectorCacheBudgetBytes(): number {
+  return cacheBudgetBytes("CODESIFT_MAX_VECTOR_CACHE_MB", 32, 8192);
 }
 
 /**
@@ -86,37 +117,8 @@ function scaledCacheBudgetMb(divisor: number, cap: number): number {
  * else. This is pure eviction pressure — semantic search still works, it just
  * keeps fewer repos resident.
  */
-/**
- * Budget for the Rust call graphs `graph-native.ts` keeps resident. They live outside the V8 heap, so
- * nothing else bounds them: a count cap of four let two graphs of one 1.4M-symbol repo (tests in and
- * out) hold 6.6 GB on 2026-10-10, half the daemon's RSS. The most recently used graph is always kept.
- */
-export function callGraphCacheBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_CALL_GRAPH_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
-}
-
-/**
- * Resident budget for native vector sets (ADR-006 stage 11): vectors in Rust memory, which V8 cannot
- * see. Sized like the call graph rather than the embedding cache: one rdesigner worktree is 463k ×
- * 768 floats = 1.42 GB, more than the embedding budget lets the TypeScript fallback hold.
- */
-export function vectorCacheBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_VECTOR_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
-}
-
 export function embeddingMemBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_EMBEDDING_MEM_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
-  // Inclusive boundaries: a 16 GB machine reports ~16·GiB, and it must get the
-  // small budget, not the next tier up.
-  return scaledCacheBudgetMb(64, 4096) * 1024 * 1024;
+  return cacheBudgetBytes("CODESIFT_MAX_EMBEDDING_MEM_MB", 64, 4096);
 }
 
 /**
@@ -132,12 +134,42 @@ export function embeddingMemBudgetBytes(): number {
  * two now agree. A repo evicted here is re-read, not lost.
  */
 export function indexCacheMemBudgetBytes(): number {
-  const raw = process.env["CODESIFT_MAX_INDEX_CACHE_MB"];
-  const n = raw ? parseInt(raw, 10) : NaN;
-  if (!Number.isNaN(n) && n > 0) return n * 1024 * 1024;
   // A larger share than embeddings: this is the cache whose miss costs a cold
   // index load, i.e. the one a client can time out on.
-  return scaledCacheBudgetMb(32, 8192) * 1024 * 1024;
+  return cacheBudgetBytes("CODESIFT_MAX_INDEX_CACHE_MB", 32, 8192);
+}
+
+// The former 90 s default cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX:
+// the default is what bounds a stuck call; whole-repo analyses get LONG_ANALYSIS_TIMEOUT_MS (the cap).
+const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
+
+/**
+ * Upper bound on any timeout budget (10 min). setTimeout's delay is a SIGNED
+ * 32-bit int: anything above 2_147_483_647 overflows and Node fires the timer
+ * after ~1ms (with a TimeoutOverflowWarning) — i.e. an unclamped
+ * CODESIFT_TOOL_TIMEOUT_MS=2147483648 (or a fat-fingered per-tool timeoutMs)
+ * would make EVERY non-exempt tool return `timed_out` instantly. Clamping both
+ * inputs makes that unrepresentable.
+ */
+const MAX_TOOL_TIMEOUT_MS = 600_000;
+
+/** Client-facing timeout budget: the tool's own `timeoutMs`, else CODESIFT_TOOL_TIMEOUT_MS, else 300 s. */
+export function toolTimeoutBudgetMs(perToolMs?: number): number {
+  if (perToolMs !== undefined && perToolMs > 0) return Math.min(perToolMs, MAX_TOOL_TIMEOUT_MS);
+  const env = Number(process.env["CODESIFT_TOOL_TIMEOUT_MS"]);
+  return Number.isFinite(env) && env > 0 ? Math.min(env, MAX_TOOL_TIMEOUT_MS) : DEFAULT_TOOL_TIMEOUT_MS;
+}
+
+function dataDirFromEnv(): string {
+  return process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
+}
+
+/**
+ * `loadConfig().registryPath` without the config cache, for the synchronous hot paths that must
+ * follow CODESIFT_DATA_DIR even when it is set after the first loadConfig().
+ */
+export function registryPathFromEnv(): string {
+  return join(dataDirFromEnv(), "registry.json");
 }
 
 export interface Config {
@@ -191,7 +223,7 @@ let cachedConfig: Config | null = null;
 
 export function loadConfig(): Config {
   if (cachedConfig) return cachedConfig;
-  const dataDir = process.env["CODESIFT_DATA_DIR"] ?? join(homedir(), ".codesift");
+  const dataDir = dataDirFromEnv();
 
   const voyageApiKey = process.env["CODESIFT_VOYAGE_API_KEY"] ?? null;
   const openaiApiKey = process.env["CODESIFT_OPENAI_API_KEY"] ?? null;
@@ -218,7 +250,7 @@ export function loadConfig(): Config {
 
   cachedConfig = {
     dataDir,
-    registryPath: join(dataDir, "registry.json"),
+    registryPath: registryPathFromEnv(),
 
     watchDebounceMs: parseIntEnv("CODESIFT_WATCH_DEBOUNCE_MS", 500),
 

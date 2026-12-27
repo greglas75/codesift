@@ -26,8 +26,8 @@ async function fresh() {
 
 /** Write n distinct vectors through the real writer, so the file is exactly what production makes. */
 async function seed(n: number): Promise<string[]> {
-  const { appendSharedCache, contentKey, _resetSharedCacheForTests } = await fresh();
-  _resetSharedCacheForTests();
+  const { appendSharedCache, contentKey, resetSharedCacheForTesting } = await fresh();
+  resetSharedCacheForTesting();
   const keys: string[] = [];
   const entries = [];
   for (let i = 0; i < n; i++) {

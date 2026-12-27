@@ -80,6 +80,9 @@ export function getSignature(
   source: string,
 ): string | undefined {
   const params = node.childForFieldName("parameters");
+  // `x => x` has a single bare `parameter` and no list: render it as `(x)`.
+  const bare = params ? null : node.childForFieldName("parameter");
+  if (bare) return `(${source.slice(bare.startIndex, bare.endIndex)})`;
   if (!params) return undefined;
 
   let sig = "";

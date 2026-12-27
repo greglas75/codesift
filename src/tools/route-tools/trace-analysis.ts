@@ -31,7 +31,9 @@ export function findDbCalls(symbols: CodeSymbol[]): DbCall[] {
       symbol_name: symbol.name,
       file: symbol.file,
       line: symbol.start_line,
-      operation: match[0],
+      // Multi-line matches (an Exposed `transaction { … }` block) broke the Mermaid diagram and
+      // the one-row-per-call text formats.
+      operation: match[0].replace(/\s+/g, " "),
     });
   }
   return calls;

@@ -59,6 +59,6 @@ export function getAnonId(): string {
 }
 
 /** Test-only: drop the in-process cache. */
-export function _resetAnonIdCacheForTests(): void {
+export function resetAnonIdCacheForTesting(): void {
   cached = null;
 }

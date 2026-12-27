@@ -3,6 +3,7 @@ import { bm25CacheBudgetBytes, bm25FootprintBytes, type BM25Index } from "../../
 import type { CodeIndex } from "../../types.js";
 import { indexFootprintBytes } from "../../storage/index-footprint.js";
 import { indexCacheMemBudgetBytes } from "../../config.js";
+import { evictOverBudget } from "../../utils/cache-budget.js";
 import { markNativeVectorFilesStale, releaseNativeVectors } from "../../search/native-vectors.js";
 
 export const activeWatchers = new Map<string, FSWatcher>();
@@ -28,7 +29,7 @@ export const bm25Indexes = new Map<string, BM25Index>();
 export function rememberBM25Index(repoName: string, index: BM25Index): void {
   bm25Indexes.delete(repoName);
   bm25Indexes.set(repoName, index);
-  evictBM25OverBudget(repoName);
+  evictOverBudget(bm25Indexes, bm25FootprintBytes, bm25CacheBudgetBytes());
 }
 
 /** Mark an entry as most-recently-used, so eviction drops cold repos rather than merely old ones. */
@@ -38,23 +39,6 @@ export function touchBM25Index(repoName: string): void {
   bm25Indexes.delete(repoName);
   bm25Indexes.set(repoName, existing);
 }
-
-function evictBM25OverBudget(pinned: string): void {
-  const budget = bm25CacheBudgetBytes();
-  let total = 0;
-  for (const index of bm25Indexes.values()) total += bm25FootprintBytes(index);
-  if (total <= budget) return;
-
-  for (const [name, index] of bm25Indexes) {
-    if (total <= budget) break;
-    // Never evict the repo being served, even when it alone exceeds the budget — otherwise every
-    // call into a large repository would rebuild and immediately discard its own index.
-    if (name === pinned) continue;
-    total -= bm25FootprintBytes(index);
-    bm25Indexes.delete(name);
-  }
-}
-
 
 export const codeIndexes = new Map<string, CodeIndex>();
 
@@ -72,14 +56,7 @@ export const codeIndexes = new Map<string, CodeIndex>();
 export function rememberCodeIndex(repoName: string, index: CodeIndex): void {
   codeIndexes.delete(repoName);
   codeIndexes.set(repoName, index);
-  const budget = indexCacheMemBudgetBytes();
-  let total = 0;
-  for (const cached of codeIndexes.values()) total += indexFootprintBytes(cached);
-  while (codeIndexes.size > 1 && total > budget) {
-    const oldest = codeIndexes.keys().next().value!;
-    total -= indexFootprintBytes(codeIndexes.get(oldest)!);
-    codeIndexes.delete(oldest);
-  }
+  evictOverBudget(codeIndexes, indexFootprintBytes, indexCacheMemBudgetBytes());
 }
 
 /** Mark an index as just used, so budget eviction takes the stalest one first. */

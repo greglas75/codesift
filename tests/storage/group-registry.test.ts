@@ -6,7 +6,7 @@ import {
   removeGroup,
   getGroupRegistryPath,
 } from "../../src/storage/group-registry.js";
-import { mkdtemp, rm, writeFile, chmod, } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, chmod, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
@@ -194,6 +194,14 @@ describe("group-registry", () => {
       const group = await getGroup(registryPath, "nodesc");
       expect(group).not.toBeNull();
       expect("description" in group!).toBe(false);
+    });
+
+    // Bug it catches: an unreadable registry was answered as "no such group" / "no groups", so the
+    // cross-repo tools told the user to create a group that exists.
+    it("getGroup and listGroups reject when the registry exists but cannot be read", async () => {
+      await mkdir(registryPath); // EISDIR: fails for root too, unlike a chmod
+      await expect(getGroup(registryPath, "any")).rejects.toThrow(/EISDIR/);
+      await expect(listGroups(registryPath)).rejects.toThrow(/EISDIR/);
     });
 
     // -----------------------------------------------------------------------

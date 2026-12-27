@@ -20,7 +20,6 @@ export {
   getContextBundle,
   formatRefsCompact,
   formatSymbolCompact,
-  formatSymbolsCompact,
   formatBundleCompact,
   traceCallChain,
   traceComponentTree,

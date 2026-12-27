@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { atomicWriteFile } from "./_shared.js";
+import { indexArtifactPath } from "./index-paths.js";
 
 /**
  * Persistent knowledge graph — caches symbol relationships (import edges,
@@ -33,7 +34,7 @@ export interface PersistentGraph {
  * {hash}.index.json → {hash}.graph.json
  */
 export function getGraphPath(indexPath: string): string {
-  return indexPath.replace(/\.index\.json$/, ".graph.json");
+  return indexArtifactPath(indexPath, ".graph.json");
 }
 
 /** Simple FNV-1a hash for content-change detection. */

@@ -3,8 +3,8 @@ export {
   indexConversations,
   installSessionEndHook,
 } from "./conversation-index-tools.js";
+export { findConversationsForSymbol } from "./conversation-symbol-lookup.js";
 export {
-  findConversationsForSymbol,
   searchAllConversations,
   searchConversations,
 } from "./conversation-search-tools.js";
@@ -18,8 +18,5 @@ export {
   getClaudeConversationProjectPath,
 } from "./conversation-paths.js";
 export type { IndexConversationsResult } from "./conversation-index-tools.js";
-export type {
-  ConversationSearchResult,
-  FindConversationsForSymbolResult,
-  SearchConversationsResult,
-} from "./conversation-search-tools.js";
+export type { ConversationSearchResult, SearchConversationsResult } from "./conversation-search-results.js";
+export type { FindConversationsForSymbolResult } from "./conversation-symbol-lookup.js";

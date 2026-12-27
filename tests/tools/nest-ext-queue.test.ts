@@ -241,4 +241,24 @@ class SecondProducer { constructor(@InjectQueue('second') queue: Queue) {} }
     ]);
     expect(result.truncated).toBe(true);
   });
+
+  // Short enough to finish on a backtracking regex (seconds), long enough to fail the bound there.
+  it.each([
+    ["a slash divider", "/".repeat(44) + "\n"],
+    ["a run of block comments", "/**/".repeat(30)],
+  ])("does not backtrack exponentially on %s before an operand", async (_name, filler) => {
+    await writeFile(join(tmpRoot, "src/jobs/divider.processor.ts"), `
+@Processor('mail' ${filler} + SUFFIX)
+class DividerProcessor {}
+`);
+    mockedGetCodeIndex.mockResolvedValue(
+      mockIndexWithRoot(tmpRoot, ["src/jobs/divider.processor.ts"]),
+    );
+
+    const started = performance.now();
+    const result = await nestQueueMap("test-repo");
+
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.processors[0]!.queue_name).toBe("default");
+  });
 });

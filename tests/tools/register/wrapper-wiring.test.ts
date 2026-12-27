@@ -7,12 +7,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   registerToolDefinition,
   resetToolRegistrationContext,
-  getRepoIndexVersion,
-  getRepoGitVersion,
-  getRepoVersionToken,
   toolTimeoutMs,
   TIMEOUT_EXEMPT_TOOLS,
 } from "../../../src/register-tools/runtime.js";
+import {
+  getRepoIndexVersion,
+  getRepoGitVersion,
+  getRepoVersionToken,
+} from "../../../src/register-tools/repo-version.js";
 import { TOOL_DEFINITION_MAP } from "../../../src/register-tools/discovery.js";
 import { runIndexJob } from "../../../src/register-tool-groups/core/index-jobs.js";
 import { resetSessionState } from "../../../src/server-helpers.js";
@@ -778,4 +780,25 @@ describe("register wrapper wiring — git-state cache invalidation", () => {
       await rm(wtParent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 30_000);
+});
+
+describe("repo version tokens with a damaged registry", () => {
+  it("one null entry does not blank the token of a healthy repo", async () => {
+    // A blank token would make every call for that repo uncacheable.
+    const dir = await mkdtemp(join(tmpdir(), "codesift-null-entry-"));
+    const previous = process.env["CODESIFT_DATA_DIR"];
+    try {
+      const indexPath = join(dir, "h.index.json");
+      await writeFile(indexPath, "{}");
+      await writeFile(join(dir, "registry.json"), JSON.stringify({
+        repos: { broken: null, ok: { name: "local/ok", root: dir, index_path: indexPath } },
+      }));
+      process.env["CODESIFT_DATA_DIR"] = dir;
+      expect(getRepoIndexVersion("local/ok")).not.toBe("");
+    } finally {
+      if (previous === undefined) delete process.env["CODESIFT_DATA_DIR"];
+      else process.env["CODESIFT_DATA_DIR"] = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

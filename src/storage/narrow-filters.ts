@@ -2,11 +2,18 @@ import type { CodeSymbol } from "../types.js";
 import type { SymbolQuery } from "./sqlite/queries.js";
 
 /**
- * The in-memory statement of the scan predicates on `SymbolQuery` (`kinds`, `names`, `sourceContainsAny`,
- * `minLines`, `fileSuffixAny`) — ONE definition for the resident-index filter and the JSON backend, the same answer the
- * SQL in `queries.ts` and `store.rs` gives. A filter missing here fails OPEN: more rows than asked for.
+ * The in-memory statement of `SymbolQuery`: ONE definition for the JSON backend and for an index that is
+ * already resident, the same answer the SQL gives (`buildPredicate` in sqlite/queries.ts, `store.rs`).
+ * Any predicate added to `SymbolQuery` is answered here as well. A filter missing here fails OPEN: more
+ * rows than asked for, and no error.
  */
-export function symbolMatchesScanPredicates(symbol: CodeSymbol, query: SymbolQuery): boolean {
+function symbolMatchesQuery(symbol: CodeSymbol, query: SymbolQuery, ids: ReadonlySet<string> | null): boolean {
+  if (query.file !== undefined && symbol.file !== query.file) return false;
+  if (query.name !== undefined && symbol.name !== query.name) return false;
+  if (query.namePrefix !== undefined && !symbol.name.startsWith(query.namePrefix)) return false;
+  if (query.kind !== undefined && symbol.kind !== query.kind) return false;
+  if (query.parent !== undefined && symbol.parent !== query.parent) return false;
+  if (ids !== null && !ids.has(symbol.id)) return false;
   if (query.kinds !== undefined && !query.kinds.includes(symbol.kind)) return false;
   if (query.names !== undefined && !query.names.includes(symbol.name)) return false;
   if (query.sourceContainsAny !== undefined) {
@@ -18,6 +25,17 @@ export function symbolMatchesScanPredicates(symbol: CodeSymbol, query: SymbolQue
   if (query.fileSuffixAny !== undefined && !query.fileSuffixAny.some((sfx) => symbol.file.endsWith(sfx))) return false;
   if (query.hasHeritage === true && symbol.extends === undefined && symbol.implements === undefined) return false;
   return true;
+}
+
+/** The in-memory twin of `findSymbolsSqlite`, in array order. */
+export function filterBySymbolQuery(symbols: readonly CodeSymbol[], query: SymbolQuery): CodeSymbol[] {
+  const ids = query.ids === undefined ? null : new Set(query.ids);
+  const out: CodeSymbol[] = [];
+  for (const symbol of symbols) {
+    if (query.limit !== undefined && out.length >= query.limit) break;
+    if (symbolMatchesQuery(symbol, query, ids)) out.push(projectSource(symbol, query.withSource));
+  }
+  return out;
 }
 
 /**

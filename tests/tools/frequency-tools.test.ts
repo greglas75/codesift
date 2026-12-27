@@ -7,8 +7,8 @@ const mockParseFile = vi.fn();
 // Converted tools read through the narrow accessors (ADR-004 stage 2); the helper derives them all
 // from this one getCodeIndex stub so the fixture cannot drift between shapes.
 vi.mock("../../src/tools/index-tools.js", async () => {
-  const { narrowIndexMock } = await import("../helpers/narrow-index-mock.js");
-  return narrowIndexMock((...args: any[]) => mockGetCodeIndex(...args));
+  const { withDerivedIndexAccessors } = await import("../helpers/index-accessors-from-fixture.js");
+  return withDerivedIndexAccessors({ getCodeIndex: (...args: any[]) => mockGetCodeIndex(...args) });
 });
 
 vi.mock("../../src/parser/parser-manager.js", () => ({

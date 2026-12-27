@@ -58,4 +58,19 @@ describe("conversation embeddings cache (mtime-validated)", () => {
 
     await rm(dir, { recursive: true, force: true });
   });
+
+  it("drops the least recently used map once more than 64 are resident", async () => {
+    // Without the cap the cache grows with every project the machine has ever had.
+    const load = (i: number) => loadConversationEmbeddingsCached(join(dir, `${i}.embeddings.ndjson`));
+    const first = await load(0);
+    const second = await load(1);
+    for (let i = 2; i < 64; i++) await load(i);
+    expect(await load(0)).toBe(first); // 64 fit; this read makes 1 the coldest
+
+    await load(64);
+    expect(await load(0)).toBe(first);
+    expect(await load(1)).not.toBe(second);
+
+    await rm(dir, { recursive: true, force: true });
+  });
 });
