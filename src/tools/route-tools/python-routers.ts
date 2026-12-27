@@ -1,58 +1,253 @@
+import type { RouteIndex } from "./route-index.js";
+import { readIndexedFiles } from "./file-sources.js";
+
 export interface PythonRouter {
   framework: "flask" | "fastapi";
-  /** Path every route of this router starts with; "" when none is given as a literal. */
+  /** The prefix given where the router is created; "" when none is given as a literal. */
   prefix: string;
+}
+
+interface RouterMount {
+  position: number;
+  /** The router or app the call is made on, as written: `app`, `self.app`. */
+  parent: string;
+  child: string;
+  framework: PythonRouter["framework"];
+  prefix: string | undefined;
+}
+
+/** A name an import brings in: `path` in module `module`, `level` dots up. */
+interface ImportBinding {
+  position: number;
+  name: string;
+  level: number;
+  module: string[];
+  /** The name taken from the module; absent for `import module`. */
+  member?: string;
+}
+
+interface PythonFile {
+  routers: Map<string, PythonRouter>;
+  mounts: RouterMount[];
+  imports: ImportBinding[];
+}
+
+export interface PythonRouters {
+  /** The router `name` means in `file`, with every path its routes are served under. */
+  lookup(file: string, name: string): { framework: PythonRouter["framework"]; prefixes: string[] } | undefined;
 }
 
 const ROUTER_ASSIGNMENT =
   /^([ \t]*)(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*(?:\w+\.)*(FastAPI|APIRouter|Flask|Blueprint)[ \t]*\(/gm;
+const MOUNT_CALL = /\b([A-Za-z_][\w.]*)\.(include_router|register_blueprint|mount)[ \t]*\(/g;
+const FROM_IMPORT = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]*(\([^)]*\)|(?:\\\r?\n|[^\n\\;(])+)/gm;
+const MODULE_IMPORT = /^[ \t]*import[ \t]+([^\n;]+)/gm;
+const READ_BATCH = 64;
+const MAX_REEXPORTS = 8;
 
 /**
- * The routers a Python file creates, by variable name. A name assigned twice keeps its module-level
- * router, else the first one. A prefix added where the router is mounted (`include_router`,
- * `register_blueprint`) or a router imported from another file is not resolved.
+ * The routers of a repository and how they are mounted into each other, across files. A prefix that is not a
+ * literal (`prefix=settings.API`) counts as absent, so the route is still found by the rest of its path.
  */
-export function findPythonRouters(source: string): Map<string, PythonRouter> {
+export async function loadPythonRouters(index: RouteIndex, paths: readonly string[]): Promise<PythonRouters> {
+  const files = new Map<string, PythonFile>();
+  for (let start = 0; start < paths.length; start += READ_BATCH) {
+    const batch = new Set(paths.slice(start, start + READ_BATCH));
+    for (const { path, source } of await readIndexedFiles(index, (path) => batch.has(path))) {
+      files.set(path, scanPythonFile(source));
+    }
+  }
+
+  const mounts = new Map<PythonRouter, Array<{ file: string; mount: RouterMount }>>();
+  for (const [file, { mounts: calls }] of files) {
+    for (const mount of calls) {
+      const child = resolveRouter(files, file, mount.child, mount.position);
+      if (!child) continue;
+      const list = mounts.get(child);
+      if (list) list.push({ file, mount });
+      else mounts.set(child, [{ file, mount }]);
+    }
+  }
+
+  const prefixesOf = (router: PythonRouter, seen: readonly PythonRouter[]): string[] => {
+    const mounted = mounts.get(router);
+    if (!mounted) return [router.prefix];
+    return [...new Set(mounted.flatMap(({ file, mount }) => {
+      const parent = resolveRouter(files, file, mount.parent, mount.position);
+      if (parent && (parent === router || seen.includes(parent))) return [];
+      // Flask replaces the blueprint's own prefix with the one given at registration; FastAPI joins them.
+      const own = mount.framework === "flask"
+        ? mount.prefix ?? router.prefix
+        : (mount.prefix ?? "") + router.prefix;
+      return (parent ? prefixesOf(parent, [...seen, router]) : [""]).map((prefix) => prefix + own);
+    }))];
+  };
+
+  return {
+    lookup(file, name) {
+      const router = resolveRouter(files, file, name, Infinity);
+      return router && { framework: router.framework, prefixes: prefixesOf(router, []) };
+    },
+  };
+}
+
+/** The router an expression (`router`, `items.router`) names at a position in a file. */
+function resolveRouter(
+  files: ReadonlyMap<string, PythonFile>, file: string, expression: string, position: number, depth = 0,
+): PythonRouter | undefined {
+  const scanned = files.get(file);
+  if (!scanned || depth > MAX_REEXPORTS) return undefined;
+  const [head, ...rest] = expression.split(".");
+  if (rest.length === 0 && scanned.routers.has(head!)) return scanned.routers.get(head!);
+
+  // The nearest import above, as each function of an app factory may import its own `bp`.
+  const named = scanned.imports.filter((binding) => binding.name === head);
+  const binding = named.filter((candidate) => candidate.position < position).at(-1) ?? named[0];
+  if (!binding) return undefined;
+  if (rest.length === 0) {
+    if (binding.member === undefined) return undefined;
+    const target = findModule(files, file, binding.level, binding.module);
+    return target === undefined ? undefined : resolveRouter(files, target, binding.member, Infinity, depth + 1);
+  }
+  const module = [...binding.module, ...(binding.member === undefined ? [] : [binding.member]), ...rest.slice(0, -1)];
+  const target = findModule(files, file, binding.level, module);
+  return target === undefined ? undefined : resolveRouter(files, target, rest.at(-1)!, Infinity, depth + 1);
+}
+
+function findModule(
+  files: ReadonlyMap<string, PythonFile>, importer: string, level: number, module: readonly string[],
+): string | undefined {
+  const directory = importer.split("/").slice(0, -1);
+  // An absolute import starts at the repository, at `src`, or at a directory above the importer (`backend/`).
+  const roots = level > 0
+    ? level - 1 <= directory.length ? [directory.slice(0, directory.length - (level - 1))] : []
+    : [[], ["src"], ...directory.map((_, i) => directory.slice(0, directory.length - i))];
+  for (const root of roots) {
+    const path = [...root, ...module].join("/");
+    const found = [`${path}.py`, path === "" ? "__init__.py" : `${path}/__init__.py`].find((name) => files.has(name));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function scanPythonFile(source: string): PythonFile {
+  const { text, code } = maskPython(source);
+  return { routers: findRouters(text, code), mounts: findMounts(text, code), imports: findImports(code) };
+}
+
+/** The routers a file creates. A name assigned twice keeps its module-level router, else the first one. */
+function findRouters(text: string, code: string): Map<string, PythonRouter> {
   const routers = new Map<string, PythonRouter>();
   const moduleLevel = new Set<string>();
-  for (const match of source.matchAll(ROUTER_ASSIGNMENT)) {
+  for (const match of code.matchAll(ROUTER_ASSIGNMENT)) {
     const [, indent, name, factory] = match;
     if (routers.has(name!) && (indent || moduleLevel.has(name!))) continue;
     if (!indent) moduleLevel.add(name!);
     const framework = factory === "Flask" || factory === "Blueprint" ? "flask" : "fastapi";
-    const keyword = framework === "flask" ? "url_prefix" : "prefix";
-    const args = ownArguments(source, match.index + match[0].length);
-    const prefix = new RegExp(`(?:^|,)\\s*${keyword}\\s*=\\s*(['"])(.*?)\\1`).exec(args)?.[2] ?? "";
-    routers.set(name!, { framework, prefix: prefix.replace(/\/+$/, "") });
+    const args = callArguments(text, code, match.index + match[0].length);
+    routers.set(name!, { framework, prefix: readPrefix(args, framework) ?? "" });
   }
   return routers;
 }
 
-/** The value of a keyword argument starts here, so a string in this place is kept. */
-const PREFIX_VALUE = /(?:^|,)\s*(?:url_)?prefix\s*=\s*$/;
+function findMounts(text: string, code: string): RouterMount[] {
+  const mounts: RouterMount[] = [];
+  for (const match of code.matchAll(MOUNT_CALL)) {
+    const [, parent, method] = match;
+    const args = callArguments(text, code, match.index + match[0].length);
+    const framework = method === "register_blueprint" ? "flask" : "fastapi";
+    const child = method === "mount"
+      ? readKeyword(args, "app") ?? args[1]
+      : readKeyword(args, method === "include_router" ? "router" : "blueprint") ?? args[0];
+    if (!child || !/^[A-Za-z_][\w.]*$/.test(child)) continue;
+    const prefix = method === "mount"
+      ? readPath(readKeyword(args, "path") ?? args[0])
+      : readPrefix(args, framework);
+    mounts.push({ position: match.index, parent: parent!, child, framework, prefix });
+  }
+  return mounts;
+}
 
-/** The text of a call's own arguments, without comments, nested brackets and strings other than a prefix. */
-function ownArguments(source: string, start: number): string {
-  let out = "";
-  let depth = 0;
-  for (let i = start; i < source.length; i++) {
-    const ch = source[i]!;
-    if (ch === "#") {
-      while (i + 1 < source.length && source[i + 1] !== "\n") i++;
-    } else if (ch === "'" || ch === '"') {
-      const quote = source.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
-      const open = i + quote.length;
-      i = open;
-      while (i < source.length && !source.startsWith(quote, i)) i += source[i] === "\\" ? 2 : 1;
-      if (depth === 0 && PREFIX_VALUE.test(out)) out += ch + source.slice(open, i) + ch;
-      i += quote.length - 1;
-    } else if ("([{".includes(ch)) {
-      depth++;
-    } else if (")]}".includes(ch)) {
-      if (--depth < 0) break;
-    } else if (depth === 0) {
-      out += ch;
+function findImports(code: string): ImportBinding[] {
+  const bindings: ImportBinding[] = [];
+  for (const match of code.matchAll(FROM_IMPORT)) {
+    const module = match[2] ? match[2].split(".") : [];
+    for (const item of match[3]!.replace(/[()\\]/g, " ").split(",")) {
+      const [, member, alias] = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(item) ?? [];
+      if (member) bindings.push({ position: match.index, name: alias ?? member, level: match[1]!.length, module, member });
     }
   }
-  return out;
+  for (const match of code.matchAll(MODULE_IMPORT)) {
+    for (const item of match[1]!.split(",")) {
+      const [, path, alias] = /^\s*([\w.]+)(?:\s+as\s+(\w+))?\s*$/.exec(item) ?? [];
+      if (!path) continue;
+      const module = path.split(".");
+      // `import a.b` binds only `a`; `import a.b as c` binds the module itself.
+      bindings.push({ position: match.index, name: alias ?? module[0]!, level: 0, module: alias ? module : [module[0]!] });
+    }
+  }
+  return bindings.sort((a, b) => a.position - b.position);
+}
+
+function readPrefix(args: readonly string[], framework: PythonRouter["framework"]): string | undefined {
+  return readPath(readKeyword(args, framework === "flask" ? "url_prefix" : "prefix"));
+}
+
+function readKeyword(args: readonly string[], name: string): string | undefined {
+  return args.map((arg) => /^(\w+)\s*=(?!=)\s*([\s\S]*)$/.exec(arg)).find((match) => match?.[1] === name)?.[2];
+}
+
+function readPath(value: string | undefined): string | undefined {
+  const literal = value && /^(['"])([^'"\\\n]*)\1$/.exec(value)?.[2];
+  if (literal === undefined || value === undefined) return undefined;
+  let end = literal.length;
+  while (literal[end - 1] === "/") end--;
+  return literal.slice(0, end);
+}
+
+/** The arguments of the call whose parenthesis opens just before `start`, without comments. */
+function callArguments(text: string, code: string, start: number): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let from = start;
+  let i = start;
+  for (; i < code.length; i++) {
+    const ch = code[i]!;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch) && --depth < 0) break;
+    else if (ch === "," && depth === 0) {
+      args.push(text.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  args.push(text.slice(from, i).trim());
+  return args;
+}
+
+/** The source with comments blanked (`text`), and with strings blanked as well (`code`); offsets are kept. */
+function maskPython(source: string): { text: string; code: string } {
+  let text = "";
+  let code = "";
+  let copied = 0;
+  const token = /#|"""|'''|["']/g;
+  for (let match = token.exec(source); match; match = token.exec(source)) {
+    const start = match.index;
+    const quote = match[0];
+    let end = start + quote.length;
+    if (quote === "#") {
+      while (end < source.length && source[end] !== "\n") end++;
+    } else {
+      while (end < source.length && !source.startsWith(quote, end) && (quote.length === 3 || source[end] !== "\n")) {
+        end += source[end] === "\\" ? 2 : 1;
+      }
+      end = Math.min(source.length, source.startsWith(quote, end) ? end + quote.length : end);
+    }
+    const plain = source.slice(copied, start);
+    const blank = source.slice(start, end).replace(/[^\n]/g, " ");
+    text += plain + (quote === "#" ? blank : source.slice(start, end));
+    code += plain + blank;
+    copied = end;
+    token.lastIndex = end;
+  }
+  return { text: text + source.slice(copied), code: code + source.slice(copied) };
 }
