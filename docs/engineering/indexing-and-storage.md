@@ -188,8 +188,8 @@ of them, or one path returns more rows than asked for without an error.
 **More than 900 ids** do not fit one statement. Answering chunk by chunk returned rows in the order the
 ids were asked for, so `limit` kept other symbols than the in-memory filter, and an id repeated in two
 chunks came back twice. `streamManyIds` reads the matching rowids first, then the rows in rowid order.
-It is TypeScript also with the Rust store loaded; the id chunking still in `store.rs` is unreachable
-from the tools.
+Both read paths route these queries through `streamManyIds` before calling the native store.
+The Rust reader runs one symbol query and still batches lookups by rowid for the call graph.
 
 ## The import graph knew only `import` statements (2026-09-06)
 
