@@ -13,7 +13,7 @@ export const META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
       focus: z.string().optional().describe("Scope to directory (e.g., 'src/tools')"),
-      output_dir: z.string().optional().describe("Output directory (default: {repo_root}/.codesift/wiki)"),
+      output_dir: z.string().optional().describe("Output directory inside the repo (default: {repo_root}/.codesift/wiki). Your other files there are kept, except ones with a page's name, such as index.md"),
       journal_mode: z.enum(["skip", "refresh-overview", "append", "full"]).optional().default("skip").describe("Journal integration mode (default: skip)"),
       journal_since_ref: z.string().optional().describe("git-relative ref for journal_mode=append (e.g., '2 weeks ago' or ISO date)"),
       journal_bulk_fill: z.boolean().optional().describe("Bulk-fill all phases when journal_mode=full"),
