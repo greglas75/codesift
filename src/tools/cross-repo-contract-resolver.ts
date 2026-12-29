@@ -97,7 +97,7 @@ async function defaultRepoResolver(repo: string): Promise<RepoContractData> {
     }
   }
 
-  // --- consumers: scan indexed source files for outbound fetch/axios/got calls,
+  // --- consumers: scan indexed source files for outbound fetch/axios/got/ky calls,
   // in bounded-concurrency batches so a large repo does not serialize thousands
   // of awaited readFile calls (CQ17 — avoids per-call latency stacking).
   const scanFiles = [];

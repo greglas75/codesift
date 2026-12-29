@@ -1,5 +1,5 @@
 // Validation guard for a single safetensors tensor-meta entry.
-// Extracted from safetensors-loader.ts to keep that file ≤100 executable lines.
+// Used by safetensors-loader.ts.
 
 export interface RawTensorMeta {
   dtype: string;
@@ -7,7 +7,8 @@ export interface RawTensorMeta {
   data_offsets: [number, number];
 }
 
-export function isValidMeta(key: string, value: unknown): RawTensorMeta {
+/** Return the validated meta of one tensor, or throw naming what is wrong with it. */
+export function parseTensorMeta(key: string, value: unknown): RawTensorMeta {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(
       `safetensors: tensor meta for "${key}" must be a non-null object`,

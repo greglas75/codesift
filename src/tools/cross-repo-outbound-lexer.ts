@@ -5,17 +5,15 @@ import { detectOutboundCall, isIdentifierCharacter } from "./cross-repo-outbound
 import { processNonCodeState } from "./cross-repo-outbound-lexer/non-code-states.js";
 import type { LexerOutboundCall } from "./cross-repo-outbound-lexer/types.js";
 
-export type {
-  LexerOutboundCall,
-  OutboundCallee,
-  UrlLiteral,
-} from "./cross-repo-outbound-lexer/types.js";
+export type { LexerOutboundCall } from "./cross-repo-outbound-lexer/types.js";
 
 function isRegexStart(output: readonly string[]): boolean {
   for (let index = output.length - 1; index >= 0; index--) {
     const char = output[index]!;
     if (/[ \t\n\r]/.test(char)) continue;
-    return !(char === ")" || char === "]" || isIdentifierCharacter(char));
+    // A slash after postfix ++ / -- divides.
+    if ((char === "+" || char === "-") && output[index - 1] === char) return false;
+    return !(")]\"'`".includes(char) || isIdentifierCharacter(char));
   }
   return true;
 }
@@ -55,6 +53,25 @@ function enterDelimitedState(context: LexerContext): boolean {
   return false;
 }
 
+/** Count parentheses in code, closing the argument list of any call that opened at this depth. */
+function processParen(context: LexerContext): boolean {
+  const char = context.current();
+  if (char === "(") {
+    context.parenDepth++;
+  } else if (char === ")") {
+    const open = context.openCalls.at(-1);
+    if (open && open.depth === context.parenDepth) {
+      open.call.argumentsEnd = context.index;
+      context.openCalls.pop();
+    }
+    context.parenDepth--;
+  } else {
+    return false;
+  }
+  context.emit();
+  return true;
+}
+
 function processBrace(context: LexerContext): boolean {
   const char = context.current();
   if (char === "{") {
@@ -86,6 +103,7 @@ export function findOutboundCalls(source: string): LexerOutboundCall[] {
     if (processNonCodeState(context)) continue;
     if (enterDelimitedState(context)) continue;
     if (processBrace(context)) continue;
+    if (processParen(context)) continue;
     const call = detectOutboundCall(context);
     if (call) {
       results.push(call);

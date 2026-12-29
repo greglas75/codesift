@@ -25,9 +25,10 @@ export interface OutboundCall {
  */
 function stripOrigin(url: string): string {
   // Match http(s)://host(:port) and protocol-relative origins.
-  const m = url.match(/^(?:https?:)?\/\/[^/]+(\/.*)?$/i);
+  const m = url.match(/^(?:https?:)?\/\/[^/?#]+(.*)$/i);
   if (m) {
-    return m[1] ?? "/";
+    const rest = m[1]!;
+    return rest.startsWith("/") ? rest : `/${rest}`;
   }
   return url;
 }
@@ -39,7 +40,8 @@ function isInterpolationStart(value: string, index: number): boolean {
   return backslashes % 2 === 0;
 }
 
-function findStaticSlash(value: string, start: number): number {
+/** First static `/`, `?` or `#` at or after `start`, skipping interpolations; -1 if none. */
+function findPathStart(value: string, start: number): number {
   const context = new LexerContext(value);
   context.index = start;
   while (context.index < context.length) {
@@ -47,7 +49,7 @@ function findStaticSlash(value: string, start: number): number {
       context.index += 2;
       skipTemplateInterpolation(context);
     } else {
-      if (context.current() === "/") return context.index;
+      if ("/?#".includes(context.current())) return context.index;
       context.index++;
     }
   }
@@ -93,16 +95,22 @@ function extractUrlPrefix(rawUrlContent: string): { url_prefix: string; partial:
   const protocolRelative = trimmed.startsWith("//");
   const leadingInterpolation = firstInterpolation === 0;
   const firstSlashIdx = scheme
-    ? findStaticSlash(trimmed, scheme[0].length)
+    ? findPathStart(trimmed, scheme[0].length)
     : protocolRelative
-      ? findStaticSlash(trimmed, 2)
+      ? findPathStart(trimmed, 2)
       : leadingInterpolation
-        ? findStaticSlash(trimmed, 0)
+        ? findPathStart(trimmed, 0)
         : 0;
 
   if (firstSlashIdx === -1) {
     // No static path segment at all
     return { url_prefix: "", partial: true };
+  }
+  if (trimmed[firstSlashIdx] === "?" || trimmed[firstSlashIdx] === "#") {
+    // The query starts before any path. A literal host means the path is "/"; after an
+    // interpolation (`${BASE}?x=…`) the path is whatever that variable holds.
+    const literalHost = (scheme !== null || protocolRelative) && firstInterpolation > firstSlashIdx;
+    return literalHost ? { url_prefix: "/", partial: false } : { url_prefix: "", partial: true };
   }
 
   // From firstSlashIdx, collect static prefix until the next interpolation.
@@ -260,54 +268,9 @@ function sniffFetchMethodFromWindow(window: string): string {
   return "GET";
 }
 
-/** Find the closing parenthesis for the current fetch call, skipping strings/comments. */
-function findFetchCallEnd(source: string, start: number): number | null {
-  let depth = 1;
-  let quote: "'" | '"' | "`" | null = null;
-  let lineComment = false;
-  let blockComment = false;
-  let escaped = false;
-
-  for (let index = start; index < source.length; index++) {
-    const char = source[index]!;
-    const next = source[index + 1] ?? "";
-    if (lineComment) {
-      if (char === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (char === "*" && next === "/") {
-        blockComment = false;
-        index++;
-      }
-      continue;
-    }
-    if (quote) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === quote) quote = null;
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      lineComment = true;
-      index++;
-    } else if (char === "/" && next === "*") {
-      blockComment = true;
-      index++;
-    } else if (char === "'" || char === '"' || char === "`") {
-      quote = char;
-    } else if (char === "(") {
-      depth++;
-    } else if (char === ")" && --depth === 0) {
-      return index;
-    }
-  }
-  return null;
-}
-
 /**
  * Extract all outbound HTTP calls from `source` (TypeScript/JavaScript).
- * Supports fetch, axios.METHOD, and got.METHOD patterns.
+ * Supports fetch, ky, axios.METHOD, got.METHOD and ky.METHOD patterns.
  *
  * Uses a single-pass state-machine lexer so calls inside comments, string
  * literals, template literals, and regex literals are never falsely reported
@@ -331,15 +294,10 @@ export function extractOutboundCalls(source: string, file: string): OutboundCall
     // whitespace before the next token, so wide spacing is handled correctly.
     const isConcat = lc.nextCodeToken.startsWith("+");
 
-    let method: string;
-    if (lc.callee === "fetch") {
-      const callEnd = findFetchCallEnd(source, lc.urlEnd);
-      const window = callEnd === null ? "" : source.slice(lc.urlEnd, callEnd);
-      method = sniffFetchMethodFromWindow(window);
-    } else {
-      // axios / got: method comes from the callee (axios.get → GET)
-      method = lc.method ?? "GET";
-    }
+    // axios.get / got.post / ky.put name the verb; a bare fetch()/ky() puts it in the options.
+    const method = lc.method ?? sniffFetchMethodFromWindow(
+      lc.argumentsEnd === null ? "" : source.slice(lc.urlEnd, lc.argumentsEnd),
+    );
 
     results.push({
       url_prefix,

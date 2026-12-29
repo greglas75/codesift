@@ -6,13 +6,14 @@
 import { mkdir, rename, unlink } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { pumpToFile } from "./hf-download-stream.js";
 import { fetchModelResponse, verifyModelDigest } from "./hf-download-integrity.js";
 
 export const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const DOWNLOAD_TIMEOUT_MS = 30_000;
 
-const HF_BASE = "https://huggingface.co";
+const DEFAULT_HF_BASE = "https://huggingface.co";
 
 // CRITICAL-1 fix: monotonic counter for unique tmp paths within the process
 let tmpSeq = 0;
@@ -41,6 +42,34 @@ function validateInput(modelId: string, filename: string): void {
     throw new Error(`ensureModelFile: invalid filename — must not contain path separators: "${filename}"`);
 }
 
+/**
+ * The Hub to download from: huggingface.co, or the mirror named by HF_ENDPOINT (the
+ * huggingface_hub convention). A mirror gets the same rules as the Hub — HTTPS only, and no
+ * file without a digest from the configured origin that matches the bytes. That digest is the
+ * mirror's own claim, so setting HF_ENDPOINT means trusting the mirror. No token is ever sent.
+ * The rejected value is not echoed: it may carry credentials.
+ */
+function resolveHubBase(): string {
+  const configured = process.env["HF_ENDPOINT"]?.trim();
+  if (!configured) return DEFAULT_HF_BASE;
+  const url = URL.canParse(configured) ? new URL(configured) : null;
+  if (url?.protocol !== "https:" || url.username || url.password || /[?#]/.test(configured)) {
+    throw new Error("ensureModelFile: HF_ENDPOINT must be an https URL without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+/**
+ * Cache directory for one model. Mirror downloads are kept apart: their digest is the mirror's
+ * own claim, so they must not be served once HF_ENDPOINT is removed or changed.
+ */
+function modelCacheDir(cacheDir: string, modelId: string): string {
+  const base = resolveHubBase();
+  if (base === DEFAULT_HF_BASE) return join(cacheDir, slugify(modelId));
+  const mirror = createHash("sha256").update(base).digest("hex").slice(0, 16);
+  return join(cacheDir, `mirror-${mirror}`, slugify(modelId));
+}
+
 /** Returns true when `path` exists AND has size > 0. */
 function isCacheValid(path: string): boolean {
   if (!existsSync(path)) return false;
@@ -59,8 +88,7 @@ async function downloadToCache(
 ): Promise<string> {
   validateInput(modelId, filename);
 
-  const slug = slugify(modelId);
-  const modelDir = join(cacheDir, slug);
+  const modelDir = modelCacheDir(cacheDir, modelId);
   const finalPath = join(modelDir, filename);
 
   // FIX-4: cache hit only valid when file is non-empty
@@ -70,7 +98,7 @@ async function downloadToCache(
 
   await mkdir(modelDir, { recursive: true });
 
-  const url = `${HF_BASE}/${modelId}/resolve/main/${filename}`;
+  const url = `${resolveHubBase()}/${modelId}/resolve/main/${filename}`;
   const timeoutMs = opts?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
   const maxBytes = opts?.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const inactivityMs = opts?.inactivityMs;
@@ -161,8 +189,7 @@ export async function ensureModelFile(
   // Fast-path validation (throws synchronously via rejected promise before map lookup)
   validateInput(modelId, filename);
 
-  const slug = slugify(modelId);
-  const modelDir = join(cacheDir, slug);
+  const modelDir = modelCacheDir(cacheDir, modelId);
   const finalPath = join(modelDir, filename);
 
   // FIX-4: cache hit only valid when file is non-empty

@@ -668,7 +668,7 @@ To opt into a remote provider for higher quality, set **one** of these:
 | `CODESIFT_OPENAI_API_KEY` | [OpenAI](https://openai.com/) | `text-embedding-3-small` | ~$0.02/1M tok (~$0.21 for 44 repos) |
 | `CODESIFT_OLLAMA_URL` | [Ollama](https://ollama.com/) (local) | `nomic-embed-text` | Free (local) |
 
-To disable local embeddings entirely (BM25-only), set `CODESIFT_DISABLE_LOCAL_EMBEDDINGS=true`. To pin a different local model, set `CODESIFT_LOCAL_MODEL=<owner>/<model>` (e.g. `Xenova/bge-small-en-v1.5`).
+To disable local embeddings entirely (BM25-only), set `CODESIFT_DISABLE_LOCAL_EMBEDDINGS=true`. To pin a different local model, set `CODESIFT_LOCAL_MODEL=<owner>/<model>` (e.g. `Xenova/bge-small-en-v1.5`). Static (Model2Vec) model files are fetched from `huggingface.co`, or from the HTTPS mirror in `HF_ENDPOINT`; checksums are still required, but they are the mirror's own, and no Hub token is sent.
 
 ### Usage
 

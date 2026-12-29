@@ -76,3 +76,45 @@ describe("findOutboundCalls lexer states", () => {
     },
   );
 });
+
+describe("extractOutboundCalls argument list", () => {
+  // The verb is read from the options only, so a wrong closing parenthesis reports GET.
+  it.each([
+    ["a regex closing paren", String.raw`fetch("/a", { body: s.replace(/\)/g, ""), method: "POST" });`],
+    ["a division after a string", `fetch("/a", { n: "10" / 2, method: "POST" });`],
+    ["a division after a postfix increment", `fetch("/a", { n: i++ / 2, method: "POST" });`],
+    ["a nested call with a non-literal URL", `fetch("/a", { signal: fetch(url), method: "POST" });`],
+  ])("finds the method past %s", (_name, source) => {
+    expect(extractOutboundCalls(source, "c.ts")).toMatchObject([{ url_prefix: "/a", method: "POST" }]);
+  });
+
+  // Rescanning to end-of-file per call made this quadratic: 8k calls took 6.7 s.
+  it("stays linear when a regex in the arguments has an unbalanced paren", () => {
+    const source = String.raw`fetch("/a",{v:s.replace(/\(/g,"")});`.repeat(20_000);
+    const started = performance.now();
+    expect(extractOutboundCalls(source, "min.js")).toHaveLength(20_000);
+    expect(performance.now() - started).toBeLessThan(10_000);
+  }, 120_000);
+
+  it.each([
+    [`ky("/a", { method: "put" })`, "PUT"],
+    [`ky.delete("/a")`, "DELETE"],
+    [`ky ("/a")`, "GET"],
+  ])("detects %s", (source, method) => {
+    expect(extractOutboundCalls(source, "c.ts")).toMatchObject([{ url_prefix: "/a", method }]);
+  });
+
+  it("does not read another object's ky() method as the HTTP client", () => {
+    expect(extractOutboundCalls(`store.ky("/a");`, "c.ts")).toEqual([]);
+  });
+
+  it.each([
+    [`fetch("https://api.example.com?next=/admin")`, "/", false],
+    [`fetch("https://api.example.com#/route")`, "/", false],
+    ["fetch(`https://api.example.com?next=/admin/${id}`)", "/", false],
+    ["fetch(`${base}?next=/admin`)", "", true],
+    ["fetch(`https://${host}?next=/admin`)", "", true],
+  ])("does not take a slash in the query of a pathless URL as the path: %s", (source, url_prefix, partial) => {
+    expect(extractOutboundCalls(source, "c.ts")).toMatchObject([{ url_prefix, partial }]);
+  });
+});

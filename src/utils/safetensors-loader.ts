@@ -2,16 +2,19 @@
 // Spec: 8-byte u64-LE header length | JSON header | binary payload
 // Only F32 dtype is supported; shape must be [rows, cols].
 
-import { isValidMeta } from "./safetensors-meta-guard.js";
+import { parseTensorMeta } from "./safetensors-meta-guard.js";
 
-const MAX_HEADER_BYTES = 100 * 1024 * 1024; // 100 MB sanity cap
+// DoS bound on a hostile or corrupt file: the header is decoded to a string and JSON.parsed,
+// which costs several times its size in heap, and the 8-byte length prefix can claim anything.
+// Checked before any of that. It does not bound the file itself (the downloader's cap does).
+const MAX_HEADER_BYTES = 100 * 1024 * 1024;
 const HEADER_PREFIX_BYTES = 8;
 
 // FINDING-1: safetensors mandates little-endian byte order. Float32Array on a
 // big-endian host would silently mis-read bytes. We detect endianness once at
 // module load and fail fast on BE hosts. The false branch is untestable on LE
 // hosts (reviewer-accepted pattern for platform guards).
-export const HOST_IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const HOST_IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export interface SafetensorEntry {
   name: string;
@@ -61,7 +64,7 @@ export function parseSafetensors(buffer: Uint8Array): SafetensorEntry[] {
   for (const [key, value] of Object.entries(raw as RawHeader)) {
     if (key === "__metadata__") continue;
 
-    const meta = isValidMeta(key, value);
+    const meta = parseTensorMeta(key, value);
 
     if (meta.dtype !== "F32")
       throw new Error(`safetensors: unsupported dtype "${meta.dtype}" for tensor "${key}" — only F32 is supported`);
