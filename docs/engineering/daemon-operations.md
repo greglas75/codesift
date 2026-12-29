@@ -4,6 +4,10 @@ Background, measurements and incident history. The binding rules are summarised 
 
 ## Operating the shared daemon
 
+To let the OS select a port at bind time, use `codesift serve --port 0` or set
+`CODESIFT_HTTP_PORT=0` for the standalone HTTP server. The CLI writes the bound port to
+`daemon.port` in the data directory. The standalone server prints its URL on stderr.
+
 **Start is traced — read the log before sampling the process (2026-09-24).** `startDaemon` prints one
 stderr line per stage, elapsed from PROCESS START: `config` → `lock acquired` → `server module
 imported` → `listening on <port>`. A hang is the line that never arrives after the last one printed,
@@ -186,12 +190,16 @@ daemon treated a dead `?cwd=` as "none given" and resolved the repo from its own
 - **Setup** pins the main checkout in every config kept in the home directory. Claude Code 2.1.358 files
   a project under its main checkout even when started in a linked worktree or a subdirectory
   (measured), so `setup claude --http --project` writes that entry. Codex's project file lives in the
-  worktree and is deleted with it, so it keeps the worktree path.
+  worktree and is deleted with it, so it keeps the worktree path. For JSON configs, setup requires
+  existing `mcpServers` and any project sections it edits to be objects. It reports the file and
+  offending key before writing if a section has another type.
 - **The daemon** never guesses. A call that needs a directory (no `repo=`, or `index_file` with a
   relative path) asks the client for its roots and uses the answer only when it is exactly one existing
   directory; the reply says which directory was used. Several roots, none, or no answer within 3 s is
   an error that names the dead path. The answer is not cached. Calls with `repo=` are unaffected.
 - **`codesift doctor`** lists entries that name a missing directory and changes nothing.
+  It accepts a workspace placeholder only when the first `cwd` value contains the literal text.
+  A percent-encoded placeholder reaches the daemon unexpanded.
   `unused_entries` belong to projects that are gone too, so no session reaches them.
 
 Claude Code 2.1.358 answers in both protocol eras: `roots/list` on the SSE stream (2025-11-25) and

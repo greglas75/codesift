@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statfsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { loadSqliteCtor } from "../../storage/sqlite/runtime.js";
 import type { PruneContext } from "./shared.js";
@@ -31,13 +31,13 @@ const WAL_MIN_BYTES = 64 * 1024;
  * that process anything: see `truncateWal`. Small logs are skipped rather than opened — a busy index
  * will just rewrite its own.
  */
-export async function checkpointAbandonedWals(ctx: PruneContext): Promise<{ checkpointed: number; freedBytes: number }> {
+export async function checkpointAbandonedWals(ctx: PruneContext, preview: ReadonlySet<string> = new Set()) {
   // `loadSqliteCtor`, never `node:sqlite` directly (ADR-006: one SQLite copy per file per process).
-  const DatabaseSync = ctx.dryRun ? null : await loadSqliteCtor();
-  let checkpointed = 0, freedBytes = 0;
-  if (!DatabaseSync) return { checkpointed, freedBytes };
+  const DatabaseSync = await loadSqliteCtor();
+  let checkpointed = 0, freedBytes = 0, candidates = 0, candidateBytes = 0;
+  if (!DatabaseSync) return { checkpointed, freedBytes, candidates, candidateBytes };
   for (const name of readdirSync(ctx.dataDir)) {
-    if (!name.endsWith(".index.db-wal")) continue;
+    if (!name.endsWith(".index.db-wal") || preview.has(name)) continue;
     const wal = join(ctx.dataDir, name);
     const size = sizeOf(wal);
     if (size < WAL_MIN_BYTES) continue;
@@ -46,7 +46,11 @@ export async function checkpointAbandonedWals(ctx: PruneContext): Promise<{ chec
     // database — what a partial delete or an earlier prune leaves — would have this command
     // manufacture an empty database and then "checkpoint" it. Reclaiming bytes must not create
     // artifacts. Raised by the cross-model review of this release.
-    if (!existsSync(dbPath)) continue;
+    if (preview.has(name.slice(0, -"-wal".length)) || !existsSync(dbPath)) continue;
+    // Only a checkpoint can tell whether a reader still needs the log.
+    candidates++;
+    candidateBytes += size;
+    if (ctx.dryRun) continue;
     try {
       if (!truncateWal(DatabaseSync, dbPath)) continue;
       checkpointed++;
@@ -54,7 +58,7 @@ export async function checkpointAbandonedWals(ctx: PruneContext): Promise<{ chec
       freedBytes += size - sizeOf(wal);
     } catch { /* locked, or unreadable — leave the log alone */ }
   }
-  return { checkpointed, freedBytes };
+  return { checkpointed, freedBytes, candidates, candidateBytes };
 }
 
 /**
@@ -99,7 +103,7 @@ function vacuumMinBytes(): number {
 export async function vacuumBloatedIndexes(dataDir: string, dryRun: boolean): Promise<Record<string, unknown>> {
   const DatabaseSync = await loadSqliteCtor();
   const minBytes = vacuumMinBytes();
-  let vacuumed = 0, before = 0, after = 0;
+  let vacuumed = 0, before = 0, after = 0, skippedLowSpace = 0;
   const candidates: string[] = [];
   for (const name of DatabaseSync ? readdirSync(dataDir) : []) {
     if (!name.endsWith(".index.db")) continue;
@@ -108,12 +112,19 @@ export async function vacuumBloatedIndexes(dataDir: string, dryRun: boolean): Pr
     if (size === 0 || size < minBytes) continue;
     let db: InstanceType<NonNullable<typeof DatabaseSync>> | undefined;
     try {
-      db = new DatabaseSync!(full);
+      db = new DatabaseSync!(full, { readOnly: dryRun });
       db.exec("PRAGMA busy_timeout = 0");
       const free = (db.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count;
       const pages = (db.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
       if (pages === 0 || free / pages < 0.5) continue;
       candidates.push(name);
+      // VACUUM builds a copy and journals the rewrite. Include pages still in the WAL.
+      const pageSize = (db.prepare("PRAGMA page_size").get() as { page_size: number }).page_size;
+      const { bavail, bsize } = statfsSync(full);
+      if (bavail * bsize < Math.max(size, pages * pageSize)) {
+        skippedLowSpace++;
+        continue;
+      }
       if (dryRun) continue;
       const total = size + sizeOf(`${full}-wal`);
       db.exec("VACUUM");
@@ -133,6 +144,7 @@ export async function vacuumBloatedIndexes(dataDir: string, dryRun: boolean): Pr
   }
   return {
     vacuum_candidates: candidates.length,
+    vacuum_skipped_low_space: skippedLowSpace,
     vacuumed,
     vacuum_reclaimed_gb: +((before - after) / 1e9).toFixed(2),
   };
