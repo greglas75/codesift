@@ -104,11 +104,11 @@ export function findOutboundCalls(source: string): LexerOutboundCall[] {
     if (enterDelimitedState(context)) continue;
     if (processBrace(context)) continue;
     if (processParen(context)) continue;
+    const start = context.index;
     const call = detectOutboundCall(context);
-    if (call) {
-      results.push(call);
-      continue;
-    }
+    if (call) results.push(call);
+    // A rejected candidate has consumed its name and `(`. What follows may be a parenthesis or a quote.
+    if (context.index > start) continue;
     if (context.current() === "\n") context.line++;
     context.emit();
   }
