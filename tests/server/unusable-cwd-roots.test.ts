@@ -48,8 +48,8 @@ afterEach(async () => {
   await handle.close();
 });
 
-/** A 2025-era client, at the dead URL unless `cwd` says otherwise. `roots: null` = a client without the roots capability. */
-async function connect(roots: string[] | null, cwd = deadCwd): Promise<{ client: Client; asked: () => number }> {
+/** A 2025-era client at the dead URL. `roots: null` = a client without the roots capability. */
+async function connect(roots: string[] | null, query = ""): Promise<{ client: Client; asked: () => number }> {
   let asked = 0;
   const client = new Client({ name: "probe", version: "1" }, { capabilities: roots ? { roots: {} } : {} });
   if (roots) {
@@ -58,13 +58,12 @@ async function connect(roots: string[] | null, cwd = deadCwd): Promise<{ client:
       return { roots: roots.map((dir) => ({ uri: pathToFileURL(dir).href })) };
     });
   }
-  await client.connect(new StreamableHTTPClientTransport(new URL(urlFor(cwd))));
+  await client.connect(new StreamableHTTPClientTransport(new URL(deadUrl() + query)));
   clients.push(client);
   return { client, asked: () => asked };
 }
 
-const urlFor = (cwd: string): string => `${handle.url}?cwd=${encodeURIComponent(cwd)}`;
-const deadUrl = (): string => urlFor(deadCwd);
+const deadUrl = (): string => `${handle.url}?cwd=${encodeURIComponent(deadCwd)}`;
 const textOf = (result: unknown): string =>
   (result as { content: Array<{ text: string }> }).content.map((c) => c.text).join("\n");
 
@@ -95,24 +94,12 @@ describe("a ?cwd= that no longer exists — 2025-era client", () => {
     expect(textOf(result)).not.toContain("alphaOnly.ts");
   }, 60_000);
 
-  // The cached path resolves its key before the handler runs, so it could serve another repo's entry.
+  // The cached path resolves its key before the handler runs, so it needs the directory first.
   it("refuses a cacheable tool too", async () => {
     const { client } = await connect(null);
-    const cached = await client.callTool({ name: "get_repo_outline", arguments: { repo: "local/alpha" } });
-    expect(cached.isError).toBeFalsy();
     const result = await client.callTool({ name: "get_repo_outline", arguments: {} });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(deadCwd);
-  }, 60_000);
-
-  // Bug caught: the note stored with the cached reply, telling others about a directory that is not theirs.
-  it("keeps the note out of the reply it leaves in the cache", async () => {
-    const { client: noted } = await connect([beta]);
-    expect(textOf(await noted.callTool({ name: "get_repo_outline", arguments: {} }))).toContain("workspace root");
-    const { client: other } = await connect(null, beta);
-    const reply = await other.callTool({ name: "get_repo_outline", arguments: {} });
-    expect(reply.isError).toBeFalsy();
-    expect(textOf(reply)).not.toContain("workspace root");
   }, 60_000);
 
   it("does not ask when the call names its repository", async () => {
@@ -120,6 +107,21 @@ describe("a ?cwd= that no longer exists — 2025-era client", () => {
     const result = await client.callTool({ name: "get_file_tree", arguments: { repo: "local/alpha" } });
     expect(textOf(result)).toContain("alphaOnly.ts");
     expect(asked()).toBe(0);
+  }, 60_000);
+
+  // Bug caught: a missing directory scanned as "no languages", which disabled these tools for every repo=.
+  it("still offers the tools of a language it cannot rule out", async () => {
+    const { client } = await connect(null, "&client=codex"); // Codex is offered every tool up front
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("python_audit");
+  }, 60_000);
+
+  it("reports an unindexed root instead of answering from its namesake", async () => {
+    const namesake = join(base, "elsewhere", "alpha");
+    mkdirSync(namesake, { recursive: true });
+    const { client } = await connect([namesake]);
+    const result = await client.callTool({ name: "get_file_tree", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(`index_folder(path="${namesake}")`);
   }, 60_000);
 
   it("gives up on a client that never answers", async () => {

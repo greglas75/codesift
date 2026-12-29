@@ -248,6 +248,19 @@ function childObject(parent: Record<string, unknown>, key: string): Record<strin
   return parent[key] as Record<string, unknown>;
 }
 
+/**
+ * `desired`, plus what an existing HTTP entry holds besides it: repairing a stale `?cwd=` must not
+ * drop the bearer token. Headers stay only for the same server, or a token would go to another host.
+ */
+function mergeHttpEntry(existing: unknown, desired: Record<string, unknown>): Record<string, unknown> {
+  if (serverEntryKind(existing) !== "http" || serverEntryKind(desired) !== "http") return desired;
+  const { headers, ...kept } = existing as Record<string, unknown>;
+  const originOf = (url: unknown): string | null => URL.canParse(String(url)) ? new URL(String(url)).origin : null;
+  const sameServer = originOf(kept["url"]) === originOf(desired["url"]);
+  const merged = { ...(sameServer ? headers as object | undefined : {}), ...(desired["headers"] as object | undefined) };
+  return { ...kept, ...desired, ...(Object.keys(merged).length > 0 ? { headers: merged } : {}) };
+}
+
 export async function setupJsonPlatform(
   platform: string,
   config: JsonPlatformConfig,
@@ -279,7 +292,7 @@ export async function setupJsonPlatform(
   if (existing && serverEntriesEquivalent(existing, entry)) {
     return { platform, config_path: configPath, status: "already_configured" };
   }
-  servers["codesift"] = entry;
+  servers["codesift"] = mergeHttpEntry(existing, entry);
   await writeJsonFile(configPath, settings);
   return { platform, config_path: configPath, status: exists ? "updated" : "created" };
 }

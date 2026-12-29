@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { denyTool, isCurrentRepoIndexed } from "./shared.js";
+import { claudeSessionEntry, denyTool, isCurrentRepoIndexed } from "./shared.js";
 import { EMPTY_INPUT, parseHookInput, readRawInput } from "./input.js";
 import { findRepoRootFromDir, logWikiEvent, tryLoadProjectOverview } from "./wiki.js";
 
@@ -21,8 +21,9 @@ function getSessionSentinelPath(sessionId: string | null): string {
  */
 async function findDeadServer(): Promise<string | null> {
   try {
-    const { claudeServerUrl } = await import("../client-entries.js");
-    const configured = claudeServerUrl(process.cwd());
+    const { claudeProjectKey } = await import("../setup/mcp.js");
+    const project = claudeProjectKey(process.cwd());
+    const configured = claudeSessionEntry(project, project)?.url;
     if (configured === undefined) return null;
     const url = new URL(configured);
     const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);

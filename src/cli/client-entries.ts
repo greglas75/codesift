@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { codexProjectDirectories, codexServerUrl } from "./setup/codex.js";
-import { claudeProjectKey } from "./setup/mcp.js";
 
 /**
  * Where the MCP clients on this machine say the CodeSift server is.
@@ -97,23 +96,4 @@ export function readClientEntries(home: string = homedir()): ClientEntries {
     read(codex, (content) => add(codex, codexServerUrl(content), project));
   }
   return { entries, unreadable };
-}
-
-/**
- * The URL Claude Code uses for a session in `cwd`: its local-scope project entry, then `.mcp.json`,
- * then the user-wide entry. Undefined when the one that wins is a stdio server or there is none.
- */
-export function claudeServerUrl(cwd: string, home: string = homedir()): string | undefined {
-  const readJson = (file: string): JsonObject => {
-    try {
-      return asObject(JSON.parse(readFileSync(file, "utf-8")));
-    } catch {
-      return {};
-    }
-  };
-  const user = readJson(join(home, ".claude.json"));
-  const project = claudeProjectKey(cwd);
-  const scopes = [asObject(user["projects"])[project], readJson(join(project, ".mcp.json")), user];
-  const winner = scopes.find((scope) => asObject(asObject(scope)["mcpServers"])["codesift"] !== undefined);
-  return serverUrl(winner);
 }

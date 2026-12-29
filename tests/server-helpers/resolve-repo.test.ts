@@ -130,6 +130,12 @@ describe("resolveRepoFromCwd", () => {
     expect(resolveRepoFromCwd("/Users/g/DEV/never-indexed", registryPath)).toBe("local/never-indexed");
   });
 
+  it("refuses the name of a repository registered for another directory", async () => {
+    await writeRegistry([{ name: "local/app", root: "/original/app", symbol_count: 10, file_count: 1 }]);
+    expect(() => resolveRepoFromCwd("/other/app", registryPath))
+      .toThrow(/\/other\/app is not indexed.*index_folder\(path="\/other\/app"\)/);
+  });
+
   it("falls back when registry is missing/unreadable", () => {
     expect(resolveRepoFromCwd("/Users/g/DEV/foo", "/no/such/registry.json")).toBe("local/foo");
   });

@@ -133,6 +133,9 @@ export async function runAutoPruneOnce(options: AutoPruneOptions): Promise<
       detached: true,
       stdio: out === undefined ? "ignore" : ["ignore", out, out],
     });
+    // A spawn that fails (EAGAIN, ENOENT) is reported here and does not throw; unheard, it reaches
+    // the daemon as an uncaught exception.
+    child.once("error", (error) => void logFailedSweep(options.dataDir, error));
     child.unref();
   } finally {
     // The child holds its own duplicate of the descriptor; ours would otherwise leak once per sweep.

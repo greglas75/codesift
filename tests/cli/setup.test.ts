@@ -582,6 +582,22 @@ describe("setup", () => {
       expect(content.mcpServers.codesift.headers).toEqual({ Authorization: "Bearer secret" });
     });
 
+    it("keeps the token and other fields when it repairs the directory of an HTTP entry", async () => {
+      const file = join(tempHome, ".claude.json");
+      const entry = {
+        type: "http", url: "http://127.0.0.1:7077/mcp?client=claude&cwd=%2Fgone", timeout: 9,
+        headers: { Authorization: "Bearer secret" },
+      };
+      await writeFile(file, JSON.stringify({ mcpServers: { codesift: entry } }));
+      const repaired = async (options: object) => {
+        await setup("claude", { http: true, cwd: "/proj", ...options });
+        return JSON.parse(await readFile(file, "utf-8")).mcpServers.codesift;
+      };
+      expect(await repaired({})).toEqual({ ...entry, url: "http://127.0.0.1:7077/mcp?client=claude&cwd=%2Fproj" });
+      // Another server must not receive this one's token.
+      expect((await repaired({ host: "100.69.215.9" })).headers).toBeUndefined();
+    });
+
     it("refuses to write a bearer token onto a plaintext remote URL", async () => {
       // Without the acknowledgement above, this is a replayable credential on the wire.
       await expect(

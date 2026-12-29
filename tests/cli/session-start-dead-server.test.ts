@@ -59,6 +59,18 @@ describe("SessionStart with an HTTP CodeSift entry", () => {
     expect(context).not.toContain("is available");
   });
 
+  // Bug caught: the hook connected to an address any cloned repository can put in its `.mcp.json`.
+  it.each([
+    ["not approved", {}, "is available"],
+    ["disabled", { enableAllProjectMcpServers: true, disabledMcpjsonServers: ["codesift"] }, "is available"],
+    ["approved", { enabledMcpjsonServers: ["codesift"] }, "is DOWN"],
+  ])("follows the repository's own .mcp.json only when it is approved: %s", async (_name, settings, expected) => {
+    configure({ projects: { [project]: settings } });
+    writeFileSync(join(project, ".mcp.json"), JSON.stringify(http()));
+    await stopServer();
+    expect(await announced()).toContain(expected);
+  });
+
   it("announces the tools when the server accepts connections", async () => {
     configure(http());
     expect(await announced()).toContain("CodeSift MCP is available");

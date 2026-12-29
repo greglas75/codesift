@@ -108,7 +108,7 @@ loadConfig();
 
 /** Build a fully-configured codesift McpServer (tools registered, not connected). */
 export function createCodesiftServer(
-  project?: { projectRoot: string; frameworkTools: readonly string[] },
+  project?: { projectRoot: string | null; frameworkTools: readonly string[] },
 ): McpServer {
   const s = new McpServer(
     { name: "codesift-mcp", version: PKG_VERSION },
@@ -331,10 +331,10 @@ export async function startHttpServer(
   const handler = createMcpHandler(async ({ requestInfo }) => {
     const context = currentRequestContext();
     // An unusable directory still gets a server (its tools/list must answer), without framework tools.
-    const projectRoot = context?.cwdProblem ? context.cwd : currentCwd();
+    const projectRoot = context?.cwdProblem ? null : currentCwd();
     // Finish detection before creating the server so the first tools/list and
     // every tools/call have the same project-specific registrations.
-    const frameworkTools = context?.cwdProblem ? [] : await detectAutoLoadToolsCached(projectRoot).catch(() => []);
+    const frameworkTools = projectRoot === null ? [] : await detectAutoLoadToolsCached(projectRoot).catch(() => []);
     const s = createCodesiftServer({ projectRoot, frameworkTools });
     const client = clientFromUrl(requestInfo?.url ?? "");
     const platform = envPlatformForHttp !== "unknown"

@@ -80,6 +80,7 @@ export function isAncestorOrEqual(ancestor: string, descendant: string): boolean
  *     what flags the mismatch to the caller (hint H19).
  *  5. If nothing matches, fall back to `local/<basename(cwd)>` so the tool
  *     surfaces a clear NOT INDEXED error instead of silently using a stale value.
+ *     When that name belongs to another directory, throw that error here.
  */
 export function resolveRepoFromCwd(cwd: string, registryPath: string = registryPathFromEnv()): string {
   const usable = loadRegistrySync(registryPath).filter(
@@ -110,8 +111,16 @@ export function resolveRepoFromCwd(cwd: string, registryPath: string = registryP
     // getRepoName is the same function index_folder registers under, so an unindexed worktree now
     // reports a name that does not exist (`local/repo@worktree`) and the tools say so, instead of
     // describing somebody else's files. For a plain directory it yields the same
-    // `local/<basename>` as before, so nothing else changes.
-    return getRepoName(cwd);
+    // `local/<basename>` as before, unless another directory is registered under that name.
+    const name = getRepoName(cwd);
+    const namesake = loadRegistrySync(registryPath).find((r) => r.name === name && typeof r.root === "string");
+    if (namesake && canonicalPath(namesake.root) !== canonicalPath(cwd)) {
+      throw new Error(
+        `${cwd} is not indexed, and "${name}" is a different directory (${namesake.root}). `
+        + `Run index_folder(path="${cwd}") first, or pass \`repo=\` explicitly.`,
+      );
+    }
+    return name;
   }
   candidates.sort((a, b) => b.root.length - a.root.length);
   return candidates[0]!.name;
