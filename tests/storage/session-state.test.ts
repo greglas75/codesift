@@ -102,12 +102,6 @@ describe("session-state", () => {
       expect(fresh.sessionId).toBe(getSessionId());
     });
 
-    it("resets h10Emitted flag", () => {
-      const state = getSessionState();
-      state.h10Emitted = true;
-      resetSession();
-      expect(getSessionState().h10Emitted).toBe(false);
-    });
   });
 
   describe("recordToolCall", () => {

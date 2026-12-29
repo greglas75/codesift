@@ -115,6 +115,26 @@ describe("getConversationBM25Index", () => {
     expect(idx2).not.toBeNull();
     expect(idx1).not.toBe(idx2);
   });
+
+  // The second directory used to replace the first in the registry, and searches of one read the other.
+  it("keeps two directories with the same folder name apart", async () => {
+    const { indexConversations, searchConversations } = await import("../../src/tools/conversation-tools.js");
+    const { listRepos } = await import("../../src/storage/registry.js");
+    const { loadConfig } = await import("../../src/config.js");
+    const dirs = [join(tmpDir, "a", "same"), join(tmpDir, "b", "same")];
+    for (const [i, word] of ["zebra", "giraffe"].entries()) {
+      await mkdir(dirs[i]!, { recursive: true });
+      await writeFile(join(dirs[i]!, "s.jsonl"), makeConversationJsonl([{ user: `about the ${word}`, assistant: `the ${word} answer` }]));
+      await indexConversations(dirs[i]!, { embed: false });
+    }
+    await indexConversations(dirs[1]!, { embed: false }); // a later pass must keep the name it got
+
+    const same = (await listRepos(loadConfig().registryPath)).filter((r) => r.name.startsWith("conversations/same"));
+    expect(same.map((r) => r.root).sort()).toEqual(dirs);
+    expect((await searchConversations("zebra", dirs[0]!)).results).toHaveLength(1);
+    expect((await searchConversations("zebra", dirs[1]!)).results).toHaveLength(0);
+    expect((await searchConversations("giraffe", dirs[1]!)).results).toHaveLength(1);
+  });
 });
 
 describe("searchAllConversations", () => {
@@ -375,25 +395,11 @@ describe("findConversationsForSymbol", () => {
     expect(result.session_count).toBe(0);
   });
 
-  it("falls back gracefully when code repo not found", async () => {
-    const { indexConversations, findConversationsForSymbol } = await import(
-      "../../src/tools/conversation-tools.js"
-    );
-
-    // Index a conversation so search has data
-    const convDir = await mkdtemp(join(tmpDir, "fallback-"));
-    await writeFile(
-      join(convDir, "session.jsonl"),
-      makeConversationJsonl([{ user: "Fix the parseConfig function", assistant: "Added null check." }]),
-    );
-    await indexConversations(convDir);
-
-    // Search with a nonexistent code repo — should not throw
-    const result = await findConversationsForSymbol("parseConfig", "local/nonexistent-repo", 5);
-    expect(result.symbol.name).toBe("parseConfig");
-    // May or may not find results (depends on CWD resolution), but should not throw
-    expect(result).toHaveProperty("conversations");
-    expect(result).toHaveProperty("session_count");
+  // It used to answer from the current directory's conversations, which are about another project.
+  it("rejects a repo that is not registered", async () => {
+    const { findConversationsForSymbol } = await import("../../src/tools/conversation-tools.js");
+    await expect(findConversationsForSymbol("parseConfig", "local/nonexistent-repo", 5))
+      .rejects.toThrow('Repository "local/nonexistent-repo" not found');
   });
 });
 

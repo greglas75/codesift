@@ -30,8 +30,11 @@ import {
   countIndexRows,
   readOnlyUri,
 } from "../../storage/sqlite/overlay.js";
+import { collectExtractorVersionMismatches } from "../../storage/index-version.js";
+import { EXTRACTOR_VERSIONS } from "../index-shared.js";
 import { parsePorcelainZ } from "./worktree-seed.js";
 import { runGit } from "../git-exec.js";
+import type { CodeIndex } from "../../types.js";
 
 /** File name of a base: `base-<16 hex>.db` beside the indexes. `prune` keeps it while an overlay points at it. */
 export const BASE_FILE_PATTERN = /^base-[0-9a-f]{16}\.db$/;
@@ -117,6 +120,48 @@ async function dirtyPaths(root: string): Promise<string[]> {
   return [...paths];
 }
 
+/** The extractor versions an index database records, as stored; null when it records none. */
+async function recordedExtractorVersions(dbPath: string): Promise<string | null> {
+  const Db = await sqlite();
+  const db = new Db(readOnlyUri(dbPath), { open: true });
+  try {
+    const hasMeta = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
+    const raw = hasMeta ? meta(db, "extractor_version") : undefined;
+    return raw === undefined || raw === "null" ? null : raw;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Whether an index holds the output of exactly the extractors this process runs.
+ *
+ * Copying one hands its version stamp to the new worktree: `index_folder` reports success and every
+ * tool then refuses the index as stale. Judged without reading the file list, so a key the index
+ * lacks counts as a mismatch even if the tree holds no such file. An index that records no versions,
+ * or cannot be read, is not current: the alternative is another donor or a full index, both correct.
+ */
+export async function hasCurrentExtractors(dbPath: string): Promise<boolean> {
+  const raw = await recordedExtractorVersions(dbPath).catch((err: unknown) => {
+    console.error(`[codesift] ${dbPath}: not usable as a seed (${err instanceof Error ? err.message : String(err)})`);
+    return null;
+  });
+  if (raw === null) return false;
+  let recorded: Record<string, string>;
+  try {
+    recorded = JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return false;
+  }
+  return collectExtractorVersionMismatches(
+    {
+      extractor_version: recorded,
+      files: Object.keys(EXTRACTOR_VERSIONS).map((language) => ({ language })) as CodeIndex["files"],
+    },
+    { ...EXTRACTOR_VERSIONS },
+  ).length === 0;
+}
+
 function readBase(path: string, db: DatabaseSyncType): BaseSnapshot {
   const prefix = meta(db, OVERLAY_BASE_PREFIX_KEY) ?? `${meta(db, "repo") ?? ""}:`;
   const dirty = JSON.parse(meta(db, BASE_DIRTY_KEY) ?? "[]") as unknown;
@@ -154,7 +199,11 @@ export async function baseForDonor(
     }
   }
 
-  const key = createHash("sha1").update(`${familyName}\0${donor.commit ?? ""}\0${donorDb}`).digest("hex").slice(0, 16);
+  // The versions are part of the key: a donor re-extracted at the same commit must not get its old base back.
+  const versions = await recordedExtractorVersions(donorDb);
+  const key = createHash("sha1")
+    .update(`${familyName}\0${donor.commit ?? ""}\0${donorDb}${versions === null ? "" : `\0${versions}`}`)
+    .digest("hex").slice(0, 16);
   const path = join(dataDir, `base-${key}.db`);
   if (existsSync(path)) {
     // A reused base is as new as its newest user: `prune` spares a base for an hour after this, which
@@ -186,6 +235,11 @@ export async function baseForDonor(
     const prefix = `${familyName}:`;
     const copy = new Db(temp, { open: true });
     try {
+      // The donor was re-extracted between reading its versions and copying it: published under this key,
+      // the copy would be handed to later donors of the other version.
+      if ((meta(copy, "extractor_version") ?? "null") !== (versions ?? "null")) {
+        throw new Error(`donor ${donor.name} was re-indexed while its base was being copied`);
+      }
       copy.exec("BEGIN IMMEDIATE");
       const from = `${donor.name}:`;
       if (from !== prefix) renamePrefix(copy, from, prefix);

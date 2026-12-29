@@ -10,6 +10,7 @@ import {
   skipNestDecorators,
   findNestObjectProperty,
   firstNestDecoratorArgument,
+  readNestPaths,
   stripLeadingNestComments,
 } from "./shared.js";
 import type { NestToolError } from "../nest-tools.js";
@@ -18,6 +19,10 @@ import type { NestToolError } from "../nest-tools.js";
 // Wave 3 Feature 4: nest_openapi_extract — @nestjs/swagger → OpenAPI 3.1
 // ---------------------------------------------------------------------------
 
+interface SchemaRef { type?: string; $ref?: string }
+interface ResponseSchema extends SchemaRef { items?: SchemaRef }
+interface ResponseObject { description?: string; content?: { [mime: string]: { schema: ResponseSchema } } }
+
 export interface OpenAPIOperation {
   path: string;
   method: string;
@@ -25,9 +30,9 @@ export interface OpenAPIOperation {
   description?: string;
   tags?: string[];
   security?: Array<{ [scheme: string]: string[] }>;
-  parameters: Array<{ name: string; in: "path" | "query" | "header"; required: boolean; schema?: { type: string } }>;
-  requestBody?: { content: { [mime: string]: { schema: { $ref?: string; type?: string } } } };
-  responses: { [statusCode: string]: { description?: string; content?: { [mime: string]: { schema: { $ref?: string } } } } };
+  parameters: Array<{ name: string; in: "path" | "query" | "header"; required: boolean; schema?: { type: string; items?: SchemaRef } }>;
+  requestBody?: { content: { [mime: string]: { schema: ResponseSchema } } };
+  responses: { [statusCode: string]: ResponseObject };
 }
 
 export interface OpenAPISchema {
@@ -130,29 +135,22 @@ export async function nestOpenAPIExtract(
 
     const openApiMethods = ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options"];
     const methods = [...openApiMethods, "All"];
-    const masked = maskNestSource(source);
     const classRanges = findNestClassRanges(source);
     const routeMatches: Array<{
       method: string;
       index: number;
       end: number;
-      routePath: string;
+      routePaths: string[];
     }> = [];
 
     for (const method of methods) {
-      const methodRe = new RegExp(
-        `@${method}\\s*\\(\\s*(?:['"\\x60]([^'"\\x60]*)['"\\x60])?\\s*\\)`,
-        "g",
-      );
-      let methodMatch: RegExpExecArray | null;
-      while ((methodMatch = methodRe.exec(source)) !== null) {
-        if (masked[methodMatch.index] !== "@") continue;
-        routeMatches.push({
-          method,
-          index: methodMatch.index,
-          end: methodMatch.index + methodMatch[0].length,
-          routePath: methodMatch[1] ?? "",
-        });
+      for (const call of findDecoratorCalls(source, method)) {
+        const routePaths = readNestPaths(call.args, source);
+        if (!routePaths) {
+          errors.push({ file: file.path, reason: `Could not read the path of @${method}(${call.args})` });
+          continue;
+        }
+        routeMatches.push({ method, index: call.start, end: call.end, routePaths });
       }
     }
     routeMatches.sort((left, right) => left.index - right.index);
@@ -170,8 +168,11 @@ export async function nestOpenAPIExtract(
       const classBlockStart = findNestDecoratorBlockStart(source, classDeclarationStart, classLowerBound);
       const classDecorators = source.slice(classBlockStart, owner.bodyStart);
       const ctrlArgs = findDecoratorCalls(classDecorators, "Controller")[0]?.args ?? "";
-      const ctrlMatch = /^\s*(?:['"`]([^'"`]*)['"`]|\{[\s\S]*?\bpath:\s*['"`]([^'"`]*)['"`])/.exec(ctrlArgs);
-      const ctrlPrefix = ctrlMatch?.[1] ?? ctrlMatch?.[2] ?? "";
+      const ctrlPrefixes = readNestPaths(ctrlArgs, source);
+      if (!ctrlPrefixes) {
+        errors.push({ file: file.path, reason: `Could not read the path of @Controller(${ctrlArgs}) for ${method.name}` });
+        continue;
+      }
       const tagsArgs = findDecoratorCalls(classDecorators, "ApiTags")[0]?.args;
       const tags = tagsArgs
         ? [...tagsArgs.matchAll(/['"`]([^'"`]+)['"`]/g)].map((match) => match[1]!)
@@ -195,20 +196,7 @@ export async function nestOpenAPIExtract(
       for (const responseCall of findDecoratorCalls(lookFwd, "ApiResponse")) {
         const status = /\bstatus:\s*(\d+)/.exec(responseCall.args)?.[1];
         if (!status) continue;
-        const responseDescription = stringOption(responseCall.args, "description");
-        const responseType = /\btype:\s*(\w+)/.exec(responseCall.args)?.[1];
-        responses[status] = {
-          ...(responseDescription ? { description: responseDescription } : {}),
-          ...(responseType
-            ? {
-                content: {
-                  "application/json": {
-                    schema: { $ref: `#/components/schemas/${responseType}` },
-                  },
-                },
-              }
-            : {}),
-        };
+        responses[status] = describeResponse(responseCall.args);
       }
       const specializedResponses: Record<string, string> = {
         ApiOkResponse: "200", ApiCreatedResponse: "201", ApiAcceptedResponse: "202",
@@ -221,14 +209,7 @@ export async function nestOpenAPIExtract(
       };
       for (const [decorator, status] of Object.entries(specializedResponses)) {
         for (const responseCall of findDecoratorCalls(lookFwd, decorator)) {
-          const responseDescription = stringOption(responseCall.args, "description");
-          const responseType = /\btype:\s*(\w+)/.exec(responseCall.args)?.[1];
-          responses[status] = {
-            ...(responseDescription ? { description: responseDescription } : {}),
-            ...(responseType
-              ? { content: { "application/json": { schema: { $ref: `#/components/schemas/${responseType}` } } } }
-              : {}),
-          };
+          responses[status] = describeResponse(responseCall.args);
         }
       }
       if (Object.keys(responses).length === 0) {
@@ -239,7 +220,7 @@ export async function nestOpenAPIExtract(
       // The name may be followed by pipes (`@Query('n', new Pipe({..}))`) and further decorators.
       const declarationAfter = (call: { end: number }): RegExpExecArray | null => {
         const cursor = skipNestDecorators(maskedLookFwd, call.end);
-        return cursor === undefined ? null : /^(\w+)[?!]?\s*:\s*(\w+)/.exec(lookFwd.slice(cursor));
+        return cursor === undefined ? null : /^(\w+)[?!]?\s*:\s*(Array\s*<\s*\w+\s*>|\w+(?:\[\])?)/.exec(lookFwd.slice(cursor));
       };
       const inputCalls = (["Param", "Query"] as const)
         .flatMap((kind) => findDecoratorCalls(lookFwd, kind).map((call) => ({ ...call, kind })))
@@ -248,11 +229,12 @@ export async function nestOpenAPIExtract(
         const name = /^(['"`])([^'"`$]+)\1$/.exec(firstNestDecoratorArgument(call.args))?.[2];
         const declaration = declarationAfter(call);
         if (!name || !declaration) continue;
+        const schema = mapTsTypeToOpenAPISchema(declaration[2]!);
         parameters.push({
           name,
           in: call.kind === "Param" ? "path" : "query",
           required: call.kind === "Param",
-          schema: { type: mapTsTypeToOpenAPISchema(declaration[2]!).type ?? "object" },
+          schema: { type: schema.type ?? "object", ...(schema.items ? { items: schema.items } : {}) },
         });
       }
 
@@ -267,39 +249,41 @@ export async function nestOpenAPIExtract(
         requestBody = {
           content: {
             "application/json": {
-              schema: { $ref: `#/components/schemas/${bodyType}` },
+              schema: mapTsTypeToOpenAPISchema(bodyType),
             },
           },
         };
       }
 
-      const fullPath =
-        `/${ctrlPrefix}/${route.routePath}`
-          .replace(/\/+/g, "/")
-          .replace(/:([A-Za-z_]\w*)/g, "{$1}")
-          .replace(/\/$/, "") || "/";
+      for (const [ctrlPrefix, routePath] of ctrlPrefixes.flatMap((c) => route.routePaths.map((r) => [c, r] as const))) {
+        const fullPath =
+          `/${ctrlPrefix}/${routePath}`
+            .replace(/\/+/g, "/")
+            .replace(/:([A-Za-z_]\w*)/g, "{$1}")
+            .replace(/\/$/, "") || "/";
 
-      if (!paths[fullPath]) paths[fullPath] = {};
-      const emittedMethods = route.method === "All" ? openApiMethods : [route.method];
-      for (const emittedMethod of emittedMethods) {
-        const operation: OpenAPIOperation = {
-          path: fullPath,
-          method: emittedMethod.toUpperCase(),
-          parameters,
-          responses,
-        };
-        if (summary) operation.summary = summary;
-        if (description) operation.description = description;
-        if (tags) operation.tags = tags;
-        if (bearerAuth) operation.security = [{ bearer: [] }];
-        if (requestBody) operation.requestBody = requestBody;
+        if (!paths[fullPath]) paths[fullPath] = {};
+        const emittedMethods = route.method === "All" ? openApiMethods : [route.method];
+        for (const emittedMethod of emittedMethods) {
+          const operation: OpenAPIOperation = {
+            path: fullPath,
+            method: emittedMethod.toUpperCase(),
+            parameters,
+            responses,
+          };
+          if (summary) operation.summary = summary;
+          if (description) operation.description = description;
+          if (tags) operation.tags = tags;
+          if (bearerAuth) operation.security = [{ bearer: [] }];
+          if (requestBody) operation.requestBody = requestBody;
 
-        const methodKey = emittedMethod.toLowerCase();
-        if (paths[fullPath]![methodKey]) {
-          errors.push({ file: file.path, reason: `Duplicate OpenAPI operation ${emittedMethod.toUpperCase()} ${fullPath}` });
-          continue;
+          const methodKey = emittedMethod.toLowerCase();
+          if (paths[fullPath]![methodKey]) {
+            errors.push({ file: file.path, reason: `Duplicate OpenAPI operation ${emittedMethod.toUpperCase()} ${fullPath}` });
+            continue;
+          }
+          paths[fullPath]![methodKey] = operation;
         }
-        paths[fullPath]![methodKey] = operation;
       }
     }
   }
@@ -313,6 +297,17 @@ export async function nestOpenAPIExtract(
     paths,
     components: { schemas },
     ...(errors.length > 0 ? { errors } : {}),
+  };
+}
+
+/** `type:` names a DTO, or an array of it as `[Dto]` or with `isArray: true`. */
+function describeResponse(args: string): ResponseObject {
+  const description = stringOption(args, "description");
+  const type = /^(\[\s*)?(\w+)/.exec(findNestObjectProperty(args, "type") ?? "");
+  const schema = type && mapTsTypeToOpenAPISchema(type[1] || findNestObjectProperty(args, "isArray")?.trim() === "true" ? `${type[2]}[]` : type[2]!);
+  return {
+    ...(description ? { description } : {}),
+    ...(schema ? { content: { "application/json": { schema } } } : {}),
   };
 }
 

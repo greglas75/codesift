@@ -34,26 +34,39 @@ describe("yii3MigrationAudit", () => {
     expect(r.by_category.length).toBeGreaterThan(0);
   });
 
+  // A group import is the other way to bring in the console controller.
+  it("counts a console controller imported in a group", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "yii3-console-"));
+    try {
+      await writeFile(join(dir, "JobController.php"),
+        "<?php\nuse yii\\console\\{Controller, ExitCode};\nclass JobController extends Controller {}\n");
+      const meta = await indexFolder(dir, { watch: false });
+      const result = await yii3MigrationAudit(meta.repo);
+      expect(result.by_category.find((c) => c.category === "console")?.count).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   // Catches a category regex that starts or stops matching. The numbers are counted by hand
-  // from the fixture, with two known exceptions that pin current behaviour:
-  // console 2 includes UserController (it extends yii\\web\\Controller, an over-count), and
-  // form-model 1 misses the `->load(\\Yii::$app->request->post())` with a leading backslash.
+  // from the fixture. console is SyncController only: UserController also `extends Controller`, but
+  // imports it from yii\web. form-model includes the load() call with a leading backslash.
   it("counts every Yii2 call site in the fixture by category and severity", async () => {
     const r = await yii3MigrationAudit(REPO);
 
     expect(Object.fromEntries(r.by_category.map((c) => [c.category, c.count]))).toEqual({
       "service-locator": 4, module: 1, "active-record": 1,
       rbac: 7, view: 4, logger: 3, request: 2, "user-identity": 2, validators: 2, widgets: 2,
-      "url-manager": 2, console: 2, "object-factory": 1, aliases: 1, i18n: 1, response: 1,
-      "form-model": 1,
+      "url-manager": 2, console: 1, "object-factory": 1, aliases: 1, i18n: 1, response: 1,
+      "form-model": 2,
       "application-props": 3, session: 1, queue: 1,
       migrations: 2,
     });
     expect(r.by_severity).toEqual({ critical: 6, high: 31, medium: 5, low: 2 });
     expect(r.scanned_files).toBe(8);
     expect(r.total_call_sites).toBe(44);
-    // 10 trivial, 19 small, 14 medium, 1 large call site at the per-call hour ranges.
-    expect(r.effort_estimate).toMatchObject({ hours_low: 23, hours_high: 70 });
+    // 10 trivial, 20 small, 13 medium, 1 large call site at the per-call hour ranges.
+    expect(r.effort_estimate).toMatchObject({ hours_low: 23, hours_high: 68 });
     expect(r.blockers).toEqual([]);
     expect(r.decision_signal).toBe("consider-yii3");
     expect(r.php_version_required).toBe(">=7.2.0");
