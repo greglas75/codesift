@@ -42,7 +42,7 @@ function warnUnusableCwd(value: string, why: string): void {
   if (warnedCwdValues.has(value) || warnedCwdValues.size >= MAX_WARNED_CWD_VALUES) return;
   warnedCwdValues.add(value);
   const logged = value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (char) =>
-    "\\u" + char.codePointAt(0)!.toString(16).padStart(4, "0"),
+    `\\u{${char.codePointAt(0)!.toString(16)}}`,
   );
   console.error(
     `[codesift] ignoring ?cwd=${logged} — ${why}. Repo auto-resolution needs the client's MCP roots `

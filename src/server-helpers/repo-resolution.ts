@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve, sep } from "node:path";
+import { join, isAbsolute, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { registryPathFromEnv } from "../config.js";
-import { isConversationIndexRoot } from "../tools/conversation-paths.js";
 import { findWorkingTree, canonicalPath } from "../utils/worktree.js";
 import { getRepoName } from "../storage/registry.js";
 import { currentCwd, hasRequestContext } from "./request-context.js";
@@ -16,6 +16,8 @@ import { currentCwd, hasRequestContext } from "./request-context.js";
 // repo*, and reading it the obvious way points the investigation at the wrong tree entirely.
 // The real repo is in the RESULT, and the tracker reads it from there now.
 const TOOLS_WITHOUT_REPO = new Set(["list_repos", "index_file", "index_folder", "index_repo", "index_conversations", "discover_tools", "describe_tools", "search_conversations", "search_all_conversations", "get_session_snapshot", "get_session_context", "usage_stats", "usage_hotspots", "usage_trace_session", "retros_list", "retros_analyze", "memory_candidate_extract", "optimization_candidates", "pope_insights_push_candidates", "test_tool"]);
+
+const CONVERSATIONS_PREFIX = join(homedir(), ".claude", "projects") + sep;
 
 export interface RegistryRepoMeta {
   name: string;
@@ -84,7 +86,7 @@ export function resolveRepoFromCwd(cwd: string, registryPath: string = registryP
   const usable = loadRegistrySync(registryPath).filter(
     (r) =>
       typeof r.root === "string" &&
-      !isConversationIndexRoot(r.root) &&
+      !r.root.startsWith(CONVERSATIONS_PREFIX) &&
       r.symbol_count > 0,
   );
 

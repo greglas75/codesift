@@ -135,6 +135,14 @@ it("blocks output escaping to a same-prefix sibling through .. and symlinks", as
   await expect(readFile(join(sibling, "new.md"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+// Bug it catches: the caller's directory and the project root spelled differently (/tmp and /private/tmp).
+it("writes inside a project that the caller reached through a symlink", async () => {
+  const alias = join(daemon, "alias");
+  await symlink(cwd, alias, "junction");
+  await call("generate_claude_md", { repo, output_path: join(alias, "SUMMARY.md") });
+  expect(await readFile(join(cwd, "SUMMARY.md"), "utf8")).not.toBe("");
+});
+
 it("rejects blank output_path instead of writing to a directory or a whitespace filename", async () => {
   const error = /output_path must not be empty/;
   await expect(call("consolidate_memories", { output_path: "" })).rejects.toThrow(error);
