@@ -150,16 +150,14 @@ regression it exists to catch. **12/12** after the change.
 Worth copying elsewhere: `rt --repeat N <cmd>` runs N times in ONE job and reports the failure RATE.
 It turns "is this a flake?" into a measurement instead of an argument.
 
-### 2.4 Git-dependent tests must skip where the mirror has no `.git`
+### 2.4 Git-dependent tests skip in a linked worktree
 
-`tests/scripts/journal-citation-check.test.ts` validates cited SHAs with `git log --all`, and its
-expected counts are counts against this repo's real history. The farm mirrors the working tree
-**without `.git`**, so every SHA looked ungrounded and the file failed on an environment gap. It now
-skips when `git rev-parse --git-dir` fails — visibly, as a skip — and runs in full locally.
+`tests/scripts/journal-citation-check.test.ts` checks cited SHAs against this repo's real history. Since
+2026-12-29 `.tf.json` has `"git": "full"`, so the farm gets `.git` (33 MB) from a normal checkout and the
+test runs there. `rt` does not send `.git` from a linked worktree: there the test still skips, visibly.
+GitHub CI checks out the full history and always runs it.
 
-The better fix is farm-side (mirror `.git`), and it is still listed in section 1. Until then, tests
-that inspect this checkout's history need the same guard. Tests that create and exercise their own
-temporary repositories do not depend on the mirror's `.git` and must continue to run.
+Tests that create their own temporary repositories do not depend on this.
 
 ---
 
