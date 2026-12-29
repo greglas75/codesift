@@ -63,8 +63,7 @@ function resolveHubBase(): string {
  * Cache directory for one model. Mirror downloads are kept apart: their digest is the mirror's
  * own claim, so they must not be served once HF_ENDPOINT is removed or changed.
  */
-function modelCacheDir(cacheDir: string, modelId: string): string {
-  const base = resolveHubBase();
+function modelCacheDir(cacheDir: string, modelId: string, base: string): string {
   if (base === DEFAULT_HF_BASE) return join(cacheDir, slugify(modelId));
   const mirror = createHash("sha256").update(base).digest("hex").slice(0, 16);
   return join(cacheDir, `mirror-${mirror}`, slugify(modelId));
@@ -81,24 +80,18 @@ function isCacheValid(path: string): boolean {
 }
 
 async function downloadToCache(
+  base: string,
   modelId: string,
   filename: string,
   cacheDir: string,
   opts?: { timeoutMs?: number; maxBytes?: number; inactivityMs?: number },
 ): Promise<string> {
-  validateInput(modelId, filename);
-
-  const modelDir = modelCacheDir(cacheDir, modelId);
+  const modelDir = modelCacheDir(cacheDir, modelId, base);
   const finalPath = join(modelDir, filename);
-
-  // FIX-4: cache hit only valid when file is non-empty
-  if (isCacheValid(finalPath)) {
-    return finalPath;
-  }
 
   await mkdir(modelDir, { recursive: true });
 
-  const url = `${resolveHubBase()}/${modelId}/resolve/main/${filename}`;
+  const url = `${base}/${modelId}/resolve/main/${filename}`;
   const timeoutMs = opts?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
   const maxBytes = opts?.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const inactivityMs = opts?.inactivityMs;
@@ -189,7 +182,9 @@ export async function ensureModelFile(
   // Fast-path validation (throws synchronously via rejected promise before map lookup)
   validateInput(modelId, filename);
 
-  const modelDir = modelCacheDir(cacheDir, modelId);
+  // Read once: the directory and the URL must name the same Hub.
+  const base = resolveHubBase();
+  const modelDir = modelCacheDir(cacheDir, modelId, base);
   const finalPath = join(modelDir, filename);
 
   // FIX-4: cache hit only valid when file is non-empty
@@ -202,7 +197,7 @@ export async function ensureModelFile(
   if (existing) return existing;
 
   let promise: Promise<string>;
-  promise = downloadToCache(modelId, filename, cacheDir, opts).finally(() => {
+  promise = downloadToCache(base, modelId, filename, cacheDir, opts).finally(() => {
     if (inflight.get(finalPath) === promise) inflight.delete(finalPath);
   });
 

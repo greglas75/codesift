@@ -27,7 +27,7 @@ async function resetConfig(): Promise<void> {
  * An indexed repo whose symbol vectors point the query at `d.ts` (vectors for `vectorFiles` only),
  * plus chunks for `chunked` only.
  */
-async function repoWithChunksFor(chunked: string[], vectorFiles: string[] = FILES): Promise<string> {
+async function repoWithChunksFor(chunked: string[], vectorFiles: string[] = FILES, chunkModel = "embeddinggemma"): Promise<string> {
   const root = join(dir, "repo");
   mkdirSync(root);
   for (const file of FILES) {
@@ -62,7 +62,7 @@ async function repoWithChunksFor(chunked: string[], vectorFiles: string[] = FILE
   await saveChunkIndex(
     getChunkPath(meta.index_path), chunks, getChunkEmbeddingPath(meta.index_path),
     new Map(chunks.map((c) => [c.id, new Float32Array([1, 0])])),
-    { hashes: new Map(), model: "embeddinggemma" },
+    { hashes: new Map(), model: chunkModel },
   );
 
   process.env["CODESIFT_EMBEDDING_PROVIDER"] = "ollama";
@@ -141,6 +141,15 @@ describe("semantic search with a chunk index", () => {
 
     expect(text).toContain("without text-match fusion");
     expect(text).toContain("d.ts");
+  });
+
+  it("ignores old potion chunks after symbol metadata has already switched models", async () => {
+    const repo = await repoWithChunksFor(FILES, FILES, "minishlab/potion-base-8M");
+
+    const text = await search(repo);
+
+    expect(text).toContain("d.ts");
+    expect(text).not.toContain("CHUNK");
   });
 
   it("still answers from the chunks when they cover the repo", async () => {

@@ -170,6 +170,7 @@ export async function loadChunkManifest(filePath: string): Promise<ChunkIndexMan
 }
 
 export interface ResolvedChunkIndexPaths {
+  model?: string;
   chunks: string;
   embeddings: string;
 }
@@ -186,6 +187,7 @@ export async function resolveChunkIndexPaths(
   if (!manifest) return { chunks: chunkPath, embeddings: embeddingPath };
   const directory = dirname(chunkPath);
   return {
+    ...(manifest.model !== undefined && { model: manifest.model }),
     chunks: join(directory, manifest.chunks),
     embeddings: join(directory, manifest.embeddings),
   };

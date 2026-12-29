@@ -1,8 +1,9 @@
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
+import type { Config } from "../config.js";
 import type { CodeSymbol, SearchResult } from "../types.js";
 import { withEmbedSlot } from "./embed-gate.js";
 import { importTransformers, localEmbeddingRemedy } from "./optional-transformers.js";
-import { StaticEmbeddingProvider } from "./static-embedding-provider.js";
+import { StaticEmbeddingProvider, staticEmbeddingModel } from "./static-embedding-provider.js";
 
 const MAX_SYMBOL_SOURCE_CHARS = 200;
 const MAX_ERROR_DETAIL_CHARS = 200;
@@ -473,12 +474,27 @@ export function expectedEmbeddingModel(
     case "voyage": return "voyage-code-3";
     case "openai": return openaiModel ?? DEFAULT_OPENAI_MODEL;
     case "ollama": return ollamaModel ?? "nomic-embed-text";
-    case "local": return localModel ?? DEFAULT_LOCAL_MODEL;
+    case "local": {
+      const model = localModel ?? DEFAULT_LOCAL_MODEL;
+      return isStaticEmbeddingModel(model) ? staticEmbeddingModel(model) : model;
+    }
   }
 }
 const DEFAULT_LOCAL_DIMS = 768;
 const STATIC_EMBEDDING_MODEL_PREFIX = "minishlab/potion";
 const STATIC_EMBEDDING_MODEL_SUBSTRING = "model2vec";
+
+function isStaticEmbeddingModel(model: string): boolean {
+  return model.startsWith(STATIC_EMBEDDING_MODEL_PREFIX) || model.includes(STATIC_EMBEDDING_MODEL_SUBSTRING);
+}
+
+/** Old static vectors have the same width. Only a matching model stamp establishes compatibility. */
+export function configuredStaticModel(config: Config): string | null {
+  const { embeddingProvider, localModel } = config;
+  return embeddingProvider === "local" && localModel && isStaticEmbeddingModel(localModel)
+    ? staticEmbeddingModel(localModel)
+    : null;
+}
 
 /**
  * Some open-weights instruction-tuned models require task-specific prefixes for
@@ -696,7 +712,7 @@ export function createEmbeddingProvider(
     }
     case "local": {
       const model = config.localModel ?? DEFAULT_LOCAL_MODEL;
-      if (model.startsWith(STATIC_EMBEDDING_MODEL_PREFIX) || model.includes(STATIC_EMBEDDING_MODEL_SUBSTRING)) {
+      if (isStaticEmbeddingModel(model)) {
         return new StaticEmbeddingProvider(model);
       }
       return new LocalProvider(model);

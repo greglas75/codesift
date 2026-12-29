@@ -1,141 +1,162 @@
-// Model2Vec tokenization helpers — extracted from static-embedding-provider.ts.
-//
-// All logic here is pure (no I/O, no caching). The provider imports these to
-// keep its own line count inside the project's 100-exec-line cap.
+// The BERT WordPiece pipeline used by potion-code-16M and potion-base-8M.
+const DEFAULT_MAX_LENGTH = 512;
+const MAX_WORD_CHARS = 100;
 
-/**
- * Parse a HF tokenizer.json vocab map, tolerating both the nested WordPiece shape
- * `{ model: { vocab: {...} } }` and the flat `{ vocab: {...} }` shape. Throws a
- * descriptive error when no usable map is present (CQ8: external file, validated).
- */
-export function parseVocab(raw: unknown): Map<string, number> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    throw new Error("static-embedding: tokenizer.json must be a JSON object");
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
-  const obj = raw as Record<string, unknown>;
-  const model = obj["model"];
-  const nested =
-    model && typeof model === "object" && !Array.isArray(model)
-      ? (model as Record<string, unknown>)["vocab"]
-      : undefined;
-  const flat = obj["vocab"];
-  const vocabRaw = nested ?? flat;
+export interface Tokenizer {
+  vocab: Map<string, number>;
+  /** Literals such as `[UNK]` that become one token before any normalization. */
+  added: Map<string, number>;
+  maxLength: number;
+  /** Characters read from a text. Model2Vec allows the median token length for each of `maxLength` tokens. */
+  maxChars: number;
+}
 
-  if (!vocabRaw || typeof vocabRaw !== "object" || Array.isArray(vocabRaw))
-    throw new Error("static-embedding: tokenizer.json missing a usable vocab map");
+export function parseTokenizer(raw: unknown): Tokenizer {
+  if (!isObject(raw)) throw new Error("static-embedding: tokenizer.json must be a JSON object");
+  const { model, normalizer, pre_tokenizer: pre, truncation } = raw;
+  if (!isObject(model) || model.type !== "WordPiece")
+    throw new Error(`static-embedding: unsupported tokenizer ${isObject(model) ? model.type : "missing"}, expected WordPiece`);
+  if (!isObject(normalizer) || normalizer.type !== "BertNormalizer" ||
+      normalizer.clean_text !== true || normalizer.handle_chinese_chars !== true ||
+      normalizer.lowercase !== true || (normalizer.strip_accents ?? true) !== true)
+    throw new Error(`static-embedding: unsupported normalizer ${isObject(normalizer) ? normalizer.type : "missing"}, expected lowercase BertNormalizer with cleaning, CJK handling and accent stripping`);
+  if (!isObject(pre) || pre.type !== "BertPreTokenizer")
+    throw new Error(`static-embedding: unsupported pre-tokenizer ${isObject(pre) ? pre.type : "missing"}, expected BertPreTokenizer`);
+  if (model.unk_token !== "[UNK]" || model.continuing_subword_prefix !== "##" ||
+      model.max_input_chars_per_word !== MAX_WORD_CHARS)
+    throw new Error("static-embedding: unsupported WordPiece settings, expected [UNK], ## and a 100-character limit");
 
+  const maxLength = truncation === null || truncation === undefined
+    ? DEFAULT_MAX_LENGTH
+    : isObject(truncation) && truncation.max_length;
+  if (typeof maxLength !== "number" || !Number.isSafeInteger(maxLength) || maxLength <= 0)
+    throw new Error("static-embedding: invalid tokenizer.json truncation.max_length");
+
+  if (!isObject(model.vocab)) throw new Error("static-embedding: tokenizer.json missing a usable vocab map");
   const vocab = new Map<string, number>();
-  for (const [token, id] of Object.entries(vocabRaw as Record<string, unknown>)) {
-    if (typeof id === "number" && Number.isInteger(id) && id >= 0) {
-      vocab.set(token, id);
-    }
+  for (const [token, id] of Object.entries(model.vocab)) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0)
+      throw new Error("static-embedding: invalid token id in tokenizer.json vocab");
+    vocab.set(token, id);
   }
-  if (vocab.size === 0)
-    throw new Error("static-embedding: tokenizer.json vocab map is empty");
-  return vocab;
+  if (!vocab.has("[UNK]")) throw new Error("static-embedding: tokenizer.json vocab is missing [UNK]");
+
+  const added = new Map<string, number>();
+  for (const token of Array.isArray(raw.added_tokens) ? raw.added_tokens : []) {
+    if (!isObject(token) || typeof token.content !== "string" || !token.content ||
+        typeof token.id !== "number" || !Number.isSafeInteger(token.id) || token.id < 0)
+      throw new Error("static-embedding: invalid added_tokens in tokenizer.json");
+    added.set(token.content, token.id);
+  }
+  const lengths = [...vocab.keys()].map((token) => token.length).sort((a, b) => a - b);
+  return { vocab, added, maxLength, maxChars: maxLength * Math.max(1, lengths[lengths.length >> 1]!) };
 }
 
-// Bound the max-munch window: the longest vocab key (minus any "##" prefix) per
-// vocab, computed once and memoized so repeated tokenize calls don't rescan.
-const maxKeyLenCache = new WeakMap<Map<string, number>, number>();
-function maxKeyLen(vocab: Map<string, number>): number {
-  const cached = maxKeyLenCache.get(vocab);
-  if (cached !== undefined) return cached;
-  let max = 1;
-  for (const k of vocab.keys()) {
-    const len = k.startsWith("##") ? k.length - 2 : k.length;
-    if (len > max) max = len;
-  }
-  maxKeyLenCache.set(vocab, max);
-  return max;
+// BERT isolates these ideograph blocks, leaving kana and Hangul together.
+const CJK = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{2A6DF}\u{2A700}-\u{2B73F}\u{2B740}-\u{2B81F}\u{2B820}-\u{2CEAF}\u{2F800}-\u{2FA1F}]/gu;
+// BertPreTokenizer includes ASCII punctuation outside Unicode category P.
+const WORDS = /[\p{P}$+<=>^`|~]|[^\s\p{P}$+<=>^`|~]+/gu;
+
+function normalize(text: string): string {
+  return text
+    .replace(/[\t\n\r]/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\uFFFD]/gu, "")
+    .replace(CJK, " $& ")
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "")
+    // toLowerCase() alone gives a final sigma at the end of a word. BERT lowercases each character by itself.
+    .replaceAll("Σ", "σ")
+    .toLowerCase();
 }
 
-// Code-aware pre-split: lowercase, break camelCase/PascalCase boundaries, split
-// on snake_case/kebab/whitespace, and keep punctuation/symbol runs as their own
-// candidate tokens (each char) instead of silently deleting them.
-function preSplit(text: string): string[] {
-  const withBoundaries = text
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2") // camelCase → camel Case
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"); // HTTPServer → HTTP Server
-  const out: string[] = [];
-  // Words (letters+digits+combining marks) OR single punctuation/symbol chars.
-  // Underscores and hyphens act as word-separators AND are emitted as candidate
-  // punctuation tokens (matched when in vocab, OOV-dropped otherwise).
-  // Underscores are silently dropped (not emitted); hyphens are emitted as
-  // candidates so a "-" vocab entry is reachable.
-  const re = /[\p{L}\p{M}\p{N}]+|[\p{P}\p{S}]/gu;
-  for (const m of withBoundaries.toLowerCase().matchAll(re)) {
-    const tok = m[0];
-    if (tok !== "_") out.push(tok);
-  }
-  return out;
-}
-
-// Greedy longest-match (max-munch) subword split of one word against the vocab,
-// honoring WordPiece "##" continuation for non-initial pieces. Unmatched
-// positions skip one char (don't abandon the whole word). Fully-unmatched word
-// contributes nothing. Returns matched ids (after the id<rows guard).
-function munch(word: string, vocab: Map<string, number>, rows: number, window: number): number[] {
-  const fast = vocab.get(word); // whole-word fast path wins over decomposition
-  if (fast !== undefined && fast < rows) return [fast]; // OOB id → fall through to munch
-
+/** Greedy WordPiece. Empty when a failed suffix makes the entire word one [UNK]. */
+function wordPiece(word: string, vocab: Map<string, number>, rows: number): number[] {
+  // The limit counts Unicode scalar values, including astral characters once.
+  if (word.length > 2 * MAX_WORD_CHARS) return [];
+  if (word.length > MAX_WORD_CHARS && [...word].length > MAX_WORD_CHARS) return [];
   const ids: number[] = [];
-  let pos = 0;
-  while (pos < word.length) {
-    let matched = -1;
-    let end = Math.min(word.length, pos + window);
-    for (; end > pos; end--) {
-      const sub = word.slice(pos, end);
-      const key = pos === 0 ? sub : "##" + sub;
-      const id = vocab.get(key);
+  let start = 0;
+  while (start < word.length) {
+    const prefix = start === 0 ? "" : "##";
+    let end = word.length;
+    for (; end > start; end--) {
+      const id = vocab.get(prefix + word.slice(start, end));
       if (id !== undefined && id < rows) {
         ids.push(id);
-        matched = end;
         break;
       }
     }
-    pos = matched === -1 ? pos + 1 : matched; // skip one char on no match
+    if (end === start) return [];
+    start = end;
   }
   return ids;
 }
 
-/**
- * Code-aware pre-split + greedy longest-match (max-munch) SUBWORD tokenization.
- * Real Model2Vec/potion vocabs are subword vocabs, so naive whole-word lookup
- * would catastrophically OOV. Whole words are tried first (fast path); otherwise
- * each word is split into the longest vocab pieces, honoring the WordPiece "##"
- * continuation convention. OOV pieces (and ids outside the matrix) are skipped,
- * not errored. Returns the matched row indices in order.
- */
-export function tokenize(text: string, vocab: Map<string, number>, rows: number): number[] {
-  text = text.normalize("NFC"); // ensure combining marks are composed before split
-  const window = maxKeyLen(vocab);
+/** Splits off the added tokens, which match the raw text only. */
+function* segments(text: string, added: Map<string, number>): Generator<string | number> {
+  let start = 0;
+  while (start < text.length) {
+    let next = text.length;
+    let found = "";
+    for (const token of added.keys()) {
+      const at = text.indexOf(token, start);
+      if (at !== -1 && at < next) {
+        next = at;
+        found = token;
+      }
+    }
+    if (next > start) yield text.slice(start, next);
+    if (found) yield added.get(found)!;
+    start = next + found.length;
+  }
+}
+
+/** Unknown words count toward the token limit, then leave the result. */
+export function tokenize(text: string, tokenizer: Tokenizer, rows: number): number[] {
+  const { vocab, added, maxLength, maxChars } = tokenizer;
+  const unk = vocab.get("[UNK]")!;
+  const input = text.length > maxChars ? Array.from(text.slice(0, 2 * maxChars)).slice(0, maxChars).join("") : text;
   const ids: number[] = [];
-  for (const word of preSplit(text)) {
-    for (const id of munch(word, vocab, rows, window)) ids.push(id);
+  collect: for (const segment of segments(input, added)) {
+    if (typeof segment === "number") {
+      ids.push(segment < rows ? segment : unk);
+      if (ids.length >= maxLength) break;
+      continue;
+    }
+    for (const [word] of normalize(segment).matchAll(WORDS)) {
+      const pieces = wordPiece(word, vocab, rows);
+      if (pieces.length === 0) ids.push(unk);
+      else ids.push(...pieces);
+      if (ids.length >= maxLength) break collect;
+    }
   }
-  return ids;
+  return ids.slice(0, maxLength).filter((id) => id !== unk);
 }
 
-/**
- * Mean-pool the matched rows, then L2-normalize. With no matched rows (empty /
- * OOV-only input) the mean is the zero vector; normalization leaves it zero
- * (never divides by zero — guards against NaN).
- */
-export function embedOne(
-  rowIds: number[],
-  matrix: Float32Array,
-  cols: number,
-): number[] {
-  const acc = new Array<number>(cols).fill(0);
+export interface StaticEmbeddings {
+  matrix: Float32Array;
+  cols: number;
+  mapping: BigInt64Array | undefined;
+  weights: Float64Array | undefined;
+  normalize: boolean;
+}
 
-  for (const rowId of rowIds) {
-    const base = rowId * cols;
-    for (let c = 0; c < cols; c++) acc[c]! += matrix[base + c]!;
+/** Mapping selects the row. Weights are per original token, including duplicates. */
+export function embedOne(ids: number[], model: StaticEmbeddings): number[] {
+  const { matrix, cols, mapping, weights } = model;
+  const acc = new Array<number>(cols).fill(0);
+  if (ids.length === 0) return acc;
+  for (const id of ids) {
+    const base = (mapping ? Number(mapping[id]) : id) * cols;
+    const weight = weights?.[id] ?? 1;
+    for (let c = 0; c < cols; c++) acc[c]! += matrix[base + c]! * weight;
   }
-  if (rowIds.length > 0) {
-    for (let c = 0; c < cols; c++) acc[c]! /= rowIds.length;
-  }
+  for (let c = 0; c < cols; c++) acc[c]! /= ids.length;
+  if (!model.normalize) return acc;
 
   let normSq = 0;
   for (const v of acc) normSq += v * v;
