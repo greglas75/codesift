@@ -135,8 +135,8 @@ export async function loadConversationEmbeddingsCached(
   let stamp = "";
   try {
     if (file) {
-      const { ino, mtimeMs } = await stat(file);
-      stamp = `${file}:${ino}:${mtimeMs}`;
+      const { ino, size, mtimeMs } = await stat(file);
+      stamp = `${file}:${ino}:${size}:${mtimeMs}`;
     }
   } catch {
     // Missing files load as an empty embedding map.

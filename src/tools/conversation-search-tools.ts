@@ -45,7 +45,7 @@ export async function searchConversations(
       const { getEmbeddingPath, getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../storage/embedding-store.js");
 
       const embeddingPath = getEmbeddingPath(indexPath);
-      // Conversations bypass the repo embedding cache and its model check.
+      // Conversations have their own vector cache, so the repo cache's model check is repeated here.
       const meta = await loadEmbeddingMeta(getEmbeddingMetaPath(indexPath));
       const embeddings = storedModelMatches(config, meta) ? await loadConversationEmbeddingsCached(embeddingPath) : null;
 
