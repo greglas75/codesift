@@ -2,7 +2,7 @@
 // Used by safetensors-loader.ts.
 
 export interface RawTensorMeta {
-  dtype: string;
+  dtype: "I64" | "F64" | "F32";
   shape: number[];
   data_offsets: [number, number];
 }
@@ -16,27 +16,25 @@ export function parseTensorMeta(key: string, value: unknown): RawTensorMeta {
   }
 
   const v = value as Record<string, unknown>;
-
-  if (typeof v["dtype"] !== "string") {
+  const dtype = v["dtype"];
+  if (typeof dtype !== "string") {
     throw new Error(
       `safetensors: tensor "${key}" meta.dtype must be a string`,
     );
   }
 
+  if (dtype !== "F32" && dtype !== "I64" && dtype !== "F64")
+    throw new Error(`safetensors: unsupported dtype "${dtype}" for tensor "${key}"`);
+
   const shape = v["shape"];
-  if (
-    !Array.isArray(shape) ||
-    shape.length !== 2 ||
-    typeof shape[0] !== "number" ||
-    typeof shape[1] !== "number"
-  ) {
+  const rank = dtype === "F32" ? 2 : 1;
+  if (!Array.isArray(shape) || shape.length !== rank || shape.some((n) => typeof n !== "number")) {
     throw new Error(
-      `safetensors: tensor "${key}" meta.shape must be a 2-element array of numbers`,
+      `safetensors: tensor "${key}" meta.shape must be a ${rank}-element array of numbers`,
     );
   }
 
-  // CRITICAL-2: reject NaN, Infinity, and non-integer floats in shape
-  if (!Number.isInteger(shape[0]) || shape[0] < 0 || !Number.isInteger(shape[1]) || shape[1] < 0) {
+  if (shape.some((n) => !Number.isSafeInteger(n) || n < 0)) {
     throw new Error(
       `safetensors: tensor "${key}" meta.shape must be integers >= 0`,
     );
@@ -82,7 +80,7 @@ export function parseTensorMeta(key: string, value: unknown): RawTensorMeta {
   }
 
   return {
-    dtype: v["dtype"] as string,
+    dtype,
     shape: shape as number[],
     data_offsets: [offsetStart, offsetEnd],
   };

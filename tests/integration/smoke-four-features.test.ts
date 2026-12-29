@@ -52,7 +52,16 @@ describe("SMOKE1 — static embedding round-trip (F3)", () => {
     const stPath = join(dir, "model.safetensors");
     const tokPath = join(dir, "tokenizer.json");
     await writeFile(stPath, safetensors);
-    await writeFile(tokPath, JSON.stringify({ model: { vocab: { hello: 0, world: 1, "[UNK]": 2, foo: 3 } } }));
+    await writeFile(tokPath, JSON.stringify({
+      normalizer: { type: "BertNormalizer", clean_text: true, handle_chinese_chars: true, strip_accents: null, lowercase: true },
+      pre_tokenizer: { type: "BertPreTokenizer" },
+      model: {
+        type: "WordPiece", unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100,
+        vocab: { hello: 0, world: 1, "[UNK]": 2, foo: 3 },
+      },
+    }));
+    fixtureFiles["config.json"] = join(dir, "config.json");
+    await writeFile(fixtureFiles["config.json"], JSON.stringify({ normalize: true }));
     fixtureFiles["model.safetensors"] = stPath;
     fixtureFiles["tokenizer.json"] = tokPath;
   });

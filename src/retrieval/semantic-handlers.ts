@@ -54,7 +54,7 @@ async function loadSemanticContext(
   repo: string,
   query: Extract<SubQuery, { type: "semantic" }> | Extract<SubQuery, { type: "hybrid" }>,
 ): Promise<SemanticContext> {
-  const { createEmbeddingProvider, cosineSimilarity } = await import("../search/semantic.js");
+  const { createEmbeddingProvider, cosineSimilarity, configuredStaticModel } = await import("../search/semantic.js");
   const { loadConfig: getConfig } = await import("../config.js");
   const { getRepo } = await import("../storage/registry.js");
   const { loadChunks, getChunkPath, getChunkEmbeddingPath, resolveChunkIndexPaths } =
@@ -91,10 +91,14 @@ async function loadSemanticContext(
       chunkPath,
       getChunkEmbeddingPath(repoMeta.index_path),
     );
-    chunkVectorPath = activePaths.embeddings;
-    let cached: Promise<Map<string, Float32Array> | null> | undefined;
-    loadChunkEmbeddings = () => (cached ??= getChunkEmbeddingCache(repo, activePaths.embeddings));
-    chunks = await loadChunks(chunkPath, activePaths.chunks);
+    // Symbols publish first. Their new model stamp cannot vouch for the previous chunk generation.
+    const staticModel = configuredStaticModel(config);
+    if (activePaths.model === provider.model || (staticModel === null && activePaths.model === undefined)) {
+      chunkVectorPath = activePaths.embeddings;
+      let cached: Promise<Map<string, Float32Array> | null> | undefined;
+      loadChunkEmbeddings = () => (cached ??= getChunkEmbeddingCache(repo, activePaths.embeddings));
+      chunks = await loadChunks(chunkPath, activePaths.chunks);
+    }
   }
 
   const chunkFileLookup = chunks
@@ -131,13 +135,13 @@ async function chunksShouldAnswer(ctx: SemanticContext): Promise<boolean> {
   return symbolCount > 0 && meta.symbol_count < MIN_VECTOR_COVERAGE * symbolCount;
 }
 
-/** Whether the stored vectors were made by the active model (a missing meta is not a mismatch). */
+/** Only static models require a stamp even for legacy indexes with missing metadata. */
 async function storedModelMatches(ctx: SemanticContext): Promise<boolean> {
   if (!ctx.repoMeta || !ctx.config.embeddingProvider) return true;
   const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../storage/embedding-store.js");
-  const { expectedEmbeddingModel } = await import("../search/semantic.js");
+  const { expectedEmbeddingModel, configuredStaticModel } = await import("../search/semantic.js");
   const meta = await loadEmbeddingMeta(getEmbeddingMetaPath(ctx.repoMeta.index_path));
-  if (!meta) return true;
+  if (!meta) return configuredStaticModel(ctx.config) === null;
   return meta.model === expectedEmbeddingModel(ctx.config.embeddingProvider, ctx.config.localModel, ctx.config.ollamaModel, ctx.config.openaiModel);
 }
 

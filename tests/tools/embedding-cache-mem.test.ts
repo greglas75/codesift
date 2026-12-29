@@ -68,6 +68,18 @@ describe("getEmbeddingCache — lite mode + LRU memory bound", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("refuses unversioned vectors when a missing model record could hide the old potion tokenizer", async () => {
+    vi.stubEnv("CODESIFT_EMBEDDING_PROVIDER", "local");
+    vi.stubEnv("CODESIFT_LOCAL_MODEL", "minishlab/potion-base-8M");
+    resetConfigCache();
+    try {
+      expect(await getEmbeddingCache("local/a")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      resetConfigCache();
+    }
+  });
+
   it("lite mode (CODESIFT_DISABLE_LOCAL_EMBEDDINGS=1) returns null without caching", async () => {
     process.env.CODESIFT_DISABLE_LOCAL_EMBEDDINGS = "1";
     const r = await getEmbeddingCache("local/a");

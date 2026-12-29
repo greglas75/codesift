@@ -678,8 +678,9 @@ export async function getChunkEmbeddingCache(
     // Same model-mismatch rule as the symbol path: vectors from another model are not stale, they
     // are incomparable, and every downstream path drops them silently into "nothing matched".
     const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../../storage/embedding-store.js");
-    const { expectedEmbeddingModel } = await import("../../search/semantic.js");
+    const { expectedEmbeddingModel, configuredStaticModel } = await import("../../search/semantic.js");
     const embMeta = await loadEmbeddingMeta(getEmbeddingMetaPath(meta.index_path));
+    if (!embMeta && configuredStaticModel(config)) return null;
     if (embMeta && config.embeddingProvider) {
       const want = expectedEmbeddingModel(config.embeddingProvider, config.localModel, config.ollamaModel, config.openaiModel);
       if (embMeta.model !== want) return null;
@@ -752,8 +753,9 @@ export async function getEmbeddingCache(
     // per-language extractor_version rule. Checking the tiny meta file first
     // also avoids reading (and briefly holding) a GB-scale ndjson we cannot use.
     const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../../storage/embedding-store.js");
-    const { expectedEmbeddingModel } = await import("../../search/semantic.js");
+    const { expectedEmbeddingModel, configuredStaticModel } = await import("../../search/semantic.js");
     const embMeta = await loadEmbeddingMeta(getEmbeddingMetaPath(meta.index_path));
+    if (!embMeta && configuredStaticModel(config)) return null;
     if (embMeta && config.embeddingProvider) {
       const want = expectedEmbeddingModel(config.embeddingProvider, config.localModel, config.ollamaModel, config.openaiModel);
       if (embMeta.model !== want) {

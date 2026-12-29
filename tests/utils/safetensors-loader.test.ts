@@ -7,7 +7,7 @@ import { parseSafetensors, getTensor } from "../../src/utils/safetensors-loader.
 // ---------------------------------------------------------------------------
 function buildSafetensors(
   headerJson: string,
-  payload: Float32Array,
+  payload: ArrayBufferView,
 ): Uint8Array {
   const headerBytes = new TextEncoder().encode(headerJson);
   const headerLen = BigInt(headerBytes.byteLength);
@@ -22,7 +22,7 @@ function buildSafetensors(
   buf.set(headerBytes, 8);
 
   // float32 payload (little-endian copy, safe regardless of alignment)
-  const payloadU8 = new Uint8Array(payload.buffer);
+  const payloadU8 = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
   buf.set(payloadU8, 8 + headerBytes.byteLength);
 
   return buf;
@@ -50,7 +50,39 @@ describe("parseSafetensors + getTensor", () => {
     const parsed = parseSafetensors(VALID_BUF);
     const entry = getTensor(parsed, "embeddings");
     expect(entry.shape).toEqual([2, 4]);
-    expect(Array.from(entry.data)).toEqual(Array.from(FLOATS));
+    expect([...entry.data]).toEqual(Array.from(FLOATS));
+  });
+
+  it("reads potion's I64 and F64 vectors without copying the aligned F32 matrix", () => {
+    const header = JSON.stringify({
+      mapping: { dtype: "I64", shape: [2], data_offsets: [0, 16] },
+      weights: { dtype: "F64", shape: [2], data_offsets: [16, 32] },
+      embeddings: { dtype: "F32", shape: [2, 1], data_offsets: [32, 40] },
+    });
+    const payload = new Uint8Array(40);
+    new BigInt64Array(payload.buffer, 0, 2).set([1n, 0n]);
+    new Float64Array(payload.buffer, 16, 2).set([1 + 2 ** -40, 0.75]);
+    new Float32Array(payload.buffer, 32, 2).set([4, -5]);
+    const buf = buildSafetensors(header.padEnd(Math.ceil(header.length / 8) * 8), payload);
+    const parsed = parseSafetensors(buf);
+    expect(getTensor(parsed, "mapping").data).toEqual(new BigInt64Array([1n, 0n]));
+    expect(getTensor(parsed, "weights").data).toEqual(new Float64Array([1 + 2 ** -40, 0.75]));
+    expect(getTensor(parsed, "embeddings").data.buffer).toBe(buf.buffer);
+    expect(getTensor(parsed, "embeddings").data).toEqual(new Float32Array([4, -5]));
+  });
+
+  it.each([
+    { dtype: "I64", shape: [1, 1], end: 8, error: /1-element/ },
+    { dtype: "F64", shape: [1], end: 4, error: /aligned to 8/ },
+    { dtype: "I64", shape: [2], end: 8, error: /span\/shape mismatch/ },
+    { dtype: "F64", shape: [3], end: 24, error: /exceed buffer bounds/ },
+    { dtype: "I64", shape: [2], end: 16, error: /overlapping/ },
+  ])("rejects malformed $dtype shape $shape or span [0, $end) alongside F32", ({ dtype, shape, end, error }) => {
+    const header = JSON.stringify({
+      aux: { dtype, shape, data_offsets: [0, end] },
+      embeddings: { dtype: "F32", shape: [2, 1], data_offsets: [8, 16] },
+    });
+    expect(() => parseSafetensors(buildSafetensors(header, new Uint8Array(16)))).toThrow(error);
   });
 
   it("returns empty matrix for zero-row tensor [0,4] without throwing", () => {
@@ -128,11 +160,11 @@ describe("parseSafetensors + getTensor", () => {
     expect(() => parseSafetensors(buf)).toThrow("safetensors: header JSON must be a plain object");
   });
 
-  it("throws on non-F32 dtype (e.g. I8)", () => {
+  it("throws on unsupported dtype (e.g. I8)", () => {
     const badHeader = JSON.stringify({
       weights: { dtype: "I8", shape: [2, 4], data_offsets: [0, 8] },
     });
-    const buf = buildSafetensors(badHeader, new Int8Array(8) as unknown as Float32Array);
+    const buf = buildSafetensors(badHeader, new Int8Array(8));
     expect(() => parseSafetensors(buf)).toThrow(
       'safetensors: unsupported dtype "I8" for tensor "weights"',
     );
@@ -387,7 +419,7 @@ describe("parseSafetensors + getTensor", () => {
     // Standard aligned case: byteOffset of underlying buffer is 0
     const parsed = parseSafetensors(VALID_BUF);
     const entry = getTensor(parsed, "embeddings");
-    expect(Array.from(entry.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect([...entry.data]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   it("WARNING zero-copy: unaligned buffer (byteOffset % 4 !== 0) produces correct float values via fallback", () => {
@@ -409,7 +441,7 @@ describe("parseSafetensors + getTensor", () => {
 
     const parsed = parseSafetensors(misaligned);
     const entry = getTensor(parsed, "embeddings");
-    expect(Array.from(entry.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect([...entry.data]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   // -------------------------------------------------------------------------

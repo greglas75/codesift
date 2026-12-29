@@ -1,8 +1,8 @@
 // Pure, no-I/O safetensors parser.
 // Spec: 8-byte u64-LE header length | JSON header | binary payload
-// Only F32 dtype is supported; shape must be [rows, cols].
+// Model2Vec uses an F32 matrix and optional I64 and F64 vectors.
 
-import { parseTensorMeta } from "./safetensors-meta-guard.js";
+import { parseTensorMeta, type RawTensorMeta } from "./safetensors-meta-guard.js";
 
 // DoS bound on a hostile or corrupt file: the header is decoded to a string and JSON.parsed,
 // which costs several times its size in heap, and the 8-byte length prefix can claim anything.
@@ -16,11 +16,10 @@ const HEADER_PREFIX_BYTES = 8;
 // hosts (reviewer-accepted pattern for platform guards).
 const HOST_IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-export interface SafetensorEntry {
-  name: string;
-  shape: [number, number];
-  data: Float32Array;
-}
+export type SafetensorEntry =
+  | { name: string; dtype: "F32"; shape: [number, number]; data: Float32Array }
+  | { name: string; dtype: "I64"; shape: [number]; data: BigInt64Array }
+  | { name: string; dtype: "F64"; shape: [number]; data: Float64Array };
 
 type RawHeader = Record<string, unknown>;
 
@@ -58,7 +57,7 @@ export function parseSafetensors(buffer: Uint8Array): SafetensorEntry[] {
   const payloadStart = HEADER_PREFIX_BYTES + headerLen;
 
   // First pass: validate all tensor meta and collect validated spans.
-  type Span = { absStart: number; absEnd: number; key: string; rows: number; cols: number; elementCount: number };
+  type Span = { absStart: number; absEnd: number; key: string; meta: RawTensorMeta; elementCount: number };
   const spans: Span[] = [];
 
   for (const [key, value] of Object.entries(raw as RawHeader)) {
@@ -66,24 +65,18 @@ export function parseSafetensors(buffer: Uint8Array): SafetensorEntry[] {
 
     const meta = parseTensorMeta(key, value);
 
-    if (meta.dtype !== "F32")
-      throw new Error(`safetensors: unsupported dtype "${meta.dtype}" for tensor "${key}" — only F32 is supported`);
-
-    const [rows, cols] = meta.shape as [number, number];
-    const [offsetStart, offsetEnd] = meta.data_offsets;
-
-    // CRITICAL-1: guard rows*cols overflow
-    const product = rows * cols;
+    const { dtype, shape, data_offsets: [offsetStart, offsetEnd] } = meta;
+    const product = shape[0]! * (shape[1] ?? 1);
     if (!Number.isSafeInteger(product))
-      throw new Error(`safetensors: tensor "${key}" shape [${rows}, ${cols}] causes shape overflow`);
+      throw new Error(`safetensors: tensor "${key}" shape [${shape}] causes shape overflow`);
 
-    // CRITICAL-1: alignment and span/shape consistency
+    const width = dtype === "F32" ? 4 : 8;
     const byteSpan = offsetEnd - offsetStart;
-    if (byteSpan % 4 !== 0)
-      throw new Error(`safetensors: tensor "${key}" byte span ${byteSpan} is not aligned to 4 bytes`);
-    const elementCount = byteSpan / 4;
+    if (byteSpan % width !== 0)
+      throw new Error(`safetensors: tensor "${key}" byte span ${byteSpan} is not aligned to ${width} bytes`);
+    const elementCount = byteSpan / width;
     if (elementCount !== product)
-      throw new Error(`safetensors: tensor "${key}" span/shape mismatch — span has ${elementCount} F32 elements but shape [${rows}, ${cols}] requires ${product}`);
+      throw new Error(`safetensors: tensor "${key}" span/shape mismatch — span has ${elementCount} ${dtype} elements but shape [${shape}] requires ${product}`);
 
     const absStart = payloadStart + offsetStart;
     const absEnd = payloadStart + offsetEnd;
@@ -96,7 +89,7 @@ export function parseSafetensors(buffer: Uint8Array): SafetensorEntry[] {
     if (absEnd > buffer.byteLength)
       throw new Error(`safetensors: data_offsets [${offsetStart}, ${offsetEnd}] for tensor "${key}" exceed buffer bounds`);
 
-    spans.push({ absStart, absEnd, key, rows, cols, elementCount });
+    spans.push({ absStart, absEnd, key, meta, elementCount });
   }
 
   // FINDING-2: O(N log N) overlap check — sort by start, single linear scan.
@@ -112,15 +105,19 @@ export function parseSafetensors(buffer: Uint8Array): SafetensorEntry[] {
 
   // Second pass (original order): build entries with zero-copy or fallback.
   const entries: SafetensorEntry[] = [];
-  for (const { absStart, absEnd, key, rows, cols, elementCount } of spans) {
-    const byteSpan = absEnd - absStart;
-    // WARNING: zero-copy when aligned; slice-copy fallback for misaligned byteOffset
-    const byteOffset = buffer.byteOffset + absStart;
-    const data = byteOffset % 4 === 0
-      ? new Float32Array(buffer.buffer, byteOffset, elementCount)
-      : new Float32Array(buffer.buffer.slice(byteOffset, byteOffset + byteSpan));
-
-    entries.push({ name: key, shape: [rows, cols], data });
+  for (const { absStart, absEnd, key, meta, elementCount } of spans) {
+    const { dtype, shape } = meta;
+    const start = buffer.byteOffset + absStart;
+    const aligned = start % (dtype === "F32" ? 4 : 8) === 0;
+    const bytes = aligned ? buffer.buffer : buffer.buffer.slice(start, buffer.byteOffset + absEnd);
+    const offset = aligned ? start : 0;
+    if (dtype === "F32") {
+      entries.push({ name: key, dtype, shape: [shape[0]!, shape[1]!], data: new Float32Array(bytes, offset, elementCount) });
+    } else if (dtype === "I64") {
+      entries.push({ name: key, dtype, shape: [elementCount], data: new BigInt64Array(bytes, offset, elementCount) });
+    } else {
+      entries.push({ name: key, dtype, shape: [elementCount], data: new Float64Array(bytes, offset, elementCount) });
+    }
   }
 
   return entries;

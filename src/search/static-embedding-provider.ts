@@ -2,7 +2,7 @@
 //
 // Model2Vec models (e.g. minishlab/potion-code-16M) are NOT neural networks at
 // inference time — they are a frozen token→vector lookup table. Embedding a text
-// is: tokenize → gather the matched rows → mean-pool → L2-normalize. No ONNX
+// uses tokenization, weighted row lookup, mean pooling and optional L2 normalization. No ONNX
 // runtime, no task prefixes (unlike Nomic/E5 — see comment on `embed`).
 //
 // Files come from the HF hub via Task 2's ensureModelFile and are parsed with
@@ -11,14 +11,22 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { ensureModelFile } from "../utils/hf-hub-download.js";
-import { parseSafetensors, getTensor, type SafetensorEntry } from "../utils/safetensors-loader.js";
+import { parseSafetensors, getTensor } from "../utils/safetensors-loader.js";
 import { loadConfig } from "../config.js";
 import type { EmbeddingProvider, EmbeddingMode } from "./semantic.js";
-import { parseVocab, tokenize, embedOne } from "./model2vec-tokenize.js";
+import { parseTokenizer, tokenize, embedOne, type StaticEmbeddings, type Tokenizer } from "./model2vec-tokenize.js";
 
 const SAFETENSORS_FILE = "model.safetensors";
 const TOKENIZER_FILE = "tokenizer.json";
+const CONFIG_FILE = "config.json";
+const EMBED_SLICE_MS = 8;
+
+// The model field keys persisted vectors and checkpoints. Hub paths keep the original id.
+export function staticEmbeddingModel(modelId: string): string {
+  return `${modelId}#model2vec-v2`;
+}
 
 /**
  * Known output dimensions per static model id. Keeps `dimensions` honest BEFORE
@@ -35,13 +43,30 @@ function lookupStaticDimensions(model: string): number {
   return KNOWN_STATIC_DIMS[model] ?? DEFAULT_STATIC_DIMS;
 }
 
-interface LoadedStaticModel {
-  /** Flat row-major matrix: rows × cols of F32. */
-  matrix: Float32Array;
+interface LoadedStaticModel extends StaticEmbeddings {
   rows: number;
-  cols: number;
-  /** token string → row index. */
-  vocab: Map<string, number>;
+  tokenizer: Tokenizer;
+}
+
+function parseMatrices(bytes: Uint8Array) {
+  const parsed = parseSafetensors(bytes);
+  const entry = getTensor(parsed, "embeddings");
+  if (entry.dtype !== "F32") throw new Error("static-embedding: embeddings must be an F32 matrix");
+  const [rows, cols] = entry.shape;
+  const mapping = parsed.find((t) => t.name === "mapping")?.data;
+  const weights = parsed.find((t) => t.name === "weights")?.data;
+  if (weights && (!(weights instanceof Float64Array) || weights.length !== rows))
+    throw new Error(`static-embedding: weights must be F64 [${rows}]`);
+  if (mapping) {
+    if (!(mapping instanceof BigInt64Array) || mapping.length !== rows)
+      throw new Error(`static-embedding: mapping must be I64 [${rows}]`);
+    for (const row of mapping) {
+      const index = Number(row);
+      if (!Number.isSafeInteger(index) || index < 0 || index >= rows)
+        throw new Error(`static-embedding: mapping value ${row} must be a safe integer in range [0, ${rows})`);
+    }
+  }
+  return { matrix: entry.data, rows, cols, mapping, weights };
 }
 
 // Module-level cache: model weights are immutable, so one load per process per
@@ -61,24 +86,8 @@ function defaultCacheDir(): string {
 
 async function _doLoadStaticModel(model: string, cacheDir: string): Promise<LoadedStaticModel> {
   try {
-    const [safetensorsPath, tokenizerPath] = await Promise.all([
-      ensureModelFile(model, SAFETENSORS_FILE, cacheDir),
-      ensureModelFile(model, TOKENIZER_FILE, cacheDir),
-    ]);
-
-    const weightsBytes = await readFile(safetensorsPath);
-    const parsed = parseSafetensors(weightsBytes);
-    if (parsed.length === 0)
-      throw new Error("static-embedding: model.safetensors contains no tensors");
-    // Prefer a tensor named "embeddings"; fall back to the first entry.
-    let entry: SafetensorEntry;
-    try {
-      entry = getTensor(parsed, "embeddings");
-    } catch {
-      entry = parsed[0]!;
-    }
-    const [rows, cols] = entry.shape;
-
+    // Reject unsupported tokenizers before downloading a potentially very large matrix.
+    const tokenizerPath = await ensureModelFile(model, TOKENIZER_FILE, cacheDir);
     const tokenizerText = await readFile(tokenizerPath, "utf8");
     let tokenizerRaw: unknown;
     try {
@@ -87,9 +96,17 @@ async function _doLoadStaticModel(model: string, cacheDir: string): Promise<Load
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`static-embedding: malformed tokenizer.json — ${msg}`, { cause: err });
     }
-    const vocab = parseVocab(tokenizerRaw);
-
-    const loaded: LoadedStaticModel = { matrix: entry.data, rows, cols, vocab };
+    const tokenizer = parseTokenizer(tokenizerRaw);
+    const [safetensorsPath, configPath] = await Promise.all([
+      ensureModelFile(model, SAFETENSORS_FILE, cacheDir),
+      ensureModelFile(model, CONFIG_FILE, cacheDir),
+    ]);
+    const config: unknown = JSON.parse(await readFile(configPath, "utf8"));
+    if (!config || typeof config !== "object" || !("normalize" in config) || typeof config.normalize !== "boolean")
+      throw new Error("static-embedding: config.json must specify a boolean normalize");
+    const loaded: LoadedStaticModel = {
+      ...parseMatrices(await readFile(safetensorsPath)), tokenizer, normalize: config.normalize,
+    };
     staticModelCache.set(model, loaded);
     return loaded;
   } catch (err: unknown) {
@@ -129,13 +146,15 @@ async function loadStaticModel(model: string, cacheDir: string): Promise<LoadedS
 
 export class StaticEmbeddingProvider implements EmbeddingProvider {
   readonly model: string;
+  readonly #modelId: string;
   readonly #cacheDir: string;
   #realDims: number | null = null;
 
   constructor(model: string, cacheDir?: string) {
     if (!model || !model.trim())
       throw new Error("static-embedding: model id must not be empty");
-    this.model = model;
+    this.#modelId = model;
+    this.model = staticEmbeddingModel(model);
     this.#cacheDir = cacheDir ?? defaultCacheDir();
   }
 
@@ -152,8 +171,8 @@ export class StaticEmbeddingProvider implements EmbeddingProvider {
     // persisted EmbeddingMeta records the true width instead of the static
     // fallback. Read-only — the authoritative #realDims is still set by embed()
     // from actual output, never pinned early from a read.
-    const cached = staticModelCache.get(this.model);
-    return cached?.cols ?? lookupStaticDimensions(this.model);
+    const cached = staticModelCache.get(this.#modelId);
+    return cached?.cols ?? lookupStaticDimensions(this.#modelId);
   }
 
   /**
@@ -163,9 +182,19 @@ export class StaticEmbeddingProvider implements EmbeddingProvider {
    */
   async embed(texts: string[], _mode: EmbeddingMode = "document"): Promise<number[][]> {
     if (texts.length === 0) return [];
-    const loaded = await loadStaticModel(this.model, this.#cacheDir);
+    const loaded = await loadStaticModel(this.#modelId, this.#cacheDir);
     this.#realDims = loaded.cols;
-    return texts.map((text) => embedOne(tokenize(text, loaded.vocab, loaded.rows), loaded.matrix, loaded.cols));
+    const results: number[][] = [];
+    let deadline = performance.now() + EMBED_SLICE_MS;
+    for (const text of texts) {
+      const ids = tokenize(text, loaded.tokenizer, loaded.rows);
+      results.push(embedOne(ids, loaded));
+      if (results.length < texts.length && performance.now() >= deadline) {
+        await setImmediate();
+        deadline = performance.now() + EMBED_SLICE_MS;
+      }
+    }
+    return results;
   }
 }
 
