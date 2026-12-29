@@ -32,6 +32,27 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+it("reports a stalled drain once and exits with failure when the watchdog fires", async () => {
+  // Keep the child alive with a close that never resolves, without signalling the test runner.
+  const script = `
+    import { stopGracefullyOnSignals } from "./src/server-helpers/graceful-stop.ts";
+    stopGracefullyOnSignals({
+      sessionCount: () => 2,
+      close: () => new Promise(() => {}),
+    });
+    setInterval(() => {}, 1000);
+    process.emit("SIGTERM", "SIGTERM");
+  `;
+  daemon = spawn(process.execPath, [
+    "--import", resolve("node_modules/tsx/dist/loader.mjs"), "--input-type=module", "--eval", script,
+  ], { stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 });
+  daemon.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  expect(await once(daemon, "close")).toEqual([1, null]);
+  expect(stderr.split("\n").filter((line) => line.includes("shutdown timed out"))).toEqual([
+    expect.stringContaining("shutdown timed out after 7000 ms, 2 call(s) running"),
+  ]);
+}, 20_000);
+
 /**
  * Bug caught: importing server.ts installed a signal handler that exited at once, ahead of the
  * daemon's own. Every restart reset the calls in flight, and left daemon.pid behind.
