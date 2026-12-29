@@ -3,12 +3,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
-import { directoryFromRoots } from "../../src/server-helpers/client-directory.js";
+import { directoryFromRoots, serveWithUnusableCwd } from "../../src/server-helpers/client-directory.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
 
 /**
@@ -45,8 +48,8 @@ afterEach(async () => {
   await handle.close();
 });
 
-/** A 2025-era client at the dead URL. `roots: null` = a client without the roots capability. */
-async function connect(roots: string[] | null): Promise<{ client: Client; asked: () => number }> {
+/** A 2025-era client, at the dead URL unless `cwd` says otherwise. `roots: null` = a client without the roots capability. */
+async function connect(roots: string[] | null, cwd = deadCwd): Promise<{ client: Client; asked: () => number }> {
   let asked = 0;
   const client = new Client({ name: "probe", version: "1" }, { capabilities: roots ? { roots: {} } : {} });
   if (roots) {
@@ -55,12 +58,13 @@ async function connect(roots: string[] | null): Promise<{ client: Client; asked:
       return { roots: roots.map((dir) => ({ uri: pathToFileURL(dir).href })) };
     });
   }
-  await client.connect(new StreamableHTTPClientTransport(new URL(deadUrl())));
+  await client.connect(new StreamableHTTPClientTransport(new URL(urlFor(cwd))));
   clients.push(client);
   return { client, asked: () => asked };
 }
 
-const deadUrl = (): string => `${handle.url}?cwd=${encodeURIComponent(deadCwd)}`;
+const urlFor = (cwd: string): string => `${handle.url}?cwd=${encodeURIComponent(cwd)}`;
+const deadUrl = (): string => urlFor(deadCwd);
 const textOf = (result: unknown): string =>
   (result as { content: Array<{ text: string }> }).content.map((c) => c.text).join("\n");
 
@@ -94,10 +98,21 @@ describe("a ?cwd= that no longer exists — 2025-era client", () => {
   // The cached path resolves its key before the handler runs, so it could serve another repo's entry.
   it("refuses a cacheable tool too", async () => {
     const { client } = await connect(null);
-    await client.callTool({ name: "get_repo_outline", arguments: { repo: "local/alpha" } });
+    const cached = await client.callTool({ name: "get_repo_outline", arguments: { repo: "local/alpha" } });
+    expect(cached.isError).toBeFalsy();
     const result = await client.callTool({ name: "get_repo_outline", arguments: {} });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(deadCwd);
+  }, 60_000);
+
+  // Bug caught: the note stored with the cached reply, telling others about a directory that is not theirs.
+  it("keeps the note out of the reply it leaves in the cache", async () => {
+    const { client: noted } = await connect([beta]);
+    expect(textOf(await noted.callTool({ name: "get_repo_outline", arguments: {} }))).toContain("workspace root");
+    const { client: other } = await connect(null, beta);
+    const reply = await other.callTool({ name: "get_repo_outline", arguments: {} });
+    expect(reply.isError).toBeFalsy();
+    expect(textOf(reply)).not.toContain("workspace root");
   }, 60_000);
 
   it("does not ask when the call names its repository", async () => {
@@ -164,6 +179,34 @@ describe("a ?cwd= that no longer exists — 2026-07-28 client", () => {
     expect(textOf(result)).toContain(deadCwd);
   }, 60_000);
 });
+
+it("reports a reply that fails half-way instead of cutting the stream", async () => {
+  const failing = () => new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(": first\n\n"));
+      setTimeout(() => controller.error(new Error("tool stream broke")), 20);
+    },
+  });
+  const server = createServer((req, res) => {
+    void serveWithUnusableCwd(req, res, { cwd: deadCwd, problem: "no such directory" }, {
+      node: () => Promise.reject(new Error("not expected")),
+      fetch: async () => new Response(failing(), { headers: { "content-type": "text/event-stream" } }),
+    });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, {
+      method: "POST",
+      headers: { accept: "text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "get_file_tree", arguments: {} } }),
+    });
+    const text = await res.text();
+    expect(text).toContain(": first");
+    expect(text).toContain('"message":"Internal error: tool stream broke"');
+  } finally {
+    server.close();
+  }
+}, 20_000);
 
 describe("directoryFromRoots", () => {
   it.each([

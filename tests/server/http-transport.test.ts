@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { request } from "node:http";
+import { connect } from "node:net";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
 
@@ -57,15 +57,20 @@ describe("HTTP transport (Task 6 spike)", () => {
   });
 
   // Bug caught: close() waited forever for a client that stopped sending in the middle of a request.
-  it("closes although a client stalled mid-request", async () => {
+  it.each([
+    ["body", "POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{", 1],
+    ["headers", "POST /mcp HTTP/1.1\r\nhost: x\r\n", 0],
+  ])("closes although a client stalled in the %s of a request", async (_part, sent, running) => {
     h = await startHttpServer({ port: 0 });
-    const stalled = request(h.url, { method: "POST", headers: { "content-type": "application/json", "content-length": 100 } });
-    const cut = once(stalled, "error");
-    stalled.write("{");
-    await vi.waitFor(() => expect(h!.sessionCount()).toBe(1));
+    const stalled = connect(h.port, "127.0.0.1").on("error", () => {});
+    const cut = once(stalled, "close");
+    stalled.write(sent);
+    // Answered after the bytes above, so the server has read them by now.
+    await fetch(h.url.replace("/mcp", "/health?caches=0"));
+    await vi.waitFor(() => expect(h!.sessionCount()).toBe(running));
     await h.close({ drainMs: 50 });
     h = null;
-    expect((await cut)[0]).toMatchObject({ code: "ECONNRESET" });
+    await cut;
   }, 10_000);
 
   it("answers GET /health with ok", async () => {

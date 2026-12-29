@@ -471,12 +471,14 @@ export async function startHttpServer(
     close: async ({ drainMs = 0 } = {}) => {
       const closed = new Promise<void>((resolve) => httpServer.close(() => resolve()));
       const deadline = Date.now() + drainMs;
+      // `closed` waits for every active socket: a client stalled mid-request, even mid-headers where
+      // nothing counts it as running, would hold it forever.
+      const cut = setTimeout(() => httpServer.closeAllConnections(), drainMs);
       while (inFlight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
       await handler.close();
       httpServer.closeIdleConnections();
-      // A client that stalled mid-request holds an active socket, and `closed` would wait for it forever.
-      if (inFlight > 0) httpServer.closeAllConnections();
       await closed;
+      clearTimeout(cut);
     },
   };
 }
