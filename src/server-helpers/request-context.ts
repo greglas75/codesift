@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isAbsolute, resolve } from "node:path";
 
 /**
  * Per-request working directory.
@@ -97,6 +98,11 @@ export function currentCwd(): string {
 /** The request's `cwdNote`. Never deduplicated: the daemon cannot tell one session from the next. */
 export function currentCwdNote(): string | undefined {
   return storage.getStore()?.cwdNote;
+}
+
+/** Resolve a tool path as if the caller had started the server in its own directory. */
+export function resolveFromCwd(path = "."): string {
+  return isAbsolute(path) ? resolve(path) : resolve(currentCwd(), path);
 }
 
 /** Which client this request belongs to, when its URL said so. */
