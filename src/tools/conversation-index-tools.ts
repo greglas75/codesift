@@ -1,8 +1,8 @@
 import { readdir, stat, readFile } from "node:fs/promises";
-import { join, relative, basename } from "node:path";
+import { join, relative } from "node:path";
 import { extractConversationSymbols } from "../parser/symbol-extractor.js";
 import { saveIndex, getIndexPath } from "../storage/index-store.js";
-import { registerRepo } from "../storage/registry.js";
+import { registerRepo, resolveConversationRepoName } from "../storage/registry.js";
 import { buildBM25IndexYielding } from "../search/bm25.js";
 import { saveBM25Index } from "../search/bm25-store.js";
 import { loadConfig } from "../config.js";
@@ -67,8 +67,7 @@ export async function indexConversations(
   const rootPath = resolveConversationProjectPath(projectPath);
   const config = loadConfig();
 
-  // Derive repo name: "conversations/<folder>"
-  const repoName = `conversations/${basename(rootPath)}`;
+  const { name: repoName, registered } = await resolveConversationRepoName(config.registryPath, rootPath);
   const indexPath = getIndexPath(config.dataDir, rootPath);
 
   // Nothing detected change, so every call did everything: read every .jsonl, re-extract every turn,
@@ -84,7 +83,10 @@ export async function indexConversations(
   // whether its vectors exist. Found by the cross-model review of this release; it is a regression
   // the fast paths introduced, not pre-existing behaviour.
   const wantsEmbed = options?.embed ?? true;
-  const unchanged = wantsEmbed ? null : await conversationsUnchanged(rootPath, repoName, indexPath);
+  // An index another directory pushed out of the registry is on disk but cannot be found by name, and
+  // its symbols carry the old one: neither shortcut would repair that.
+  const fullPass = wantsEmbed || !registered;
+  const unchanged = fullPass ? null : await conversationsUnchanged(rootPath, repoName, indexPath);
   if (unchanged) {
     return {
       sessions_found: unchanged.sessions,
@@ -110,7 +112,7 @@ export async function indexConversations(
   // Same reason the skip is gated above: `incrementalConversationUpdate` already refuses when embedding
   // was asked for (its first guard), and this makes that refusal visible at the call site rather than
   // only inside the callee.
-  const incremental = wantsEmbed
+  const incremental = fullPass
     ? null
     : await incrementalConversationUpdate(rootPath, repoName, indexPath, options);
   if (incremental) {

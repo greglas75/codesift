@@ -2,6 +2,65 @@
 
 ## [Unreleased]
 
+## [0.26.13] — 2026-12-28
+
+**Existing indexes must be refreshed once after this upgrade** (extractors `typescript` 3.1.0, `javascript` 1.1.0,
+`sql` 1.1.0). Until `index_folder` has run on a repository, tools treat its index as stale and do not read it.
+Refresh the main checkout first: new worktrees are then copied from it.
+
+### Fixed (worktree indexing)
+
+- **A new worktree no longer inherits files it does not have.** Its index is copied from another checkout, and
+  gitignored files stored there were never removed. One repository carried about 195,000 files in its worktree
+  indexes against 55,000 tracked ones. Paths that are neither on disk nor tracked by git are now dropped when
+  the index is seeded.
+- **A new worktree is no longer seeded from an index of an older extractor.** After an upgrade that bumps an
+  extractor, `index_folder` reported success for such a copy and every tool then refused it as stale. A farther
+  but current index is used instead; with none, the worktree is indexed in full.
+- **An index that covers only part of the tree is not copied to a new worktree**, even when it is the only one. A
+  large unrelated repository in the registry no longer rules out the indexes of a smaller one.
+- **`index_folder` returns a job handle after five seconds** on the shared daemon instead of timing out; poll it
+  with `index_folder({ job_id })`. `background: true` returns the handle at once. `index_folder` and `audit_scan`
+  send progress notifications (#158).
+- **Files are no longer indexed with zero symbols when parsers start together**, unchanged files are re-extracted
+  after an extractor version bump, and a caller that joins a running index gets its file watcher (#170).
+
+### Fixed (search and storage)
+
+- A conversation rewritten within the same mtime is re-indexed, and a stale BM25 file is no longer marked
+  current (#165).
+- Requests for more than 900 symbol ids come back in index order, once each. An unreadable group registry is
+  reported as an error (#167).
+- Repository lookups reuse the parsed registry, single-file saves take the write lock before reading, and idle
+  response caches expire (#154).
+- Cross-repo contract scans are capped at 2,000 files per repository and report `truncated` (#153).
+- The "different working tree" hint (H19) is muted per calling worktree, not for every worktree of a repo (#164).
+
+### Fixed (analysis)
+
+- JavaScript classes keep their `extends`, mixin heritage is recorded, and `x => x` has a signature. Two React
+  pattern false results are gone (#168).
+- NestJS, Express, Yii2, Spring, Python and Next.js route and decorator forms that were dropped or misreported;
+  a NestJS queue-name pattern that could backtrack exponentially (#169).
+- Constants resolve through tsconfig aliases, mixed Hono/Express repos match the right framework, and React
+  diagnostics no longer overstate requirements (#157).
+- Kotlin extension, KMP and sealed-hierarchy tools accept `max_results` and report `truncated` (#160).
+
+- `trace_route` joins `APIRouter(prefix=)` and `Blueprint(url_prefix=)`. SQL statements no longer end at a `;` or
+  `)` inside a block comment or a `$$` body (#171).
+
+### Changed
+
+- Response hints are counted per caller instead of per process, and two conversation directories with the same
+  folder name no longer replace each other (#171).
+- Usage telemetry classifies operational failures that were logged as `other` or not at all (#159).
+- Tools that can call a remote embedding provider advertise `openWorldHint: true` (#157).
+
+### Security
+
+- Embedding model downloads are checked against the Hub's hash before they enter the cache (#160).
+- `tar` is no longer in this repository's lockfile. The override applies to installs of this repository only (#161).
+
 ## [0.26.12] — 2026-12-05
 
 ### Fixed (tool reliability, 2026-12-05)

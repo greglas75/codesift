@@ -1,7 +1,7 @@
 import { repoRootFor } from "./repo-resolution.js";
-import { currentCwd } from "./request-context.js";
+import { currentClient, currentCwd } from "./request-context.js";
 import { findWorkingTree, isAnswerFromWrongTree } from "../utils/worktree.js";
-import { getCallCount, getSessionState } from "../storage/session-state.js";
+import { getSessionState } from "../storage/session-state.js";
 const HIGH_CARDINALITY_THRESHOLD = 50;
 /** How many listed paths H5 remembers. A forgotten one costs a missed hint, never a wrong one. */
 const FILE_TREE_MEMORY_CAP = 1000;
@@ -25,34 +25,67 @@ function seenBefore(seen: Set<string>, key: string, cap: number): boolean {
 const H19_MEMORY_CAP = 200;
 const BATCHABLE_TOOLS = new Set(["search_text", "search_symbols", "find_references", "get_symbol"]);
 const SEQUENTIAL_HINT_THRESHOLD = 3;
-let lastToolName = "";
-let consecutiveCount = 0;
-let listReposCallCount = 0;
+const SNAPSHOT_REMINDER_CALLS = 50;
 
-/** Session-level tracking for cross-tool hints */
-const fileTreePaths = new Set<string>();
-let sessionSearchSymbolsCalled = false;
-let sessionGetSymbolCount = 0;
-const sessionSearchTextPatterns = new Set<string>(); // H12: track distinct file_patterns in search_text
-let h12Emitted = false; // H12 is a one-shot nudge, not a per-call banner
+/** What the cross-call hints (H2, H3, H5, H7, H8, H10, H12) know about one caller. */
+interface CallerCalls {
+  lastCallAt: number;
+  total: number;
+  lastToolName: string;
+  consecutive: number;
+  listRepos: number;
+  searchedSymbols: boolean;
+  getSymbol: number;
+  fileTreePaths: Set<string>;
+  searchTextPatterns: Set<string>;
+  // One-shot nudges, not per-call banners.
+  h10Emitted: boolean;
+  h12Emitted: boolean;
+}
+
+/** Callers remembered at once. A forgotten one starts counting again. */
+const CALLER_CAP = 200;
+/** A caller silent this long is taken for a new session in the same directory. */
+const CALLER_IDLE_MS = 60 * 60_000;
+/**
+ * Keyed by caller because the shared daemon serves many sessions from one process: with one set of
+ * counters, two agents each calling list_repos once told the second to stop calling it. The daemon
+ * knows no session id, only the directory and client of a request, so two sessions of one client in
+ * one directory still share an entry.
+ */
+const callers = new Map<string, CallerCalls>();
+
+function callerCalls(): CallerCalls {
+  const key = `${currentCwd()}\0${currentClient() ?? ""}`;
+  const now = Date.now();
+  let caller = callers.get(key);
+  callers.delete(key); // re-inserted below as the most recently used
+  if (!caller || now - caller.lastCallAt > CALLER_IDLE_MS) {
+    caller = {
+      lastCallAt: now, total: 0, lastToolName: "", consecutive: 0, listRepos: 0,
+      searchedSymbols: false, getSymbol: 0, fileTreePaths: new Set(), searchTextPatterns: new Set(),
+      h10Emitted: false, h12Emitted: false,
+    };
+  }
+  caller.lastCallAt = now;
+  if (callers.size >= CALLER_CAP) {
+    const oldest = callers.keys().next().value;
+    if (oldest !== undefined) callers.delete(oldest);
+  }
+  callers.set(key, caller);
+  return caller;
+}
+
 /** Track sequential calls + session-level state. Exported for testing. */
 export function trackSequentialCalls(toolName: string): void {
-  if (toolName === lastToolName && BATCHABLE_TOOLS.has(toolName)) {
-    consecutiveCount++;
-  } else {
-    consecutiveCount = 1;
-  }
-  lastToolName = toolName;
-
-  if (toolName === "list_repos") {
-    listReposCallCount++;
-  }
-  if (toolName === "search_symbols") {
-    sessionSearchSymbolsCalled = true;
-  }
-  if (toolName === "get_symbol") {
-    sessionGetSymbolCount++;
-  }
+  const caller = callerCalls();
+  caller.total++;
+  const continues = toolName === caller.lastToolName && BATCHABLE_TOOLS.has(toolName);
+  caller.consecutive = continues ? caller.consecutive + 1 : 1;
+  caller.lastToolName = toolName;
+  if (toolName === "list_repos") caller.listRepos++;
+  if (toolName === "search_symbols") caller.searchedSymbols = true;
+  if (toolName === "get_symbol") caller.getSymbol++;
   // H12 tracking is in buildResponseHint (needs args, which trackSequentialCalls doesn't receive)
 }
 const QUESTION_PATTERN = /^(how|where|why|what|when|which)\b/i;
@@ -223,9 +256,10 @@ interface HintCall {
   toolName: string;
   args: Record<string, unknown>;
   data: unknown;
+  caller: CallerCalls;
 }
 
-/** Returns the hint to emit, or null. A detector may also record per-session state (H5, H12, H19). */
+/** Returns the hint to emit, or null. A detector may also record per-caller state (H5, H10, H12, H19). */
 type HintDetector = (call: HintCall) => string | null;
 
 /** The query of a search_text call; null for any other tool or a non-string query. */
@@ -250,25 +284,25 @@ function highCardinality({ toolName, args, data }: HintCall): string | null {
 // Fire ONCE per streak (=== not >=). With >= it re-fired on the 4th, 5th, 6th…
 // consecutive call, turning advice into wallpaper — telemetry (2026-07-20):
 // H2 emitted 73×, applied 1× (1.4%).
-function sequentialCalls({ toolName }: HintCall): string | null {
-  if (consecutiveCount !== SEQUENTIAL_HINT_THRESHOLD || !BATCHABLE_TOOLS.has(toolName)) return null;
+function sequentialCalls({ toolName, caller }: HintCall): string | null {
+  if (caller.consecutive !== SEQUENTIAL_HINT_THRESHOLD || !BATCHABLE_TOOLS.has(toolName)) return null;
   const batchTool = toolName === "get_symbol" ? "get_symbols" : "codebase_retrieval";
-  return `⚡H2(${consecutiveCount},${batchTool})`;
+  return `⚡H2(${caller.consecutive},${batchTool})`;
 }
 
-function repeatedListRepos({ toolName }: HintCall): string | null {
-  return toolName === "list_repos" && listReposCallCount > 1 ? `⚡H3(${listReposCallCount})` : null;
+function repeatedListRepos({ toolName, caller }: HintCall): string | null {
+  return toolName === "list_repos" && caller.listRepos > 1 ? `⚡H3(${caller.listRepos})` : null;
 }
 
 function sourceWithoutFilePattern({ toolName, args }: HintCall): string | null {
   return toolName === "search_symbols" && args["include_source"] && !args["file_pattern"] ? `⚡H4` : null;
 }
 
-function duplicateFileTree({ toolName, args }: HintCall): string | null {
+function duplicateFileTree({ toolName, args, caller }: HintCall): string | null {
   if (toolName !== "get_file_tree") return null;
   const pathPrefix = stringArg(args, "path_prefix");
   const pathKey = `${stringArg(args, "repo")}\0${pathPrefix}`;
-  return seenBefore(fileTreePaths, pathKey, FILE_TREE_MEMORY_CAP) ? `⚡H5(${pathPrefix || "/"})` : null;
+  return seenBefore(caller.fileTreePaths, pathKey, FILE_TREE_MEMORY_CAP) ? `⚡H5(${pathPrefix || "/"})` : null;
 }
 
 function missingDetailLevel({ toolName, args, data }: HintCall): string | null {
@@ -340,12 +374,12 @@ function testAntipatternRegex(call: HintCall): string | null {
   return `⚡H18 query looks like a test-quality pattern — batch multiple via codebase_retrieval(queries=[{type:"text",regex:true,query:"..."}, ...]) to scan once instead of N times.`;
 }
 
-function symbolAfterSearch({ toolName }: HintCall): string | null {
-  return toolName === "get_symbol" && sessionSearchSymbolsCalled ? `⚡H7` : null;
+function symbolAfterSearch({ toolName, caller }: HintCall): string | null {
+  return toolName === "get_symbol" && caller.searchedSymbols ? `⚡H7` : null;
 }
 
-function repeatedGetSymbol({ toolName }: HintCall): string | null {
-  return toolName === "get_symbol" && sessionGetSymbolCount >= 3 ? `⚡H8(${sessionGetSymbolCount})` : null;
+function repeatedGetSymbol({ toolName, caller }: HintCall): string | null {
+  return toolName === "get_symbol" && caller.getSymbol >= 3 ? `⚡H8(${caller.getSymbol})` : null;
 }
 
 function questionQuery(call: HintCall): string | null {
@@ -356,9 +390,11 @@ function questionQuery(call: HintCall): string | null {
   return `⚡H9`;
 }
 
-// H10: Session snapshot reminder after 50 calls (read-only check; flag set by wrapTool)
-function snapshotReminder(): string | null {
-  if (getCallCount() < 50 || getSessionState().h10Emitted) return null;
+// H10: Session snapshot reminder after 50 calls, once. The flag is set here, with the hint: while
+// wrapTool set it before the hint was built, no agent ever received H10.
+function snapshotReminder({ caller }: HintCall): string | null {
+  if (caller.total < SNAPSHOT_REMINDER_CALLS || caller.h10Emitted) return null;
+  caller.h10Emitted = true;
   return `⚡H10 50+ tool calls this session → call get_session_snapshot to preserve context`;
 }
 
@@ -380,12 +416,12 @@ function secretQuery(call: HintCall): string | null {
 // forever — telemetry (2026-07-20): H12 emitted 117×, applied 2× (1.7%).
 // It also advised batching calls that had ALREADY happened, which is not
 // actionable; as a one-shot nudge it lands while the pattern is still live.
-function separateScopes({ toolName, args }: HintCall): string | null {
-  if (toolName !== "search_text" || h12Emitted) return null;
-  sessionSearchTextPatterns.add((args["file_pattern"] as string | undefined) ?? "__none__");
-  const scopes = sessionSearchTextPatterns.size;
+function separateScopes({ toolName, args, caller }: HintCall): string | null {
+  if (toolName !== "search_text" || caller.h12Emitted) return null;
+  caller.searchTextPatterns.add((args["file_pattern"] as string | undefined) ?? "__none__");
+  const scopes = caller.searchTextPatterns.size;
   if (scopes < SEQUENTIAL_HINT_THRESHOLD) return null;
-  h12Emitted = true;
+  caller.h12Emitted = true;
   return `⚡H12(${scopes}) ${scopes} scopes searched separately → next time batch them: codebase_retrieval(queries=[{type:"text",...}, ...])`;
 }
 
@@ -425,7 +461,7 @@ const HINT_RULES: readonly HintDetector[] = [
  * Returns compact hint codes (decoded in CLAUDE.md).
  */
 export function buildResponseHint(toolName: string, args: Record<string, unknown>, data: unknown): string | null {
-  const call: HintCall = { toolName, args, data };
+  const call: HintCall = { toolName, args, data, caller: callerCalls() };
   const actionable = HINT_RULES
     .map((detect) => detect(call))
     .filter((hint): hint is string => hint !== null)
@@ -434,12 +470,5 @@ export function buildResponseHint(toolName: string, args: Record<string, unknown
 }
 
 export function resetHintState(): void {
-  lastToolName = "";
-  consecutiveCount = 0;
-  listReposCallCount = 0;
-  fileTreePaths.clear();
-  sessionSearchSymbolsCalled = false;
-  sessionGetSymbolCount = 0;
-  sessionSearchTextPatterns.clear();
-  h12Emitted = false;
+  callers.clear();
 }

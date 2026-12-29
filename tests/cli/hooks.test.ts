@@ -1610,7 +1610,6 @@ describe("additional hook handlers", () => {
           { tool: "search_text", query: "hooks", repo: "local/current", ts: 1, resultCount: 2 },
         ],
         negativeEvidence: [],
-        h10Emitted: false,
       }),
     );
     process.env["HOOK_TOOL_INPUT"] = JSON.stringify({ session_id: sessionId });

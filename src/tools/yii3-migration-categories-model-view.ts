@@ -40,7 +40,7 @@ export const MODEL_VIEW_CATEGORIES: CategoryDefinition[] = [
     effort_per_call: "small",
     patterns: [
       /\bextends\s+(?:\\?yii\\base\\Model|Model)\b(?!\\)/g,
-      /->load\s*\(\s*Yii::\$app->request->post\s*\(\s*\)\s*\)/g,
+      /->load\s*\(\s*\\?Yii::\$app->request->post\s*\(\s*\)\s*\)/g,
     ],
   },
   {

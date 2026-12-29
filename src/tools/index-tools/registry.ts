@@ -434,8 +434,8 @@ export async function getIndexSummary(
     // The first version called `isExtractorVersionCurrent`, which looks equivalent and is not: it
     // short-circuits `if (!index.extractor_version) return false`, whereas
     // `collectExtractorVersionMismatches` only flags a language it can actually see among
-    // `files`. An index with no `extractor_version` whose files are entirely in languages absent
-    // from EXTRACTOR_VERSIONS (go, rust, markdown, sql, prisma) therefore loaded fine through
+    // `files`. An index with no `extractor_version` whose files are all in languages that were not
+    // versioned at the time (go, rust, markdown, sql, prisma) therefore loaded fine through
     // `getCodeIndex` and came back null here — and `index_status`'s fallback probe re-runs
     // `loadIndexOrStale`, which also says "ok", so it matched neither the stale nor the
     // unreadable branch and fell through to a bare `{indexed:false}` with no diagnostic at all.

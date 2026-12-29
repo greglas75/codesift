@@ -25,7 +25,9 @@ export const INFRASTRUCTURE_CATEGORIES: CategoryDefinition[] = [
       "Rewrite each console controller as a `Symfony\\Component\\Console\\Command\\Command` subclass.",
     effort_per_call: "medium",
     patterns: [
-      /\bextends\s+(?:\\?yii\\console\\Controller|Controller)\b/g,
+      /\bextends\s+\\?yii\\console\\Controller\b/g,
+      // The bare name only where it is imported from yii\console: web controllers are written the same way.
+      /\bextends\s+Controller\b(?<=\buse\s+\\?yii\\console\\(?:Controller|\{[^}]*\bController\b[^}]*\})\s*;[\s\S]*)/g,
     ],
   },
   {

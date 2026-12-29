@@ -426,7 +426,7 @@ describe("index-store", () => {
         extractor_version: { typescript: EXTRACTOR_VERSIONS.typescript },
         files: [makeFile("a.go", "go"), makeFile("README.md", "markdown"), makeFile("m.sql", "sql-jinja")],
       });
-      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS })).toEqual([]);
+      expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS, sql: "1.0.0" })).toEqual([]);
       expect(collectExtractorVersionMismatches(index, { ...EXTRACTOR_VERSIONS, sql: "2.0.0" }))
         .toEqual([{ language: "sql", expected: "2.0.0", actual: "1.0.0" }]);
     });
