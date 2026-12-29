@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { readFileSync } from "node:fs";
 import { wrapTool, resetSessionState, registerShortener, resetShorteningRegistry, resolveRepoFromCwd, cutAtRecordBoundary } from "../../src/server-helpers.js";
 import { SHOWN_SOURCE_POINTER_MARK } from "../../src/server-helpers/shown-source.js";
+import { currentCwd, runWithRequestContext } from "../../src/server-helpers/request-context.js";
 import { dispatchFormatter } from "../../src/formatter-dispatch.js";
 import { formatTraceRouteCompact, formatTraceRouteCounts } from "../../src/formatters-shortening.js";
 
@@ -65,6 +66,47 @@ describe("formatResponse behavior (via wrapTool)", () => {
     expect(callCount).toBe(1);
     expect(firstResult.content[0].text).toContain("shared");
     expect(secondResult.content[0].text).toContain("deduped");
+  });
+
+  it("does not coalesce simultaneous index_file edits in different projects", async () => {
+    const edit = (cwd: string) => runWithRequestContext({ cwd }, () =>
+      wrapTool("index_file", { path: "src/main.ts" }, async () => join(currentCwd(), "src/main.ts"))(),
+    );
+    const [a, b] = await Promise.all([edit("/a"), edit("/b")]);
+    expect(a.content[0].text).toContain("/a/src/main.ts");
+    expect(b.content[0].text).toContain("/b/src/main.ts");
+  });
+
+  it.each([
+    ["search_conversations", { query: "migration" }],
+    ["codebase_retrieval", { repo: "local/shared", queries: [{ type: "conversation", query: "migration" }] }],
+    ["read_memory", {}],
+    ["generate_claude_md", { repo: "local/shared", output_path: "overview.md" }],
+    ["analyze_project", { repo: "conversations/shared" }],
+  ] as const)("reuses completed %s results only in the directory they describe", async (tool, args) => {
+    // Same basename, so even auto-injected repo names agree.
+    const call = (cwd: string) => runWithRequestContext({ cwd }, () =>
+      wrapTool(tool, { ...args }, async () => currentCwd())(),
+    );
+    await call("/a/shared");
+    expect((await call("/b/shared")).content[0].text).toContain("/b/shared");
+    expect((await call("/a/shared")).content[0].text).toContain("/a/shared\n⚡ cached");
+  });
+
+  it("keeps explicit conversation projects distinct inside a batch", async () => {
+    const search = (project: string) => wrapTool("codebase_retrieval", {
+      repo: "local/shared", queries: [{ type: "conversation", query: "migration", project }],
+    }, async () => project)();
+    await search("/a");
+    expect((await search("/b")).content[0].text).toContain("/b");
+  });
+
+  it("shares a cached answer across callers targeting the same named repo", async () => {
+    const outline = (cwd: string) => runWithRequestContext({ cwd }, () =>
+      wrapTool("get_repo_outline", { repo: "local/shared" }, async () => "outline")(),
+    );
+    await outline("/a");
+    expect((await outline("/b")).content[0].text).toContain("outline\n⚡ cached");
   });
 
   it("injects a fallback repo without replacing an explicit repo", async () => {

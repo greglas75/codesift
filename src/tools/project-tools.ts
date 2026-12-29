@@ -8,6 +8,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { currentCwd } from "../server-helpers/request-context.js";
 
 import { EXTRACTOR_VERSIONS } from "./index-shared.js";
 import { getCodesiftVersion } from "../storage/telemetry/env-profile.js";
@@ -256,6 +257,7 @@ export function classifyFiles(
 // of 30s; many calls are agents using analyze_project as a status check.
 // Keyed by repoName so two repos in the same process don't share state.
 interface AnalyzeProjectCacheEntry {
+  projectRoot: string;
   updatedAt: number;
   profile: ProfileSummary;
 }
@@ -322,23 +324,19 @@ export async function analyzeProject(
     return buildSummary(failedProfile, "(not written — no index)");
   }
 
+  // A conversation index lives outside the project. Its profile belongs to the caller.
+  const projectRoot = index.root.includes("/.claude/projects/") ? currentCwd() : index.root;
+
   // Cache hit: reuse previous profile when the underlying index hasn't been
   // touched since we last computed. force=true bypasses (callers needing
   // fresh analysis even on an unchanged index, e.g. wiki regeneration).
   if (!options.force) {
     const cached = analyzeProjectCache.get(repoName);
-    if (cached && cached.updatedAt === index.updated_at) {
+    if (cached && cached.projectRoot === projectRoot && cached.updatedAt === index.updated_at) {
       return cached.profile;
     }
   }
 
-  // Prefer real project root over conversation index root (~/.claude/projects/...)
-  // The conversation index root points to Claude's project dir, not the actual git repo
-  let projectRoot = index.root;
-  if (projectRoot.includes("/.claude/projects/")) {
-    // Fall back to CWD which is the actual project directory
-    projectRoot = process.cwd();
-  }
   files_analyzed = index.file_count;
 
   // Step 0: Identity
@@ -467,7 +465,7 @@ export async function analyzeProject(
   const profilePath = await writeProfileToDisk(projectRoot, profile);
 
   const summary = buildSummary(profile, profilePath);
-  analyzeProjectCache.set(repoName, { updatedAt: index.updated_at, profile: summary });
+  analyzeProjectCache.set(repoName, { projectRoot, updatedAt: index.updated_at, profile: summary });
   return summary;
 }
 

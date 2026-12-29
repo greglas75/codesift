@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, basename } from "node:path";
+import { resolveFromCwd } from "../server-helpers/request-context.js";
 import {
   searchConversations,
   getClaudeConversationProjectPath,
@@ -149,7 +150,7 @@ export async function consolidateMemories(
   const start = performance.now();
 
   // Resolve project path
-  const cwd = projectPath ?? process.cwd();
+  const cwd = resolveFromCwd(projectPath);
   const convPath = getClaudeConversationProjectPath(cwd);
   const projectName = basename(convPath);
 
@@ -172,7 +173,7 @@ export async function consolidateMemories(
 
   for (const query of KNOWLEDGE_QUERIES) {
     try {
-      const searchResult = await searchConversations(query, cwd, options?.max_sessions ?? 10);
+      const searchResult = await searchConversations(query, convPath, options?.max_sessions ?? 10);
       for (const r of searchResult.results) {
         const key = `${r.session_id}:${r.turn_index}`;
         if (!seenSessions.has(key)) {
@@ -261,7 +262,7 @@ export async function consolidateMemories(
     }
   }
 
-  const outputPath = options?.output_path ?? join(cwd, "MEMORY.md");
+  const outputPath = options?.output_path == null ? join(cwd, "MEMORY.md") : resolveFromCwd(options.output_path);
   await writeFile(outputPath, sections.join("\n"), "utf-8");
 
   return {
@@ -280,7 +281,7 @@ export async function consolidateMemories(
 export async function readMemory(
   projectPath?: string,
 ): Promise<{ content: string; path: string } | null> {
-  const memoryPath = join(projectPath ?? process.cwd(), "MEMORY.md");
+  const memoryPath = join(resolveFromCwd(projectPath), "MEMORY.md");
   try {
     const content = await readFile(memoryPath, "utf-8");
     return { content, path: memoryPath };

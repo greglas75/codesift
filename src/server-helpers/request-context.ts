@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { resolve } from "node:path";
 
 /**
  * Per-request working directory.
@@ -85,6 +86,11 @@ export function runWithRequestContext<T>(ctx: RequestContext, fn: () => T): T {
  */
 export function currentCwd(): string {
   return storage.getStore()?.cwd ?? process.cwd();
+}
+
+/** Resolve a tool path as if the caller had started the server in its own directory. */
+export function resolveFromCwd(path = "."): string {
+  return resolve(currentCwd(), path);
 }
 
 /** Which client this request belongs to, when its URL said so. */
