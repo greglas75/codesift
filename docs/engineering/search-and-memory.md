@@ -272,8 +272,10 @@ yields between texts after 8 ms of work.
 The Hub ID and download cache path stay unchanged. Old vectors have the same width but use different
 tokenization, so semantic search can report no usable embeddings until the next `index_folder` with
 embedding enabled. That pass rebuilds static vectors once. Keyword search remains available.
-Conversation search uses BM25 until `index_conversations` regenerates its vectors. Other providers
-keep their model identities.
+Conversation search checks each project's model stamp before scoring vectors. A mismatch leaves BM25
+available until explicit `index_conversations` rebuilds the vectors. Only static models require a stamp
+on legacy indexes. The conversation cache checks the active vector file (`.vec` or `.ndjson`) so a
+rebuild also replaces vectors already in memory.
 
 ## Two ways the conversation fast paths kept old text (2026-12-25)
 

@@ -37,7 +37,7 @@ const bm25Indexes = new Map<string, BM25Index>();
 const indexedAt = new Map<string, number>();
 
 const embeddingsCache = new Map<string, {
-  mtimeMs: number;
+  stamp: string;
   embeddings: Map<string, Float32Array>;
 }>();
 
@@ -129,23 +129,28 @@ export function conversationCacheStats(): {
 export async function loadConversationEmbeddingsCached(
   embeddingPath: string,
 ): Promise<Map<string, Float32Array>> {
-  let mtimeMs = -1;
+  const { currentEmbeddingFile, loadEmbeddings } = await import("../storage/embedding-store.js");
+  // The default writer replaces the binary twin and removes the ndjson file.
+  const file = currentEmbeddingFile(embeddingPath);
+  let stamp = "";
   try {
-    mtimeMs = (await stat(embeddingPath)).mtimeMs;
+    if (file) {
+      const { ino, size, mtimeMs } = await stat(file);
+      stamp = `${file}:${ino}:${size}:${mtimeMs}`;
+    }
   } catch {
     // Missing files load as an empty embedding map.
   }
   const cached = embeddingsCache.get(embeddingPath);
-  if (cached?.mtimeMs === mtimeMs) {
+  if (cached?.stamp === stamp) {
     embeddingsCache.delete(embeddingPath);
     embeddingsCache.set(embeddingPath, cached);
     return cached.embeddings;
   }
-  const { loadEmbeddings } = await import("../storage/embedding-store.js");
   const { embeddingMemBudgetBytes } = await import("../config.js");
   const embeddings = await loadEmbeddings(embeddingPath, embeddingMemBudgetBytes());
   embeddingsCache.delete(embeddingPath);
-  embeddingsCache.set(embeddingPath, { mtimeMs, embeddings });
+  embeddingsCache.set(embeddingPath, { stamp, embeddings });
   while (embeddingsCache.size > MAX_EMBEDDING_ENTRIES) {
     const oldest = embeddingsCache.keys().next().value;
     if (oldest === undefined) break;
