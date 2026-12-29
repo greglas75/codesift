@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { startHttpServer, cwdFromUrl } from "../../src/server.js";
+import { declaredCwdFromUrl } from "../../src/server-helpers/client-directory.js";
 import { indexFolder } from "../../src/tools/index-tools.js";
 import {
   runWithRequestContext,
@@ -227,11 +228,6 @@ describe("HTTP daemon — directory pinned in the connection URL", () => {
   }, 90_000);
 
   it("takes precedence over roots, so the round-trip never happens", async () => {
-    // The protocol's own mechanism is not enough in practice: Claude Code
-    // answers `roots/list` with -32601 Method not found, so a daemon serving it
-    // has no way to learn where the caller works and every auto-resolved call
-    // fails. The client cannot tell us, but its CONFIG can.
-    //
     // This client CAN answer roots — and must still never be asked, because the
     // URL is what the user configured for this project while roots are a guess
     // about the window.
@@ -335,6 +331,21 @@ describe("cwdFromUrl — what a VS Code-derived client actually sends", () => {
   it("refuses a relative path — resolving it against the daemon's / is meaningless", () => {
     expect(cwdFromUrl("/mcp?cwd=" + encodeURIComponent("DEV/codesift-mcp"))).toBeUndefined();
     expect(cwdFromUrl("/mcp?cwd=" + encodeURIComponent("./here"))).toBeUndefined();
+  });
+
+  it("escapes control characters in the cwd warning while preserving the declared path", () => {
+    const cwd = "relative/\x1b[31m\0\t\r\n\x7f\x9b\u2028\u2029\u202e\u{e0041}";
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(declaredCwdFromUrl(`/mcp?cwd=${encodeURIComponent(cwd)}`)).toEqual({
+        cwd, problem: "not an absolute path",
+      });
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining(
+        String.raw`?cwd=relative/\u{1b}[31m\u{0}\u{9}\u{d}\u{a}\u{7f}\u{9b}\u{2028}\u{2029}\u{202e}\u{e0041} —`,
+      ));
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("refuses a file, a missing path, and a missing parameter", () => {

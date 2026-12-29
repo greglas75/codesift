@@ -210,10 +210,10 @@ export const CORE_META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "generate_claude_md",
     category: "reporting",
     searchHint: "generate CLAUDE.md project summary documentation",
-    description: "Generate a CLAUDE.md project summary file from the repository index",
+    description: "Generate a CLAUDE.md summary from the repository index. Writes or overwrites a file only when output_path is supplied.",
     schema: lazySchema(() => ({
       repo: z.string().optional().describe("Repository identifier (default: auto-detected from CWD)"),
-      output_path: z.string().optional().describe("Custom output file path"),
+      output_path: z.string().optional().describe("Non-blank file path inside the repository. Relative paths use the caller's working directory."),
     })),
     handler: (args) => generateClaudeMd(args.repo as string, args.output_path as string | undefined),
   } },

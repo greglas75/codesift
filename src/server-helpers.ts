@@ -1,14 +1,15 @@
 import { trackToolCall, addSavings, extractResultChunks } from "./storage/usage-tracker.js";
 import { recordToolCall as recordSessionCall, recordCacheHit, resetSession, scheduleSidecarFlush } from "./storage/session-state.js";
 import { writeFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import { markToolActivity } from "./tools/index-tools/state.js";
+import { stableStringify } from "./register-tool-groups/handler-wrappers.js";
 import { resolveToolRepoArgs } from "./server-helpers/repo-resolution.js";
 import { buildResponseHint, resetHintState, trackSequentialCalls } from "./server-helpers/response-hints.js";
 import { SHOWN_SOURCE_POINTER_MARK, usesShownSourceLedger } from "./server-helpers/shown-source.js";
 import { runWithFormattedDataSlot, type FormattedDataSlot } from "./server-helpers/formatted-data.js";
-import { currentAnalysisSignal } from "./server-helpers/request-context.js";
+import { currentAnalysisSignal, currentRequestContext } from "./server-helpers/request-context.js";
 import { CHARS_PER_TOKEN, resolveMaxResponseTokens, responseBodyCharBudget } from "./server-helpers/response-budget.js";
 export { loadRegistrySync, isAncestorOrEqual, resolveRepoFromCwd, canonicalizeRepoName, _resetRegistryCacheForTests } from "./server-helpers/repo-resolution.js";
 export { buildResponseHint, trackSequentialCalls } from "./server-helpers/response-hints.js";
@@ -90,8 +91,36 @@ const responseCache = new Map<string, { text: string; ts: number }>();
 /** In-flight requests — coalesce parallel identical calls */
 const inflight = new Map<string, Promise<ToolResponse>>();
 
+function isRelativePath(path: unknown): boolean {
+  return typeof path === "string" && !isAbsolute(path);
+}
+
+function usesCallerDirectory(toolName: string, args: Record<string, unknown>): boolean {
+  // Repo resolution has already run. A repo alone cannot identify a relative file,
+  // a project's conversation history, or a memory file in a monorepo subdirectory.
+  if (isRelativePath(args.output_path) || isRelativePath(args.output_dir)) return true;
+  switch (toolName) {
+    case "index_file": return isRelativePath(args.path);
+    case "search_conversations": return !args.project || isRelativePath(args.project);
+    case "index_conversations":
+    case "read_memory":
+    case "consolidate_memories": return !args.project_path || isRelativePath(args.project_path);
+    // A conversation index is recognised by its root, which the arguments do not show.
+    case "analyze_project":
+    case "journal_append": return true;
+    case "codebase_retrieval":
+      return Array.isArray(args.queries) && args.queries.some(
+        (q) => q?.type === "conversation" && (!q.project || isRelativePath(q.project)),
+      );
+    default: return false;
+  }
+}
+
 function getCacheKey(toolName: string, args: Record<string, unknown>): string {
-  return `${toolName}\0${JSON.stringify(args, Object.keys(args).sort())}`;
+  // Not currentCwd(): it throws for a directory that is gone, and here the path only tells callers apart.
+  const cwd = usesCallerDirectory(toolName, args) ? currentRequestContext()?.cwd ?? process.cwd() : "";
+  // A top-level JSON replacer list would drop nested selectors such as queries[].project.
+  return `${toolName}\0${cwd}\0${stableStringify(args)}`;
 }
 
 const STATIC_TOOLS = new Set(["list_repos", "get_repo_outline", "get_file_tree", "get_file_outline", "get_knowledge_map", "detect_communities"]);

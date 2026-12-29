@@ -168,6 +168,22 @@ const CODEX_HTTP_URL_KEY = /^[\t ]*(?:url|"url"|'url')[\t ]*=/m;
 const CODEX_HTTP_URL_LINE = /^([\t ]*(?:url|"url"|'url')[\t ]*=[\t ]*)("(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*')(?=[\t ]*(?:#|\r?$))/m;
 const CODEX_STDIO_KEY = /^[\t ]*(command|args)[\t ]*=/m;
 
+/** The URL of the `codesift` server in a Codex config; undefined for a stdio entry or none. */
+export function codexServerUrl(content: string): string | undefined {
+  const quoted = CODEX_HTTP_URL_LINE.exec(extractCodesiftTomlBlock(content)?.block ?? "")?.[2];
+  if (quoted === undefined) return undefined;
+  return tomlString(quoted);
+}
+
+function tomlString(quoted: string): string {
+  return quoted.startsWith("'") ? quoted.slice(1, -1) : (JSON.parse(quoted) as string);
+}
+
+/** Directories a Codex config has a `[projects."<path>"]` table for. */
+export function codexProjectDirectories(content: string): string[] {
+  return [...content.matchAll(/^\[projects\.("(?:\\.|[^"\\])*"|'[^'\r\n]*')\]/gm)].map((match) => tomlString(match[1]!));
+}
+
 /** Add the client ID to a quoted URL without changing its endpoint, encoding, or fragment. */
 function withCodexClient(quoted: string): string {
   const url = quoted.slice(1, -1);
