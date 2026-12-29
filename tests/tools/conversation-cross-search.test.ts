@@ -9,6 +9,7 @@
 import { mkdtemp, writeFile, mkdir, rm } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
+import { vi } from "vitest";
 
 // Fixture: JSONL conversation matching Claude Code's actual format
 let turnCounter = 0;
@@ -138,6 +139,50 @@ describe("getConversationBM25Index", () => {
 });
 
 describe("searchAllConversations", () => {
+  it("rejects same-width Ollama hits after switching to OpenAI while keeping keyword and compatible hits", async () => {
+    const { indexConversations, searchAllConversations } = await import("../../src/tools/conversation-tools.js");
+    const { loadConversationIndex } = await import("../../src/tools/conversation-index-loader.js");
+    const { getEmbeddingPath, getEmbeddingMetaPath, saveEmbeddings, saveEmbeddingMeta } =
+      await import("../../src/storage/embedding-store.js");
+    const { resetConfigCache } = await import("../../src/config.js");
+    vi.stubEnv("CODESIFT_EMBEDDING_PROVIDER", "openai");
+    vi.stubEnv("CODESIFT_OPENAI_API_KEY", "test");
+    vi.stubEnv("CODESIFT_OPENAI_MODEL", "text-embedding-3-small");
+    vi.stubEnv("CODESIFT_OPENAI_DIMENSIONS", "2");
+    const fetchQuery = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+    vi.stubGlobal("fetch", fetchQuery);
+    resetConfigCache();
+    try {
+      const old = await mkdtemp(join(tmpDir, "old-"));
+      const current = await mkdtemp(join(tmpDir, "current-"));
+      const legacy = await mkdtemp(join(tmpDir, "legacy-"));
+      const seed = async (dir: string, file: string, user: string) => {
+        await writeFile(join(dir, file), makeConversationJsonl([{ user, assistant: "See the notes." }]));
+        await indexConversations(dir, { embed: false });
+        const index = await loadConversationIndex(dir);
+        if (!index) throw new Error("Expected an indexed conversation");
+        const vectors = new Map([...index.symbols.keys()].map((id) => [id, new Float32Array([1, 0])] as const));
+        await saveEmbeddings(getEmbeddingPath(index.indexPath), vectors);
+        return getEmbeddingMetaPath(index.indexPath);
+      };
+      await writeFile(join(old, "keyword.jsonl"), makeConversationJsonl([{ user: "Explain zirconium", assistant: "A metal." }]));
+      const oldMeta = await seed(old, "foreign.jsonl", "Discuss birds");
+      const currentMeta = await seed(current, "current.jsonl", "Discuss metals");
+      await seed(legacy, "legacy.jsonl", "Discuss alloys");
+      const meta = { dimensions: 2, symbol_count: 1, updated_at: 1 };
+      await saveEmbeddingMeta(oldMeta, { ...meta, symbol_count: 2, provider: "ollama", model: "nomic-embed-text" });
+      await saveEmbeddingMeta(currentMeta, { ...meta, provider: "openai", model: "text-embedding-3-small" });
+
+      const { results } = await searchAllConversations("zirconium");
+      expect(results.map((r) => r.file).sort()).toEqual(["current.jsonl", "keyword.jsonl", "legacy.jsonl"]);
+      expect(fetchQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      resetConfigCache();
+    }
+  });
+
   it("searches across multiple indexed conversation repos", async () => {
     const { indexConversations, searchAllConversations } = await import(
       "../../src/tools/conversation-tools.js"
