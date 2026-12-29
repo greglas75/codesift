@@ -102,8 +102,8 @@ async function handleSetup(args: string[], flags: Flags): Promise<void> {
   const daemonScheme: "http" | "https" | undefined =
     rawScheme === "https" ? "https" : rawScheme === "http" ? "http" : undefined;
   const insecureTransport = getBoolFlag(flags, "insecure-transport") ?? false;
-  // --project writes the client config into THIS project instead of the user's home, and pins this
-  // directory into the URL. It exists because a client whose MCP config is global cannot use the
+  // --project writes an entry for THIS project only (Codex: a file in the project; Claude Code:
+  // `projects[<main checkout>]` in ~/.claude.json) and pins its directory into the URL. It exists because a client whose MCP config is global cannot use the
   // shared daemon at all: one URL carries one directory, so one global entry cannot describe two
   // projects, and the client falls back to a stdio process per session.
   //

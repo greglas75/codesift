@@ -2,7 +2,7 @@ import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { annotationConfig } from "./annotations.js";
 import { getRepoVersionToken } from "./repo-version.js";
 import { toolTimeoutBudgetMs } from "../config.js";
-import { currentCwd } from "../server-helpers/request-context.js";
+import { currentCwd, currentCwdNote } from "../server-helpers/request-context.js";
 import {
   wrapTool,
   isIncompleteToolResponse,
@@ -392,7 +392,9 @@ export function registerToolDefinition(
           isError: true,
         };
       }
-      return res;
+      // After the cache: the note belongs to this caller, not to everyone sharing the entry.
+      const cwdNote = currentCwdNote();
+      return cwdNote ? { ...res, content: [...res.content, { type: "text" as const, text: cwdNote }] } : res;
     },
   );
 

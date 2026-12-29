@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -133,6 +133,9 @@ export async function runAutoPruneOnce(options: AutoPruneOptions): Promise<
       detached: true,
       stdio: out === undefined ? "ignore" : ["ignore", out, out],
     });
+    // A spawn that fails (EAGAIN, ENOENT) is reported here and does not throw; unheard, it reaches
+    // the daemon as an uncaught exception.
+    child.once("error", (error) => void logFailedSweep(options.dataDir, error));
     child.unref();
   } finally {
     // The child holds its own duplicate of the descriptor; ours would otherwise leak once per sweep.
@@ -141,6 +144,19 @@ export async function runAutoPruneOnce(options: AutoPruneOptions): Promise<
     }
   }
   return "ran";
+}
+
+/**
+ * Record a sweep that failed before its child existed. The log otherwise holds only the CHILD's
+ * output, so such a failure looked exactly like a sweep that was not due.
+ */
+async function logFailedSweep(dataDir: string, error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error);
+  try {
+    await appendFile(pruneLogPath(dataDir), JSON.stringify({ at: Date.now(), error: message }) + "\n", "utf-8");
+  } catch {
+    // The log is as unavailable as the sweep was; nothing here may reach the daemon.
+  }
 }
 
 /**
@@ -164,9 +180,8 @@ export function scheduleAutoPrune(
     if (inFlight) return;
     inFlight = true;
     void runAutoPruneOnce(options)
-      .catch(() => {
-        // Maintenance is best-effort by construction: the next tick tries again.
-      })
+      // Maintenance is best-effort by construction: the next tick tries again.
+      .catch((error: unknown) => logFailedSweep(options.dataDir, error))
       .finally(() => {
         inFlight = false;
       });

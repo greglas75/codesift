@@ -227,11 +227,6 @@ describe("HTTP daemon — directory pinned in the connection URL", () => {
   }, 90_000);
 
   it("takes precedence over roots, so the round-trip never happens", async () => {
-    // The protocol's own mechanism is not enough in practice: Claude Code
-    // answers `roots/list` with -32601 Method not found, so a daemon serving it
-    // has no way to learn where the caller works and every auto-resolved call
-    // fails. The client cannot tell us, but its CONFIG can.
-    //
     // This client CAN answer roots — and must still never be asked, because the
     // URL is what the user configured for this project while roots are a guess
     // about the window.

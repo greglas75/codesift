@@ -6,6 +6,7 @@ import { getFlag, getNumFlag, output, die } from "./args.js";
 import { scheduleAutoPrune } from "./auto-prune.js";
 import { startDaemonErrorLogRotation } from "./service.js";
 import { loadConfig } from "../config.js";
+import { stopGracefullyOnSignals } from "../server-helpers/graceful-stop.js";
 import { fileURLToPath } from "node:url";
 
 /** Default daemon port — clients point here via `setup --http`. */
@@ -77,7 +78,7 @@ function readDaemonPid(pidPath: string): number | null {
 function bootTracer(): (stage: string) => void {
   return (stage: string): void => {
     if (process.env["CODESIFT_DAEMON_BOOT_TRACE"] === "0") return;
-    console.error(`[codesift] boot +${Math.round(process.uptime() * 1000)}ms ${stage}`);
+    console.error(`${new Date().toISOString()} [codesift] boot +${Math.round(process.uptime() * 1000)}ms ${stage}`);
   };
 }
 
@@ -155,9 +156,9 @@ export async function startDaemon(
     const undoOutOfProcess = disableOutOfProcess;
     return {
       ...handle,
-      close: async () => {
+      close: async (closeOpts) => {
         try {
-          await origClose();
+          await origClose(closeOpts);
         } finally {
           undoOutOfProcess();
           release();
@@ -198,11 +199,7 @@ async function handleServe(_args: string[], flags: Flags): Promise<void> {
     dataDir: loadConfig().dataDir,
     cliEntry: fileURLToPath(new URL("../cli.js", import.meta.url)),
   });
-  const shutdown = (): void => {
-    void handle.close().then(() => process.exit(0));
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  stopGracefullyOnSignals(handle);
 }
 
 export { handleServe };
