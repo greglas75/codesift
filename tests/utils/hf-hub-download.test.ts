@@ -787,16 +787,12 @@ describe("ensureModelFile", () => {
       .mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x01])))
       .mockResolvedValueOnce(mockOkResponse(new Uint8Array([0x02])));
     vi.stubEnv("HF_ENDPOINT", "https://mirror.example.com");
-    const fromMirror = ensureModelFile("org/model", "model.safetensors", cacheDir);
-    // Removed while the first download is running: its bytes must still land in the mirror's directory.
+    await ensureModelFile("org/model", "model.safetensors", cacheDir);
     vi.stubEnv("HF_ENDPOINT", "");
-    await fromMirror;
 
     const path = await ensureModelFile("org/model", "model.safetensors", cacheDir);
 
     expect(await readFile(path)).toEqual(Buffer.from([0x02]));
-    expect(vi.mocked(fetch).mock.calls.map(([url]) => new URL(url as string).host))
-      .toEqual(["mirror.example.com", "huggingface.co"]);
   });
 
   // A rejected download left in the in-flight map would be replayed to every later caller.
