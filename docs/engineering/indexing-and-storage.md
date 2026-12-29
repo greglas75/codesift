@@ -412,9 +412,9 @@ against **17.08 GB / 374 files** on the real second pass — 65 GB → 46 GB ove
 in the dry-run output to see which repositories would be unregistered.
 
 **A root on a volume that is not mounted is not gone.** Prune keeps the index when the volume directory
-(`/Volumes/<v>`, `/mnt/<v>`, `/media/<user>/<v>`) is missing or empty, when the path runs through a link
+(`/Volumes/<v>`, `/mnt/<v>`, `/media/<user>/<v>`) or a mount point below it is missing or empty, when the path runs through a link
 whose target is missing, and on any error other than absence. A missing parent directory is normal: agents
-delete `worktrees/<id>/` with the repository in it. The report gives the count in `unavailable_roots` and
+delete `worktrees/<id>/` with the repository in it. Other mount points are not recognised. The report gives the count in `unavailable_roots` and
 up to five paths in `unavailable_examples`.
 
 **The `.db` file is the source of truth for registry membership, not the registry.** `prune` opens

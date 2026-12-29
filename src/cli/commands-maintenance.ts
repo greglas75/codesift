@@ -35,7 +35,7 @@ async function handlePruneLocked(ctx: PruneContext): Promise<Record<string, unkn
   const { rescued, stale, indeterminate, unavailable, ...hashes } = await reconcileRegistry(ctx);
   const artifacts = reclaim.sweepArtifacts(ctx, hashes);
   const bm25 = await reclaim.sweepSupersededBm25(ctx, artifacts.preview);
-  const vectors = await reclaim.sweepSupersededVectors(ctx);
+  const vectors = await reclaim.sweepSupersededVectors(ctx, artifacts.preview);
   const shared = reclaim.sweepSharedCaches(ctx);
   // Worktree overlay bases (worktree-overlay.ts) outlive no overlay that points at them. They do not
   // match `artifactPattern()`, so no sweep above can touch one.

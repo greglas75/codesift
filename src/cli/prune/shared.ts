@@ -21,15 +21,19 @@ export function hashStem(path: string): string | undefined {
   return /^([0-9a-f]{8,})\./.exec(path.split("/").pop() ?? "")?.[1];
 }
 
-/** Where removable and network volumes are mounted: `<holder>/<volume>/...` (`/media/<user>/<volume>` on Linux). */
-const VOLUME_PATH = /^(?:\/Volumes|\/mnt|\/(?:run\/)?media\/[^/]+)\/[^/]+/;
+/** Where removable and network volumes are mounted: `<holder>/<volume>` (`/media/<user>/<volume>` on Linux). */
+const VOLUME = /^(?:\/Volumes|\/mnt|\/(?:run\/)?media\/[^/]+)\/[^/]+/;
 
-/** A volume that is not mounted has no directory, or leaves an empty mount point behind. */
-function isVolumeMissing(path: string): boolean {
-  const volume = VOLUME_PATH.exec(path)?.[0];
+/**
+ * Whether `path` is missing because its volume is not mounted, given its nearest existing ancestor.
+ * Such a volume has no directory, or leaves an empty mount point behind.
+ */
+function isVolumeMissing(path: string, ancestor: string): boolean {
+  const volume = VOLUME.exec(path)?.[0];
   if (!volume) return false;
+  if (ancestor.length < volume.length) return true;
   try {
-    return readdirSync(volume).length === 0;
+    return readdirSync(ancestor).length === 0;
   } catch {
     return true;
   }
@@ -44,8 +48,9 @@ export function rootStatus(path: string): "present" | "gone" | "unavailable" {
     try {
       lstatSync(dir);
     } catch (error) {
-      if (!isAbsence(error)) return "unavailable";
-      continue; // the filesystem root always exists
+      // A missing filesystem root is a Windows drive that is not attached.
+      if (!isAbsence(error) || dirname(dir) === dir) return "unavailable";
+      continue;
     }
     try {
       statSync(dir);
@@ -53,7 +58,7 @@ export function rootStatus(path: string): "present" | "gone" | "unavailable" {
       return "unavailable"; // a link to something that is not there now
     }
     if (dir === path) return "present";
-    return isVolumeMissing(path) ? "unavailable" : "gone";
+    return isVolumeMissing(path, dir) ? "unavailable" : "gone";
   }
 }
 

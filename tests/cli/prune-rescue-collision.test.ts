@@ -101,6 +101,22 @@ describeWithSqlite("prune rescue vs stale de-registration", () => {
     expect(existsSync(join(dir, newer!))).toBe(true);
   });
 
+  // Bug it catches: which of the older databases survived depended on the order of the directory.
+  it("keeps the newest database of each root when two roots claim one name", async () => {
+    writeRegistry({ other: { root: dir, index_path: join(dir, `${HASH_OTHER}.index.json`) } });
+    const now = Date.now();
+    const hashes = ["111111111111", "222222222222", "333333333333", "444444444444"];
+    hashes.forEach((hash, i) => {
+      const db = join(dir, `${hash}.index.db`);
+      makeDb(db, "local/foo", i % 2 ? liveRoot : dir, now - (10 - i) * 60_000);
+      utimesSync(db, new Date(now - 20 * 60_000), new Date(now - 20 * 60_000));
+    });
+
+    await runPrune();
+    expect(hashes.map((hash) => existsSync(join(dir, `${hash}.index.db`)))).toEqual([false, false, true, true]);
+    expect(registry().repos["local/foo"]?.index_path).toBe(join(dir, "444444444444.index.json"));
+  });
+
   it("keeps the entry it just rescued, and its artifacts, across two runs", async () => {
     writeRegistry({
       "local/foo": {

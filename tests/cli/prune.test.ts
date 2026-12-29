@@ -287,7 +287,7 @@ describe("codesift prune", () => {
     writeFileSync(orphan, '{"v":1}\n');
     utimesSync(orphan, old, old);
 
-    await COMMAND_MAP["prune"]!([], { json: true, "dry-run": dryRun });
+    await COMMAND_MAP["prune"]!([], { json: true, ...(dryRun ? { "dry-run": true } : {}) });
     expect(existsSync(stale)).toBe(dryRun);
     expect(existsSync(orphan)).toBe(dryRun);
     expect(JSON.parse(stdout)).toMatchObject({ bm25_superseded_format: 1, orphan_files: 5 });

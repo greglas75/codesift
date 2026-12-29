@@ -170,10 +170,10 @@ function sameFile(a: Stats, b: Stats): boolean {
  * Only behind a `.vec` that verifies (magic, trailer, CRC of every byte): a damaged one is not read,
  * the loader then falls back to the ndjson, and deleting it would cost the only copy of the vectors.
  */
-export async function sweepSupersededVectors(ctx: PruneContext): Promise<Reclaimed> {
+export async function sweepSupersededVectors(ctx: PruneContext, preview: ReadonlySet<string> = new Set()): Promise<Reclaimed> {
   let files = 0, bytes = 0;
   for (const name of readdirSync(ctx.dataDir)) {
-    if (!/^[0-9a-f]{8,}\.embeddings\.ndjson$/.test(name)) continue;
+    if (preview.has(name) || !/^[0-9a-f]{8,}\.embeddings\.ndjson$/.test(name)) continue;
     const full = join(ctx.dataDir, name);
     const vec = full.replace(/\.ndjson$/, ".vec");
     if (!existsSync(vec)) continue;

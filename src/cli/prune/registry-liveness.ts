@@ -127,7 +127,8 @@ async function rescueUnregistered(
   // Names that must keep (or get) a registry entry, whatever the stale list says.
   const protectedNames = new Set<string>();
   const staleNames = new Set(found.stale.map(({ name }) => name));
-  const winners = new Map<string, { hash: string; root: string; updated: number }>();
+  // The newest database of each repository name and root.
+  const newest = new Map<string, { hash: string; repo: string; root: string; updated: number }>();
   for (const name of readdirSync(ctx.dataDir)) {
     const hash = /^([0-9a-f]{8,})\.index\.db$/.exec(name)?.[1];
     if (!hash || found.live.has(hash)) continue;
@@ -165,20 +166,19 @@ async function rescueUnregistered(
       // own timestamp, falling back to mtime for databases without updated_at.
       const stamp = Number(updated_at);
       const updated = Number.isFinite(stamp) && stamp > 0 ? stamp : statSync(path).mtimeMs;
-      const previous = winners.get(repo);
-      if (previous && previous.root !== root) {
-        found.live.add(hash);
-      } else if (!previous || updated > previous.updated) {
-        winners.set(repo, { hash, root, updated });
-      }
+      const key = `${repo}\0${root}`;
+      const previous = newest.get(key);
+      if (!previous || updated > previous.updated) newest.set(key, { hash, repo, root, updated });
     } catch {
       // A failed database read says nothing about the repository's existence.
       found.live.add(hash);
       found.indeterminate.push(name);
     }
   }
-  for (const [repo, { hash, root, updated }] of winners) {
+  // Two roots can claim one name. Both databases stay; the name goes to the one updated last.
+  for (const { hash, repo, root, updated } of [...newest.values()].sort((a, b) => b.updated - a.updated)) {
     found.live.add(hash);
+    if (protectedNames.has(repo)) continue;
     protectedNames.add(repo);
     found.rescued.push(repo);
     if (!ctx.dryRun) {
@@ -186,7 +186,7 @@ async function rescueUnregistered(
       reg.repos[repo] = rescuedEntry(ctx.dataDir, hash, repo, root, updated, reg.repos[repo]);
     }
   }
-  return { protectedNames, dirty: !ctx.dryRun && winners.size > 0 };
+  return { protectedNames, dirty: !ctx.dryRun && newest.size > 0 };
 }
 
 /** The repository an index database says it describes. */
