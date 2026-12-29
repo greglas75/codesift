@@ -1,6 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { resolveFromCwd } from "../server-helpers/request-context.js";
+import { writeProjectOutput } from "./project-output.js";
 import {
   searchConversations,
   getClaudeConversationProjectPath,
@@ -262,8 +263,11 @@ export async function consolidateMemories(
     }
   }
 
-  const outputPath = options?.output_path == null ? join(cwd, "MEMORY.md") : resolveFromCwd(options.output_path);
-  await writeFile(outputPath, sections.join("\n"), "utf-8");
+  const outputPath = await writeProjectOutput(
+    cwd,
+    options?.output_path ?? join(cwd, "MEMORY.md"),
+    sections.join("\n"),
+  );
 
   return {
     project: projectName,

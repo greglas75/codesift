@@ -9,6 +9,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { currentCwd } from "../server-helpers/request-context.js";
+import { isConversationIndexRoot } from "./conversation-paths.js";
 
 import { EXTRACTOR_VERSIONS } from "./index-shared.js";
 import { getCodesiftVersion } from "../storage/telemetry/env-profile.js";
@@ -325,7 +326,7 @@ export async function analyzeProject(
   }
 
   // A conversation index lives outside the project. Its profile belongs to the caller.
-  const projectRoot = index.root.includes("/.claude/projects/") ? currentCwd() : index.root;
+  const projectRoot = isConversationIndexRoot(index.root) ? currentCwd() : index.root;
 
   // Cache hit: reuse previous profile when the underlying index hasn't been
   // touched since we last computed. force=true bypasses (callers needing
