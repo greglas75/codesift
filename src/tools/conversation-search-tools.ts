@@ -41,13 +41,17 @@ export async function searchConversations(
   let semanticResults: Array<{ symbol: CodeSymbol; score: number }> = [];
   if (config.embeddingProvider) {
     try {
-      const { createEmbeddingProvider, searchSemantic } = await import("../search/semantic.js");
-      const { getEmbeddingPath } = await import("../storage/embedding-store.js");
+      const { createEmbeddingProvider, searchSemantic, configuredStaticModel } = await import("../search/semantic.js");
+      const { getEmbeddingPath, getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../storage/embedding-store.js");
 
       const embeddingPath = getEmbeddingPath(indexPath);
-      const embeddings = await loadConversationEmbeddingsCached(embeddingPath);
+      // Conversations bypass the repo embedding cache and its model check.
+      const staticModel = configuredStaticModel(config);
+      const compatible = staticModel === null ||
+        (await loadEmbeddingMeta(getEmbeddingMetaPath(indexPath)))?.model === staticModel;
+      const embeddings = compatible ? await loadConversationEmbeddingsCached(embeddingPath) : null;
 
-      if (embeddings.size > 0) {
+      if (embeddings && embeddings.size > 0) {
         let qEmb = internalOpts?.queryVec;
         if (!qEmb) {
           const provider = createEmbeddingProvider(config.embeddingProvider, config);

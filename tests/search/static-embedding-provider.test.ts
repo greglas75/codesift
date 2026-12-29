@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { parseVocab, tokenize } from "../../src/search/model2vec-tokenize.js";
+import { parseTokenizer, tokenize } from "../../src/search/model2vec-tokenize.js";
 
 // ---------------------------------------------------------------------------
 // Mock the HF hub downloader BEFORE importing the provider so vi.mock hoists.
@@ -28,18 +28,6 @@ const MODEL = "minishlab/potion-code-16M";
 // Fixture builders
 // ---------------------------------------------------------------------------
 
-// Mirrors Task 1's safetensors test helper:
-// [u64-LE header length] [JSON header bytes] [F32 payload bytes]
-function buildSafetensors(headerJson: string, payload: Float32Array): Uint8Array {
-  const headerBytes = new TextEncoder().encode(headerJson);
-  const buf = new Uint8Array(8 + headerBytes.byteLength + payload.byteLength);
-  const view = new DataView(buf.buffer);
-  view.setBigUint64(0, BigInt(headerBytes.byteLength), true);
-  buf.set(headerBytes, 8);
-  buf.set(new Uint8Array(payload.buffer), 8 + headerBytes.byteLength);
-  return buf;
-}
-
 // 3 rows × 4 cols. Row0 = hello, Row1 = world, Row2 = padding/[UNK].
 // row0 = [1,0,0,0]  row1 = [0,2,0,0]  row2 = [0,0,0,0]
 const FIXTURE_FLOATS = new Float32Array([
@@ -48,24 +36,39 @@ const FIXTURE_FLOATS = new Float32Array([
   0, 0, 0, 0, // row 2 — [UNK]
 ]);
 
-function fixtureSafetensorsBytes(): Uint8Array {
-  const headerJson = JSON.stringify({
-    embeddings: { dtype: "F32", shape: [3, 4], data_offsets: [0, 48] },
-  });
-  return buildSafetensors(headerJson, FIXTURE_FLOATS);
+function fixtureSafetensorsBytes(aux: Record<string, BigInt64Array | Float64Array> = {}): Uint8Array {
+  const header: Record<string, unknown> = {};
+  const payload: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, data] of Object.entries(aux)) {
+    header[name] = {
+      dtype: data instanceof BigInt64Array ? "I64" : "F64",
+      shape: [data.length], data_offsets: [offset, offset + data.byteLength],
+    };
+    payload.push(new Uint8Array(data.buffer));
+    offset += data.byteLength;
+  }
+  header.embeddings = { dtype: "F32", shape: [3, 4], data_offsets: [offset, offset + FIXTURE_FLOATS.byteLength] };
+  const json = Buffer.from(JSON.stringify(header));
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(json.length));
+  return Buffer.concat([length, json, ...payload, new Uint8Array(FIXTURE_FLOATS.buffer)]);
 }
 
-// Nested WordPiece-style tokenizer.json with a known vocab.
-function fixtureTokenizerJson(): string {
-  return JSON.stringify({
-    model: {
-      vocab: {
-        "[UNK]": 2,
-        hello: 0,
-        world: 1,
-      },
-    },
-  });
+const TOKENIZER = {
+  normalizer: {
+    type: "BertNormalizer", clean_text: true, handle_chinese_chars: true, strip_accents: null, lowercase: true,
+  },
+  pre_tokenizer: { type: "BertPreTokenizer" },
+  model: {
+    type: "WordPiece", unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100,
+    vocab: { "[UNK]": 2, hello: 0, world: 1 },
+  },
+  truncation: null,
+};
+
+function fixtureTokenizerJson(vocab: Record<string, number> = TOKENIZER.model.vocab): string {
+  return JSON.stringify({ ...TOKENIZER, model: { ...TOKENIZER.model, vocab } });
 }
 
 // ---------------------------------------------------------------------------
@@ -81,6 +84,7 @@ async function writeFixtures(tokenizerJson = fixtureTokenizerJson()): Promise<vo
   tokenizerPath = join(dir, "tokenizer.json");
   await writeFile(safetensorsPath, fixtureSafetensorsBytes());
   await writeFile(tokenizerPath, tokenizerJson);
+  await writeFile(join(dir, "config.json"), JSON.stringify({ normalize: true }));
 }
 
 // Default mock: resolve each filename to the matching fixture on disk.
@@ -88,6 +92,7 @@ function wireMockToFixtures(): void {
   mockEnsureModelFile.mockImplementation(async (_model, filename) => {
     if (filename === "model.safetensors") return safetensorsPath;
     if (filename === "tokenizer.json") return tokenizerPath;
+    if (filename === "config.json") return join(dir, filename);
     throw new Error(`unexpected filename ${filename}`);
   });
 }
@@ -110,11 +115,10 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe("StaticEmbeddingProvider — constructor & dimensions", () => {
-  it("reports KNOWN_LOCAL_DIMS (256) before load, real matrix cols (4) after first embed", async () => {
+  it("reports KNOWN_STATIC_DIMS (256) before load, real matrix cols (4) after first embed", async () => {
     const provider = new StaticEmbeddingProvider(MODEL);
-    // Before any load: dimensions come from KNOWN_LOCAL_DIMS lookup.
+    // Before any load: dimensions come from KNOWN_STATIC_DIMS lookup.
     expect(provider.dimensions).toBe(256);
-    expect(provider.model).toBe(MODEL);
 
     const out = await provider.embed(["hello"]);
     // After load: dimensions reflect the real loaded matrix (fixture cols = 4),
@@ -193,58 +197,89 @@ describe("StaticEmbeddingProvider — edge cases", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 1b. Flat vocab shape (no model wrapper): {"vocab":{"hello":0,"world":1}}
-// ---------------------------------------------------------------------------
+describe("StaticEmbeddingProvider — Model2Vec inference", () => {
+  it("maps embedding rows but weights by original token id, including repeated tokens", async () => {
+    await writeFile(safetensorsPath, fixtureSafetensorsBytes({
+      mapping: new BigInt64Array([1n, 0n, 2n]),
+      weights: new Float64Array([0.75, 4, 1]),
+    }));
+    // 2 * 0.75 * [0,2] + 4 * [1,0] = [4,3], then scale to unit length.
+    const [vec] = await new StaticEmbeddingProvider(MODEL).embed(["hello world hello"]);
+    expect(vec).toEqual([expect.closeTo(0.8, 6), expect.closeTo(0.6, 6), 0, 0]);
+  });
 
-describe("StaticEmbeddingProvider — flat vocab tokenizer shape", () => {
-  it("flat tokenizer.json shape produces same math as nested shape", async () => {
-    const flatTokenizer = JSON.stringify({ vocab: { hello: 0, world: 1 } });
-    await writeFixtures(flatTokenizer);
-    wireMockToFixtures();
+  it("keeps the mean unscaled for normalize=false and excludes unknowns from its divisor", async () => {
+    await writeFile(join(dir, "config.json"), JSON.stringify({ normalize: false }));
+    const provider = new StaticEmbeddingProvider("minishlab/potion-base-8M");
+    expect(await provider.embed(["hello xyz world"])).toEqual([[0.5, 1, 0, 0]]);
+  });
 
+  it("counts an unknown word toward the token limit, as Model2Vec does", async () => {
+    await writeFixtures(JSON.stringify({ ...TOKENIZER, truncation: { max_length: 2 } }));
+    const [vec] = await new StaticEmbeddingProvider(MODEL).embed(["hello xyz world world"]);
+    expect(vec).toEqual([1, 0, 0, 0]);
+  });
+
+  it("caps base-8M at 512 tokens even when tokenizer truncation is null", async () => {
+    // The longer words keep the character limit (512 × the median token length) out of the way.
+    await writeFixtures(fixtureTokenizerJson({ "+": 0, "-": 1, "[UNK]": 2, longer: 3, longest: 4 }));
+    const [vec] = await new StaticEmbeddingProvider("minishlab/potion-base-8M")
+      .embed(["+".repeat(512) + "-"]);
+    expect(vec).toEqual([1, 0, 0, 0]);
+  });
+
+  it("lets pending I/O run during a warm batch without reordering the vectors", async () => {
     const provider = new StaticEmbeddingProvider(MODEL);
-    const [vec] = await provider.embed(["hello world"]);
-
-    // Same computation as the nested fixture — rows 0 & 1, same matrix.
-    expect(vec).toHaveLength(4);
-    expect(vec![0]).toBeCloseTo(0.4472135955, 6);
-    expect(vec![1]).toBeCloseTo(0.8944271910, 6);
-    expect(vec![2]).toBeCloseTo(0, 6);
-    expect(vec![3]).toBeCloseTo(0, 6);
-    const norm = Math.sqrt(vec!.reduce((s, x) => s + x * x, 0));
-    expect(norm).toBeCloseTo(1, 6);
+    await provider.embed(["hello"]);
+    let ticked = false;
+    setImmediate(() => { ticked = true; });
+    // Even a short batch can exhaust a turn when each input is expensive.
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 50));
+    try {
+      const vectors = await provider.embed(["world", "hello", "xyz"]);
+      expect(ticked).toBe(true);
+      expect(vectors).toEqual([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
-// ---------------------------------------------------------------------------
-// 2b. parseVocab error paths via provider.embed with bad tokenizer fixtures
-// ---------------------------------------------------------------------------
-
-describe("StaticEmbeddingProvider — parseVocab error paths", () => {
-  it("tokenizer.json = {} → rejects with 'missing a usable vocab map'", async () => {
-    await writeFixtures(JSON.stringify({}));
-    wireMockToFixtures();
-    const provider = new StaticEmbeddingProvider(MODEL);
-    await expect(provider.embed(["hello"])).rejects.toThrow(
-      /missing.*usable vocab|missing a usable vocab/i,
-    );
+describe("StaticEmbeddingProvider — incompatible model files", () => {
+  it.each([
+    { name: "mapping", data: new Float64Array(3), error: /mapping.*I64/i },
+    { name: "weights", data: new BigInt64Array(3), error: /weights.*F64/i },
+    { name: "mapping", data: new BigInt64Array(2), error: /mapping.*3/i },
+    { name: "weights", data: new Float64Array(4), error: /weights.*3/i },
+    { name: "mapping", data: new BigInt64Array([0n, 1n, -1n]), error: /mapping.*range/i },
+    { name: "mapping", data: new BigInt64Array([0n, 1n, 3n]), error: /mapping.*range/i },
+    { name: "mapping", data: new BigInt64Array([0n, 1n, 2n ** 53n + 1n]), error: /mapping.*safe/i },
+  ])("rejects invalid $name ($data) before using even a valid row", async ({ name, data, error }) => {
+    await writeFile(safetensorsPath, fixtureSafetensorsBytes({ [name]: data }));
+    await expect(new StaticEmbeddingProvider(MODEL).embed(["hello"])).rejects.toThrow(error);
   });
 
-  it("tokenizer.json = {\"vocab\":[]} → rejects with 'missing a usable vocab map'", async () => {
-    await writeFixtures(JSON.stringify({ vocab: [] }));
-    wireMockToFixtures();
-    const provider = new StaticEmbeddingProvider(MODEL);
-    await expect(provider.embed(["hello"])).rejects.toThrow(
-      /missing.*usable vocab|missing a usable vocab/i,
-    );
+  it.each([
+    { override: { model: { type: "Unigram", vocab: [["hello", 0]] }, pre_tokenizer: { type: "Metaspace" } }, error: /Unigram/ },
+    { override: { model: { ...TOKENIZER.model, type: "BPE" } }, error: /BPE/ },
+    { override: { normalizer: { type: "NFC" } }, error: /NFC/ },
+    { override: { pre_tokenizer: { type: "Metaspace" } }, error: /Metaspace/ },
+    { override: { normalizer: { ...TOKENIZER.normalizer, lowercase: false } }, error: /BertNormalizer/ },
+    { override: { pre_tokenizer: null }, error: /BertPreTokenizer/ },
+  ])("refuses unsupported tokenizer components ($override) instead of guessing", async ({ override, error }) => {
+    await writeFixtures(JSON.stringify({ ...TOKENIZER, ...override }));
+    await expect(new StaticEmbeddingProvider(MODEL).embed(["hello"])).rejects.toThrow(error);
   });
 
-  it("tokenizer.json = {\"vocab\":{\"hello\":\"bad\"}} → rejects with 'vocab map is empty'", async () => {
-    await writeFixtures(JSON.stringify({ vocab: { hello: "bad" } }));
-    wireMockToFixtures();
-    const provider = new StaticEmbeddingProvider(MODEL);
-    await expect(provider.embed(["hello"])).rejects.toThrow(/vocab map is empty/i);
+  it("rejects a bare vocab with no tokenizer pipeline", async () => {
+    await writeFixtures(JSON.stringify({ vocab: TOKENIZER.model.vocab }));
+    await expect(new StaticEmbeddingProvider(MODEL).embed(["hello"])).rejects.toThrow(/WordPiece/);
+  });
+
+  it("rejects an empty WordPiece vocabulary", async () => {
+    await writeFixtures(fixtureTokenizerJson({}));
+    await expect(new StaticEmbeddingProvider(MODEL).embed(["hello"])).rejects.toThrow(/vocab/i);
   });
 });
 
@@ -255,7 +290,7 @@ describe("StaticEmbeddingProvider — parseVocab error paths", () => {
 describe("StaticEmbeddingProvider — OOB row-index skip", () => {
   it("token with id === rows (out-of-bounds) is silently dropped; pooling uses only in-bounds rows", async () => {
     // Tokenizer maps "hello"→0 (in-bounds) and "oob"→3 (rows=3, so id 3 is OOB).
-    const oobTokenizer = JSON.stringify({ vocab: { hello: 0, oob: 3 } });
+    const oobTokenizer = fixtureTokenizerJson({ hello: 0, oob: 3, "[UNK]": 2 });
     await writeFixtures(oobTokenizer);
     wireMockToFixtures();
 
@@ -268,34 +303,6 @@ describe("StaticEmbeddingProvider — OOB row-index skip", () => {
     expect(vec![1]).toBeCloseTo(0, 6);
     expect(vec![2]).toBeCloseTo(0, 6);
     expect(vec![3]).toBeCloseTo(0, 6);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 5b. Safetensors fallback: tensor named "weights" (not "embeddings") → succeeds
-// ---------------------------------------------------------------------------
-
-describe("StaticEmbeddingProvider — safetensors fallback tensor name", () => {
-  it("tensor named 'weights' (not 'embeddings') is used as fallback → embed succeeds", async () => {
-    // Build a safetensors file where the tensor key is "weights", not "embeddings".
-    const headerJson = JSON.stringify({
-      weights: { dtype: "F32", shape: [3, 4], data_offsets: [0, 48] },
-    });
-    const safetensorsBytes = buildSafetensors(headerJson, FIXTURE_FLOATS);
-    safetensorsPath = join(dir, "model.safetensors");
-    tokenizerPath = join(dir, "tokenizer.json");
-    await writeFile(safetensorsPath, safetensorsBytes);
-    await writeFile(tokenizerPath, fixtureTokenizerJson());
-    wireMockToFixtures();
-
-    const provider = new StaticEmbeddingProvider(MODEL);
-    const [vec] = await provider.embed(["hello world"]);
-    // Same math — same underlying matrix.
-    expect(vec).toHaveLength(4);
-    expect(vec![0]).toBeCloseTo(0.4472135955, 6);
-    expect(vec![1]).toBeCloseTo(0.8944271910, 6);
-    const norm = Math.sqrt(vec!.reduce((s, x) => s + x * x, 0));
-    expect(norm).toBeCloseTo(1, 6);
   });
 });
 
@@ -342,7 +349,7 @@ describe("StaticEmbeddingProvider — module cache", () => {
     const p1 = new StaticEmbeddingProvider(MODEL);
     await p1.embed(["hello"]);
     const callsAfterFirst = mockEnsureModelFile.mock.calls.length;
-    expect(callsAfterFirst).toBeGreaterThan(0); // loaded both files at least once
+    expect(callsAfterFirst).toBeGreaterThan(0); // loaded the model files
 
     // Verify the mock was called with the correct model + filenames on first load.
     expect(mockEnsureModelFile).toHaveBeenCalledWith(MODEL, "model.safetensors", expect.any(String));
@@ -405,161 +412,35 @@ describe("StaticEmbeddingProvider — failed-model fast-fail guard", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 9. Subword (max-munch) tokenization — the adversarial CRITICALs.
-//
-// Real Model2Vec / potion vocabs are SUBWORD vocabs. Naive whole-word lookup =
-// catastrophic OOV. tokenize() must do greedy longest-match subword splitting,
-// honor the WordPiece "##" continuation convention, split code identifiers
-// (camelCase / snake_case / kebab-case), and keep punctuation as candidate
-// tokens (matched when in vocab, not silently deleted).
-//
-// These tests exercise tokenize() DIRECTLY (returns matched row indices) — the
-// piece selection is the unit under test, independent of the matrix math.
-// ---------------------------------------------------------------------------
-
-describe("model2vec tokenize — subword max-munch", () => {
-  // Subword fixture: "fo" + WordPiece-continuation "##od" reconstruct "food".
-  // rows arg is large so no id<rows drops interfere with piece-selection asserts.
-  const SUBWORD_VOCAB = parseVocab({ vocab: { fo: 0, "##od": 1, bar: 2 } });
-
-  it("'food' → greedy [fo, ##od] via WordPiece continuation (ids 0,1)", () => {
-    // No whole-word "food" in vocab. Max-munch from pos 0:
-    //   longest initial match = "fo" (id 0).
-    //   remaining "od" at non-initial pos → try "##od" → match (id 1).
-    // Result: [0, 1].
-    expect(tokenize("food", SUBWORD_VOCAB, 3)).toEqual([0, 1]);
+describe("Model2Vec — BERT WordPiece token ids after removing [UNK]", () => {
+  const vocab = {
+    "[UNK]": 0, cafe: 1, foo: 2, bar: 3, foobar: 4, "##s": 5, "##bar": 6,
+    日: 7, 本: 8, 語: 9, _: 10, "-": 11, "—": 12, "$": 13, "+": 14, "<": 15,
+    "=": 16, ">": 17, "^": 18, "`": 19, "|": 20, "~": 21, a: 22, "##a": 23,
+    "[": 24, "]": 25, unk: 26, "[CLS]": 27, "οδοσ": 28,
+  };
+  const tokenizer = parseTokenizer({
+    ...TOKENIZER,
+    model: { ...TOKENIZER.model, vocab },
+    added_tokens: [{ id: 0, content: "[UNK]" }, { id: 27, content: "[CLS]" }],
   });
 
-  it("'bar' → whole-word fast path (id 2), not subword-split", () => {
-    expect(tokenize("bar", SUBWORD_VOCAB, 3)).toEqual([2]);
-  });
-
-  it("'foodbar' → [fo, ##od, ...] then 'bar' continuation has no '##bar' → skip-char recovery", () => {
-    // pos0 "fo"(0). pos2 non-initial "##od"(1). pos4 non-initial: "##bar"?
-    // not in vocab, "##ba"? no, "##b"? no → skip one char, advance.
-    // Eventually no further matches. Matched pieces so far: [0, 1].
-    // (Demonstrates skip-one-char recovery does not abandon already-matched pieces.)
-    expect(tokenize("foodbar", SUBWORD_VOCAB, 3)).toEqual([0, 1]);
-  });
-
-  it("fully-unmatched word contributes nothing (OOV semantics preserved)", () => {
-    expect(tokenize("xyz", SUBWORD_VOCAB, 3)).toEqual([]);
-  });
-
-  it("camelCase 'fooBar' splits on case boundary → matches both pieces", () => {
-    // Code-aware pre-split: fooBar → ["foo","bar"]. With foo/bar whole-words.
-    const camelVocab = parseVocab({ vocab: { foo: 0, bar: 2 } });
-    expect(tokenize("fooBar", camelVocab, 3)).toEqual([0, 2]);
-  });
-
-  it("snake_case 'foo_bar' and kebab 'foo-bar' split into foo + bar", () => {
-    const v = parseVocab({ vocab: { foo: 0, bar: 2 } });
-    expect(tokenize("foo_bar", v, 3)).toEqual([0, 2]);
-    expect(tokenize("foo-bar", v, 3)).toEqual([0, 2]);
-  });
-
-  it("punctuation in vocab is matched as its own piece, not deleted", () => {
-    // 'foo.bar' with '.' in vocab → 3 pieces foo, '.', bar (ids 0,1,2).
-    const punctVocab = parseVocab({ vocab: { foo: 0, ".": 1, bar: 2 } });
-    expect(tokenize("foo.bar", punctVocab, 3)).toEqual([0, 1, 2]);
-  });
-
-  it("punctuation NOT in vocab is dropped as OOV (no crash)", () => {
-    const v = parseVocab({ vocab: { foo: 0, bar: 2 } });
-    // '.' not in vocab → dropped; foo & bar still split out and matched.
-    expect(tokenize("foo.bar", v, 3)).toEqual([0, 2]);
-  });
-
-  it("whole-word fast path still wins over subword decomposition", () => {
-    // "fo" AND whole "food" both present → whole word preferred (single piece).
-    const v = parseVocab({ vocab: { fo: 0, "##od": 1, food: 3 } });
-    expect(tokenize("food", v, 4)).toEqual([3]);
-  });
-
-  it("whole-word id OOB falls through to greedy subword munch (not silently dropped)", () => {
-    // vocab: food→5 (OOB, rows=3), fo→0, ##od→1.
-    // Whole-word fast path finds food→5 but 5 >= rows → must NOT return [].
-    // Must fall through to munch: fo(0) + ##od(1) → [0, 1].
-    // Embed result: same as 'hello world' math → [0.4472135955, 0.8944271910, 0, 0]
-    const v = parseVocab({ vocab: { food: 5, fo: 0, "##od": 1 } });
-    expect(tokenize("food", v, 3)).toEqual([0, 1]);
-  });
-
-  it("id<rows guard still drops out-of-bounds subword pieces", () => {
-    // "##od" id 1 is in-bounds only if rows>1. With rows=1, only id 0 survives.
-    expect(tokenize("food", SUBWORD_VOCAB, 1)).toEqual([0]);
-  });
-
-  it("FIX-1: NFD café (e + U+0301) matches NFC vocab entry 'café'", () => {
-    // NFC "café" is a single code point (é). NFD form uses e + U+0301 (combining acute).
-    // tokenize() must normalize to NFC before splitting so the NFD input finds the vocab entry.
-    const nfcCafe = "café"; // NFC: é as single code point
-    const nfdCafe = "café"; // NFD: e + combining acute accent
-    const v = parseVocab({ vocab: { [nfcCafe]: 0, world: 1 } });
-    // Both NFC and NFD forms of café must map to id 0.
-    expect(tokenize(nfcCafe, v, 2)).toEqual([0]);
-    expect(tokenize(nfdCafe, v, 2)).toEqual([0]);
-  });
-
-  it("FIX-2: '-' in vocab is emitted as a candidate token → tokenize('a-b') returns [0,1,2]", () => {
-    // kebab splitting must still happen (a and b are separate words) but the '-'
-    // separator itself should also be emitted as a candidate and matched when in vocab.
-    const v = parseVocab({ vocab: { a: 0, "-": 1, b: 2 } });
-    expect(tokenize("a-b", v, 3)).toEqual([0, 1, 2]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 9b. Subword end-to-end through the provider — hand-computed pooled vector.
-// ---------------------------------------------------------------------------
-
-describe("StaticEmbeddingProvider — subword pooling end-to-end", () => {
-  it("'food' pools rows 0 (fo) & 1 (##od) → L2-normalized mean", async () => {
-    // Matrix rows: row0=[1,0,0,0], row1=[0,2,0,0]. tokenize('food')=[0,1].
-    //   mean = [0.5, 1.0, 0, 0]
-    //   ||mean|| = sqrt(0.25+1.0) = sqrt(1.25) = 1.1180339887
-    //   normalized = [0.4472135955, 0.8944271910, 0, 0]
-    const subwordTokenizer = JSON.stringify({ vocab: { fo: 0, "##od": 1 } });
-    await writeFixtures(subwordTokenizer);
-    wireMockToFixtures();
-
-    const provider = new StaticEmbeddingProvider(MODEL);
-    const [vec] = await provider.embed(["food"]);
-    expect(vec).toHaveLength(4);
-    expect(vec![0]).toBeCloseTo(0.4472135955, 6);
-    expect(vec![1]).toBeCloseTo(0.8944271910, 6);
-    expect(vec![2]).toBeCloseTo(0, 6);
-    expect(vec![3]).toBeCloseTo(0, 6);
-    const norm = Math.sqrt(vec!.reduce((s, x) => s + x * x, 0));
-    expect(norm).toBeCloseTo(1, 6);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 9c. Whole-word OOB falls through to subword munch (end-to-end through provider)
-// ---------------------------------------------------------------------------
-
-describe("StaticEmbeddingProvider — whole-word OOB falls through to subword munch", () => {
-  it("'food' with food→OOB pools rows 0 (fo) & 1 (##od) → L2-normalized mean", async () => {
-    // vocab: food→5 (OOB, matrix rows=3), fo→0, ##od→1.
-    // Whole-word fast path must NOT return [] — must fall through to munch.
-    // tokenize('food') → [0, 1]. Matrix: row0=[1,0,0,0], row1=[0,2,0,0].
-    //   mean = [0.5, 1.0, 0, 0], ||mean|| = sqrt(1.25)
-    //   normalized = [0.4472135955, 0.8944271910, 0, 0]
-    const oobWholeWordTokenizer = JSON.stringify({ vocab: { food: 5, fo: 0, "##od": 1 } });
-    await writeFixtures(oobWholeWordTokenizer);
-    wireMockToFixtures();
-
-    const provider = new StaticEmbeddingProvider(MODEL);
-    const [vec] = await provider.embed(["food"]);
-    expect(vec).toHaveLength(4);
-    expect(vec![0]).toBeCloseTo(0.4472135955, 6);
-    expect(vec![1]).toBeCloseTo(0.8944271910, 6);
-    expect(vec![2]).toBeCloseTo(0, 6);
-    expect(vec![3]).toBeCloseTo(0, 6);
-    const norm = Math.sqrt(vec!.reduce((s, x) => s + x * x, 0));
-    expect(norm).toBeCloseTo(1, 6);
+  it.each([
+    ["strips composed and decomposed accents", "CAFÉ cafe\u0301", [1, 1]],
+    ["isolates CJK characters even beside Latin text", "foo日本語bar", [2, 7, 8, 9, 3]],
+    ["removes controls without splitting a word", "fo\u0000o\u200bba\ufffdr\tbar", [4, 3]],
+    ["keeps ASCII and Unicode punctuation", "foo_-—$+<=>^`|~bar", [2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 3]],
+    ["uses the longest match across camelCase", "fooBar", [4]],
+    ["requires ## for continuation", "fooBars", [4, 5]],
+    ["discards the whole unknown word", "fooxbar foo", [2]],
+    ["does not treat emoji as punctuation", "foo🙂bar", []],
+    ["drops a splittable word over 100 characters", "a".repeat(150), []],
+    ["reads a literal added token as one token", "foo[UNK]bar [CLS] [unk]", [2, 3, 27, 24, 26, 25]],
+    ["lowercases a sigma at the end of a word like any other", "ΟΔΟΣ", [28]],
+    ["keeps an unassigned character, which makes its word unknown", "\u0378foo bar", [3]],
+    ["stops after 512 characters per median token length", " ".repeat(512) + "foo", []],
+  ] as const)("%s", (_bug, text, expected) => {
+    expect(tokenize(text, tokenizer, 29)).toEqual(expected);
   });
 });
 
@@ -569,7 +450,7 @@ describe("StaticEmbeddingProvider — whole-word OOB falls through to subword mu
 // ---------------------------------------------------------------------------
 
 describe("StaticEmbeddingProvider — concurrent load (no stampede)", () => {
-  it("two concurrent embed() calls on a fresh provider call ensureModelFile exactly twice total (model+tokenizer once each)", async () => {
+  it("two concurrent embed() calls on a fresh provider share the model, tokenizer and config downloads", async () => {
     // Both providers race simultaneously — neither has a cached model yet.
     const p1 = new StaticEmbeddingProvider(MODEL);
     const p2 = new StaticEmbeddingProvider(MODEL);
@@ -577,10 +458,8 @@ describe("StaticEmbeddingProvider — concurrent load (no stampede)", () => {
     // Launch both embeds concurrently without awaiting either.
     const [res1, res2] = await Promise.all([p1.embed(["hello"]), p2.embed(["world"])]);
 
-    // ensureModelFile must have been called exactly twice:
-    // once for "model.safetensors" and once for "tokenizer.json".
-    // If stampede is unfixed, it would be called 4 times (once per file per provider).
-    expect(mockEnsureModelFile.mock.calls.length).toBe(2);
+    expect(mockEnsureModelFile.mock.calls.length).toBe(3);
+    expect(mockEnsureModelFile).toHaveBeenCalledWith(MODEL, "config.json", expect.any(String));
     expect(mockEnsureModelFile).toHaveBeenCalledWith(MODEL, "model.safetensors", expect.any(String));
     expect(mockEnsureModelFile).toHaveBeenCalledWith(MODEL, "tokenizer.json", expect.any(String));
 

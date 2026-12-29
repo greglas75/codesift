@@ -52,6 +52,11 @@ describe("codesift serve — daemon lock + health (Task 7)", () => {
     expect(readDaemonLock(dir)).toBeNull();
   });
 
+  it("passes an explicit zero through to listen instead of selecting the default port", async () => {
+    const { httpPort } = await import("../../src/server.js");
+    expect(httpPort("0")).toBe(0);
+  });
+
   it("writes daemon.pid + daemon.port, serves /health, close removes the lock", async () => {
     const h = await startDaemon({ dataDir: dir, port: 0 });
     handles.push(h);

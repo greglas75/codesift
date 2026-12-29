@@ -670,6 +670,10 @@ To opt into a remote provider for higher quality, set **one** of these:
 
 To disable local embeddings entirely (BM25-only), set `CODESIFT_DISABLE_LOCAL_EMBEDDINGS=true`. To pin a different local model, set `CODESIFT_LOCAL_MODEL=<owner>/<model>` (e.g. `Xenova/bge-small-en-v1.5`).
 
+For static (Model2Vec) embeddings, set `CODESIFT_LOCAL_MODEL` to `minishlab/potion-code-16M` or `minishlab/potion-base-8M`. Both use BERT WordPiece. The multilingual Unigram model is unsupported. If you used a potion model before the tokenizer update, [re-index once to rebuild its vectors](docs/engineering/search-and-memory.md#static-model2vec-embeddings).
+
+Static model files come from `huggingface.co` or the HTTPS mirror in `HF_ENDPOINT`. Checksums are required and come from the selected host. No Hub token is sent.
+
 ### Usage
 
 ```bash

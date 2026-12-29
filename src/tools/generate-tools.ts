@@ -1,9 +1,6 @@
-import { writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { resolveFromCwd } from "../server-helpers/request-context.js";
+import { writeProjectOutput } from "./project-output.js";
 import { getIndexSummary } from "./index-tools.js";
 import { CODESIFT_INSTRUCTIONS } from "../instructions.js";
-import { isPathWithin } from "../utils/path-within.js";
 import type { IndexSummary } from "../storage/sqlite-index-store.js";
 import type { FileEntry } from "../types.js";
 
@@ -169,20 +166,14 @@ export async function generateClaudeMd(
 
   const content = lines.join("\n");
 
-  if (outputPath) {
-    // SEC-001: Validate output_path is within the repo root to prevent arbitrary file write
-    const resolvedOutput = resolveFromCwd(outputPath);
-    const resolvedRoot = resolve(index.root);
-    if (!isPathWithin(resolvedRoot, resolvedOutput)) {
-      throw new Error(`output_path must be within the repository root: ${resolvedRoot}`);
-    }
+  if (outputPath !== undefined) {
     try {
-      await writeFile(resolvedOutput, content, "utf-8");
+      const path = await writeProjectOutput(index.root, outputPath, content);
+      return { content, path };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       throw new Error(`Failed to write CLAUDE.md: ${message}`);
     }
-    return { content, path: resolvedOutput };
   }
 
   return { content };

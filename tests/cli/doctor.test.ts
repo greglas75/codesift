@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,9 +77,30 @@ describe("codesift doctor", () => {
     expect(readFileSync(broken, "utf-8")).toBe("{ not json");
   });
 
+  // Mode bits do not stop root, nor anyone on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("reports permission denied on a config or its parent instead of treating it as absent", async () => {
+    const file = write(".claude.json", servers(live));
+    const nested = write(".cursor/mcp.json", servers(live));
+    // A regular file in place of a directory gives ENOTDIR, which really is absence.
+    write(".gemini", {});
+    try {
+      chmodSync(file, 0o000);
+      chmodSync(dirname(nested), 0o000);
+      expect(await doctor()).toMatchObject({
+        status: "incomplete",
+        unreadable_configs: [file, nested],
+      });
+    } finally {
+      chmodSync(dirname(nested), 0o700);
+      chmodSync(file, 0o600);
+    }
+  });
+
   it.each([
     // Clients replace the literal text only, so every window would send this same dead value.
     ["a percent-encoded variable", "cwd=%24%7BworkspaceFolder%7D", 1],
+    ["a literal variable in another field", "client=${workspaceFolder}&cwd=%24%7BworkspaceFolder%7D", 1],
+    ["a literal variable in a later cwd", "cwd=%24%7BworkspaceFolder%7D&cwd=${workspaceFolder}", 1],
     ["a deleted directory behind a fragment", "cwd=/nonexistent/project#notes", 1],
     ["cwd= that is only in the fragment", "client=x#?cwd=/nonexistent/project", 0],
   ])("reads the URL as the daemon receives it: %s", async (_name, query, broken) => {

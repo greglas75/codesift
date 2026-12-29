@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, vi } from "vitest";
 import { writeFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { runWithRequestContext } from "../../src/server-helpers/request-context.js";
 
 // ---------------------------------------------------------------------------
 // Mock index-tools so analyzeProject tests don't need a real registry
@@ -1010,6 +1011,18 @@ describe("analyzeProject — astro branch", () => {
 
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
+});
+
+it("writes the profile in the caller's project when a conversation root uses Windows separators", async () => {
+  const cwd = await createFixture("windows-conversation", {});
+  try {
+    const history = join(cwd, "home\\.claude\\projects\\-app");
+    vi.mocked(getIndexSummary).mockResolvedValueOnce(mockIndex(history, []));
+    const summary = await runWithRequestContext({ cwd }, () => analyzeProject("conversations/-app"));
+    expect(summary.profile_path).toBe(join(cwd, ".zuvo", "project-profile.json"));
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
 
 describe("analyzeProject cache", () => {

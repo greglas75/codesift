@@ -149,7 +149,7 @@ function metaValue(db: DatabaseSyncType, key: string): string | undefined {
 
 /** `mode=ro`: a missing file is an error, not a new empty database, and the base stays unwritable. */
 export function readOnlyUri(path: string): string {
-  return `file:${path.replace(/%/g, "%25").replace(/\?/g, "%3f").replace(/#/g, "%23")}?mode=ro`;
+  return `file:${path.replace(/%/g, "%25").replace(/\?/g, "%3f").replace(/#/g, "%23").replace(/ /g, "%20")}?mode=ro`;
 }
 
 function baseMissing(dbPath: string, base: string, why: string): IndexStorageError {

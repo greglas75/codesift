@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -114,4 +114,39 @@ const cases: DirectoryCase[] = [
 
 it.each(cases)("$tool uses the caller's project instead of the daemon directory", async ({ tool, args, check }) => {
   await check(await call(tool, args()));
+});
+
+it("blocks output escaping to a same-prefix sibling through .. and symlinks", async () => {
+  const sibling = join(daemon, "caller-other");
+  await mkdir(sibling);
+  const outside = join(sibling, "notes.md");
+  await writeFile(outside, "keep");
+  await symlink(sibling, join(cwd, "linked"), "junction");
+  await symlink(join(sibling, "new.md"), join(cwd, "dangling.md"), "file");
+  const project = join(cwd, "nested");
+  await mkdir(project);
+  await symlink(outside, join(project, "MEMORY.md"), "file");
+
+  await expect(call("consolidate_memories", { output_path: "../caller-other/notes.md" })).rejects.toThrow(/output_path/);
+  await expect(call("consolidate_memories", { output_path: "dangling.md" })).rejects.toThrow(/output_path/);
+  await expect(call("generate_claude_md", { repo, output_path: "linked/new.md" })).rejects.toThrow(/output_path/);
+  await expect(call("consolidate_memories", { project_path: project })).rejects.toThrow(/output_path/);
+  expect(await readFile(outside, "utf8")).toBe("keep");
+  await expect(readFile(join(sibling, "new.md"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// Bug it catches: the caller's directory and the project root spelled differently (/tmp and /private/tmp).
+it("writes inside a project that the caller reached through a symlink", async () => {
+  const alias = join(daemon, "alias");
+  await symlink(cwd, alias, "junction");
+  await call("generate_claude_md", { repo, output_path: join(alias, "SUMMARY.md") });
+  expect(await readFile(join(cwd, "SUMMARY.md"), "utf8")).not.toBe("");
+});
+
+it("rejects blank output_path instead of writing to a directory or a whitespace filename", async () => {
+  const error = /output_path must not be empty/;
+  await expect(call("consolidate_memories", { output_path: "" })).rejects.toThrow(error);
+  await expect(call("consolidate_memories", { output_path: "  " })).rejects.toThrow(error);
+  await expect(call("generate_claude_md", { repo, output_path: "" })).rejects.toThrow(error);
+  await expect(call("generate_claude_md", { repo, output_path: "  " })).rejects.toThrow(error);
 });

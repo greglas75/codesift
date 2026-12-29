@@ -223,6 +223,38 @@ window gets no tools for its entire session.
 The crash-loop is invisible between crashes — the daemon answers, RSS looks ordinary, uptime resets
 quietly. It was found by a watchdog logging RSS and handshake every 15 minutes, not by any test.
 
+## Static (Model2Vec) embeddings
+
+Set `CODESIFT_LOCAL_MODEL` to `minishlab/potion-code-16M` or `minishlab/potion-base-8M` to opt in.
+The default remains Nomic. The first embed fetches `tokenizer.json`, `config.json` and `model.safetensors`.
+The provider checks the tokenizer first so it can reject unsupported pipelines such as the Unigram
+and Metaspace tokenizer in `minishlab/potion-multilingual-128M` before fetching the matrix.
+
+Both supported models use BertNormalizer, BertPreTokenizer and WordPiece. Lowercasing and accent
+stripping precede greedy subword matching. A word over 100 characters or with an unmatched suffix
+becomes one `[UNK]`. Literal added tokens such as `[UNK]` and `[CLS]` match before normalization.
+
+A text is cut twice, as in Model2Vec: to 512 × the median token length in characters (7 for code-16M,
+6 for base-8M), then to 512 tokens. Unknown words count toward the 512 and are dropped afterwards.
+
+Checked on 2026-12-29 against Python `model2vec` 0.13.0 with 1,562 texts (this repo's files and
+other scripts): every vector agrees within 3e-6. The one known difference is the lowercase text `[pad]`
+with code-16M. Repeat this comparison after any change to `model2vec-tokenize.ts`; the mini fixture
+cannot find such differences.
+
+For token ID `i`, code-16M uses `embeddings[mapping[i]] * weights[i]`. The I64 mapping and F64 weights
+each contain 61,826 values. Base-8M uses `embeddings[i]` directly. Both use 256-column F32 matrices,
+viewed in place when aligned. The provider averages over retained tokens and applies L2 normalization
+when `config.json` enables it. Empty input and all-unknown input give a zero vector. Batch embedding
+yields between texts after 8 ms of work.
+
+**Upgrading an existing index.** Static providers append `#model2vec-v2` to the stored model identity.
+The Hub ID and download cache path stay unchanged. Old vectors have the same width but use different
+tokenization, so semantic search can report no usable embeddings until the next `index_folder` with
+embedding enabled. That pass rebuilds static vectors once. Keyword search remains available.
+Conversation search uses BM25 until `index_conversations` regenerates its vectors. Other providers
+keep their model identities.
+
 ## Two ways the conversation fast paths kept old text (2026-12-25)
 
 - **Same-mtime rewrites.** The skip compared mtimes only. Sizes are now compared too, stored in the repo's

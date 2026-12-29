@@ -1,4 +1,5 @@
-import { statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 
 export interface PruneContext {
   dataDir: string;
@@ -20,21 +21,48 @@ export function hashStem(path: string): string | undefined {
   return /^([0-9a-f]{8,})\./.exec(path.split("/").pop() ?? "")?.[1];
 }
 
-export function isAbsence(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "ENOTDIR";
+/** Where removable and network volumes are mounted: `<holder>/<volume>` (`/media/<user>/<volume>` on Linux). */
+const VOLUME = /^(?:\/Volumes|\/mnt|\/(?:run\/)?media\/[^/]+)\/[^/]+/;
+
+/**
+ * Whether `path` is missing because its volume is not mounted, given its nearest existing ancestor.
+ * Such a volume has no directory, or leaves an empty mount point behind.
+ */
+function isVolumeMissing(path: string, ancestor: string): boolean {
+  const volume = VOLUME.exec(path)?.[0];
+  if (!volume) return false;
+  if (ancestor.length < volume.length) return true;
+  try {
+    return readdirSync(ancestor).length === 0;
+  } catch {
+    return true;
+  }
 }
 
 /**
- * True only when the path is definitively absent. An unreadable path (a permissions or I/O
- * error) counts as present: keeping a dead entry costs disk, dropping a live one
- * costs a re-index.
+ * `gone` only when the absence is certain. A missing parent alone proves nothing either way: agents
+ * delete `worktrees/<id>/` with the repository in it, and keeping those indexes would fill the disk.
  */
-export function isGone(path: string): boolean {
-  try {
-    statSync(path);
-    return false;
-  } catch (error) {
-    return isAbsence(error);
+export function rootStatus(path: string): "present" | "gone" | "unavailable" {
+  for (let dir = path; ; dir = dirname(dir)) {
+    try {
+      lstatSync(dir);
+    } catch (error) {
+      // A missing filesystem root is a Windows drive that is not attached.
+      if (!isAbsence(error) || dirname(dir) === dir) return "unavailable";
+      continue;
+    }
+    try {
+      statSync(dir);
+    } catch {
+      return "unavailable"; // a link to something that is not there now
+    }
+    if (dir === path) return "present";
+    return isVolumeMissing(path, dir) ? "unavailable" : "gone";
   }
+}
+
+function isAbsence(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
 }

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { codexProjectDirectories, codexServerUrl } from "./setup/codex.js";
@@ -17,7 +17,7 @@ export interface ClientEntry {
 
 export interface ClientEntries {
   entries: ClientEntry[];
-  /** Config files that exist and could not be parsed. */
+  /** Config files that could not be read or parsed. */
   unreadable: string[];
 }
 
@@ -61,11 +61,13 @@ export function readClientEntries(home: string = homedir()): ClientEntries {
   // The home directory can be a project too; its Cursor, Gemini and Codex files are then the user-wide ones.
   const seen = new Set<string>();
   const read = (file: string, use: (content: string) => void): void => {
-    if (seen.has(file) || !existsSync(file)) return;
+    if (seen.has(file)) return;
     seen.add(file);
     try {
       use(readFileSync(file, "utf-8"));
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return;
       unreadable.push(file);
     }
   };
