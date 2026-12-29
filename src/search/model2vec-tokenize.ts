@@ -47,7 +47,8 @@ export function parseTokenizer(raw: unknown): Tokenizer {
 
   const added = new Map<string, number>();
   for (const token of Array.isArray(raw.added_tokens) ? raw.added_tokens : []) {
-    if (!isObject(token) || typeof token.content !== "string" || !token.content || typeof token.id !== "number")
+    if (!isObject(token) || typeof token.content !== "string" || !token.content ||
+        !Number.isSafeInteger(token.id) || Number(token.id) < 0)
       throw new Error("static-embedding: invalid added_tokens in tokenizer.json");
     added.set(token.content, token.id);
   }
