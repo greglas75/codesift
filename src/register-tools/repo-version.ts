@@ -1,7 +1,8 @@
 import { statSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { loadRegistrySync, type RegistryRepoMeta } from "../server-helpers/repo-resolution.js";
 import { sqlitePathFor } from "../storage/index-store.js";
+import { findGitDir } from "../utils/worktree.js";
 
 /**
  * Freshness tokens for the response cache: what a repo's index and git state looked like when a
@@ -78,28 +79,39 @@ export function getRepoIndexVersion(repo: string): string {
   return parts.join("|");
 }
 
-/**
- * Resolve a repo root's git directory. Handles the plain `.git/` directory AND
- * the `.git` FILE form used by worktrees/submodules (`gitdir: <path>`, possibly
- * relative to the root). Returns null when there is no git dir (plain folder) or
- * anything is unreadable — never throws.
- */
-function gitDirFor(root: string): string | null {
-  const dotGit = join(root, ".git");
+function readGitFile(path: string): string {
   try {
-    const st = statSync(dotGit);
-    if (st.isDirectory()) return dotGit;
-    if (!st.isFile()) return null;
-    const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf-8"));
-    const target = match?.[1]?.trim();
-    if (!target) return null;
-    return isAbsolute(target) ? target : resolve(root, target);
+    return readFileSync(path, "utf-8").trim();
   } catch {
-    return null;
+    return "";
   }
 }
 
-/** Files inside the git dir whose (mtime,size) move whenever git state moves. */
+function gitFileStamp(path: string): string {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "";
+  }
+}
+
+/** A ref-only update can leave HEAD, the index and a disabled reflog untouched. */
+function headRefVersion(gitDir: string): string {
+  const head = readGitFile(join(gitDir, "HEAD"));
+  const ref = head.match(/^ref: (refs\/[^\\\s]+)$/)?.[1];
+  if (!ref) return head; // detached: HEAD holds the object id itself
+  if (ref.includes("..")) return "";
+
+  // Linked worktrees keep HEAD locally and share branch refs through commondir.
+  const common = resolve(gitDir, readGitFile(join(gitDir, "commondir")));
+  // Read the object id so even a same-size rewrite within one timestamp tick is visible.
+  // For a packed branch, stat the file instead of scanning all refs on every call.
+  const tip = readGitFile(join(common, ref));
+  return /^[\da-f]{40}(?:[\da-f]{24})?$/i.test(tip) ? tip : gitFileStamp(join(common, "packed-refs"));
+}
+
+/** Per-checkout files, including the optional reflog. */
 const GIT_STATE_FILES = [
   "HEAD",      // branch switch / detached-HEAD move rewrites this file
   "index",     // add / commit / checkout / reset / stash all rewrite the index
@@ -116,13 +128,13 @@ const GIT_STATE_FILES = [
  * state into the cache version makes a commit / branch switch / staged change bump
  * the key → cache miss → fresh compute.
  *
- * Implementation: pure `statSync` on the git dir's HEAD / index / logs/HEAD
- * (~0.1ms each, no subprocess). It deliberately does NOT shell out to git:
+ * Implementation: stat HEAD / index / logs/HEAD and read the current loose ref.
+ * It deliberately does NOT shell out to git:
  * `execFileSync("git", …)` has no timeout and no maxBuffer, so a stalled git (slow
  * network FS, held index.lock) would block the WHOLE event loop indefinitely, and a
  * repo with many untracked files would blow the default 1MB buffer (ENOBUFS →
  * caught → a dirty tree silently reported clean). `git status` also walks the whole
- * worktree — pathological in a monorepo. The stat token has none of those failure
+ * worktree — pathological in a monorepo. The file token has none of those failure
  * modes and is cheap enough to compute fresh on every call (no memo needed).
  *
  * Trade-off vs the old `git status --porcelain` dirty flag: an UNSTAGED edit no
@@ -131,7 +143,7 @@ const GIT_STATE_FILES = [
  * index_file / the watcher), and everything git-derived (churn, hotspots, blame)
  * only reflects committed history anyway.
  *
- * Returns `mtimeMs:size` per existing file joined by ",", or "" when the repo is
+ * Returns the file stamps and current ref version joined by ",", or "" when the repo is
  * unknown/not a git repo (the same coarse, never-throws contract as
  * getRepoIndexVersion). Exported for the wiring test.
  */
@@ -139,18 +151,15 @@ export function getRepoGitVersion(repo: string): string {
   if (!repo) return "";
   const root = repoPaths().roots.get(repo);
   if (!root) return "";
-  const gitDir = gitDirFor(root);
-  if (!gitDir) return "";
-  const parts: string[] = [];
-  for (const rel of GIT_STATE_FILES) {
-    try {
-      const st = statSync(join(gitDir, rel));
-      parts.push(`${st.mtimeMs}:${st.size}`);
-    } catch {
-      parts.push(""); // file absent (e.g. reflog disabled, fresh clone) — tolerate
-    }
+  try {
+    const gitDir = findGitDir(root);
+    if (!gitDir) return "";
+    const parts = GIT_STATE_FILES.map((rel) => gitFileStamp(join(gitDir, rel)));
+    parts.push(headRefVersion(gitDir));
+    return parts.some((p) => p !== "") ? parts.join(",") : "";
+  } catch {
+    return "";
   }
-  return parts.some((p) => p !== "") ? parts.join(",") : "";
 }
 
 /**
@@ -159,9 +168,9 @@ export function getRepoGitVersion(repo: string): string {
  *
  * Computed FRESH on every call, on purpose. It used to be memoized behind a ~2s
  * TTL because the git half spawned two synchronous git subprocesses; that memo is
- * gone with the subprocesses (see getRepoGitVersion). What remains is 7 statSync
- * calls (well under 1ms on a local disk), so memoizing would buy nothing and cost correctness: the
- * TTL delayed index invalidation by up to 2s, and index_file runs on a post-edit
+ * gone with the subprocesses (see getRepoGitVersion). The remaining file checks
+ * are cheap and memoizing would cost correctness. The TTL delayed index invalidation
+ * by up to 2s, and index_file runs on a post-edit
  * hook — an agent could get PRE-EDIT analysis back from the cache. Freshness is now
  * instant.
  *
