@@ -6,6 +6,10 @@ function getCurrentHomeDir(): string {
   return process.env.HOME ?? process.env.USERPROFILE ?? homedir();
 }
 
+export function isConversationIndexRoot(root: string): boolean {
+  return root.replaceAll("\\", "/").includes("/.claude/projects/");
+}
+
 export function encodeCwdToClaudePath(cwd: string): string {
   return cwd.replace(/\//g, "-");
 }

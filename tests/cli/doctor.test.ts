@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -75,6 +75,25 @@ describe("codesift doctor", () => {
     expect(report).toMatchObject({ status: "incomplete", broken_cwd: [], unreadable_configs: [broken] });
     expect(process.exitCode).toBe(1);
     expect(readFileSync(broken, "utf-8")).toBe("{ not json");
+  });
+
+  // Mode bits do not stop root, nor anyone on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("reports permission denied on a config or its parent instead of treating it as absent", async () => {
+    const file = write(".claude.json", servers(live));
+    const nested = write(".cursor/mcp.json", servers(live));
+    // A regular file in place of a directory gives ENOTDIR, which really is absence.
+    write(".gemini", {});
+    try {
+      chmodSync(file, 0o000);
+      chmodSync(dirname(nested), 0o000);
+      expect(await doctor()).toMatchObject({
+        status: "incomplete",
+        unreadable_configs: [file, nested],
+      });
+    } finally {
+      chmodSync(dirname(nested), 0o700);
+      chmodSync(file, 0o600);
+    }
   });
 
   it.each([
