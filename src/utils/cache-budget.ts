@@ -31,9 +31,10 @@ export function entriesOverBudget(
 /**
  * Apply {@link entriesOverBudget} to a Map kept in use order (a hit re-inserts its key). The newest entry
  * is the one being served and always stays, even alone over budget: dropping it would rebuild and discard
- * it on every call. Returns the dropped keys, for callers with state beside the map.
+ * it on every call. Return undefined from bytesOf to exclude an entry from this budget.
+ * Returns the dropped keys, for callers with state beside the map.
  */
-export function evictOverBudget<V>(cache: Map<string, V>, bytesOf: (value: V) => number, budget: number): string[] {
+export function evictOverBudget<V>(cache: Map<string, V>, bytesOf: (value: V) => number | undefined, budget: number): string[] {
   const dropped = entriesOverBudget([...cache].map(([key, value]) => ({ key, bytes: bytesOf(value) })), budget);
   for (const key of dropped) cache.delete(key);
   return dropped;

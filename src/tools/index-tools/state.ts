@@ -1,5 +1,5 @@
 import type { FSWatcher } from "../../storage/watcher.js";
-import { bm25CacheBudgetBytes, bm25FootprintBytes, type BM25Index } from "../../search/bm25.js";
+import { bm25FootprintBytes, evictBM25OverBudget, type BM25Index } from "../../search/bm25.js";
 import type { CodeIndex } from "../../types.js";
 import { indexFootprintBytes } from "../../storage/index-footprint.js";
 import { indexCacheMemBudgetBytes } from "../../config.js";
@@ -29,7 +29,7 @@ export const bm25Indexes = new Map<string, BM25Index>();
 export function rememberBM25Index(repoName: string, index: BM25Index): void {
   bm25Indexes.delete(repoName);
   bm25Indexes.set(repoName, index);
-  evictOverBudget(bm25Indexes, bm25FootprintBytes, bm25CacheBudgetBytes());
+  evictBM25OverBudget(bm25Indexes);
 }
 
 /** Mark an entry as most-recently-used, so eviction drops cold repos rather than merely old ones. */

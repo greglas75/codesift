@@ -1,4 +1,7 @@
 import { totalmem } from "node:os";
+import { defaultCacheBudgetBytes } from "../config.js";
+import { ESTIMATED_BYTES_PER_SYMBOL } from "../storage/index-footprint.js";
+import { evictOverBudget } from "../utils/cache-budget.js";
 import { tokenizeIdentifier } from "../parser/symbol-utils.js";
 import { isTestFile } from "../utils/test-file.js";
 import type { CodeSymbol, SearchResult } from "../types.js";
@@ -393,10 +396,12 @@ export function bm25FootprintBytes(index: BM25Index): number {
 /**
  * Resident budget for one BM25 cache, in bytes.
  *
- * The index budget's tiers (`indexCacheMemBudgetBytes`): 256 MB up to 16 GB of RAM, 512 MB up to 32 GB,
- * then RAM/32 between 1 GB and 8 GB. `CODESIFT_MAX_BM25_CACHE_MB` overrides.
+ * Use the index tiers, including the heap limit for TS maps. Native postings live in Rust.
+ * `CODESIFT_MAX_BM25_CACHE_MB` overrides both.
  */
-export function bm25CacheBudgetBytes(env: NodeJS.ProcessEnv = process.env, totalBytes?: number): number {
+export function bm25CacheBudgetBytes(
+  env: NodeJS.ProcessEnv = process.env, totalBytes?: number, memory: "heap" | "native" = "heap",
+): number {
   const raw = env["CODESIFT_MAX_BM25_CACHE_MB"];
   if (raw !== undefined) {
     const parsed = Number.parseInt(raw, 10);
@@ -405,13 +410,24 @@ export function bm25CacheBudgetBytes(env: NodeJS.ProcessEnv = process.env, total
   let total = 8 * 1024 ** 3;
   try { total = totalBytes ?? totalmem(); } catch { /* keep the floor */ }
   if (!Number.isFinite(total) || total <= 0) total = 8 * 1024 ** 3;
-  const totalGb = total / 1024 ** 3;
-  // Above 32 GB it scales like the index budget (RAM/32, capped at 8 GB). It used to stop at 1 GB, below
-  // ONE index of a 1.43M-symbol repo (1.49 GB): the cache held a single worktree, and sessions on
-  // different worktrees evicted each other into a ~20 s rebuild per switch (usage.jsonl, 2026-10-10:
-  // 28 of 78 rdesigner search_symbols calls over 5 s, p90 23.8 s).
-  const mb = totalGb <= 16 ? 256 : totalGb <= 32 ? 512 : Math.min(8192, Math.max(1024, Math.floor(total / (1024 * 1024) / 32)));
-  return mb * 1024 * 1024;
+  return defaultCacheBudgetBytes(32, 8192, memory === "native" ? undefined : 1 / 8, total);
+}
+
+function bm25HeapBytes(index: BM25Index): number | undefined {
+  if (!isNativeBM25(index)) return bm25FootprintBytes(index);
+  // Store-backed native indexes retain no symbols. Native conversation
+  // indexes keep JS rows, but their Rust postings cost no V8 heap.
+  return index.symbols.size === 0 ? undefined : index.symbols.size * ESTIMATED_BYTES_PER_SYMBOL;
+}
+
+/** One cache can hold both engines, e.g. after a native load fails for one repo. */
+export function evictBM25OverBudget(
+  cache: Map<string, BM25Index>,
+  ramBudget = bm25CacheBudgetBytes(process.env, undefined, "native"),
+  heapBudget = bm25CacheBudgetBytes(),
+): string[] {
+  const dropped = heapBudget < ramBudget ? evictOverBudget(cache, bm25HeapBytes, heapBudget) : [];
+  return dropped.concat(evictOverBudget(cache, bm25FootprintBytes, ramBudget));
 }
 
 export function buildBM25Index(symbols: CodeSymbol[]): TsBM25Index {

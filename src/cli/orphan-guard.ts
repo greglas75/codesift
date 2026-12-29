@@ -1,4 +1,5 @@
 import { existsSync as existsSyncRef } from "node:fs";
+import { exitNow } from "../utils/exit-now.js";
 
 /**
  * Exit when the process that spawned us goes away.
@@ -43,7 +44,7 @@ export function exitWhenOrphaned(options: OrphanGuardOptions = {}): () => void {
       process.stderr.write(
         `[codesift] parent ${from} gone (now ${now}) — exiting rather than orphaning\n`,
       );
-      process.exit(0);
+      exitNow();
     });
 
   const timer = setInterval(() => {
@@ -53,7 +54,7 @@ export function exitWhenOrphaned(options: OrphanGuardOptions = {}): () => void {
   }, options.pollMs ?? PARENT_POLL_MS);
   timer.unref();
 
-  const stopOnSignal = (): void => process.exit(0);
+  const stopOnSignal = (): void => exitNow();
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(sig, stopOnSignal);
   }
@@ -100,7 +101,7 @@ export function exitWhenRootGone(
       process.stderr.write(
         `[codesift] ${root} no longer exists — stopping rather than embedding a tree that is gone\n`,
       );
-      process.exit(0);
+      exitNow();
     });
 
   const timer = setInterval(() => {

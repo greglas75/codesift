@@ -1,3 +1,5 @@
+import { noteOnnxLoaded } from "../utils/exit-now.js";
+
 /**
  * `@huggingface/transformers` is an **optionalDependency**, and both call sites already treat it
  * that way at runtime: each `await import(...)` sits in a `try`, is cast to `any`, and falls back
@@ -40,7 +42,9 @@ export async function importTransformers(): Promise<any> {
   // Deliberately typed `string`, not the literal: a literal type is resolvable and brings TS2307
   // back. This line is the fix — do not "simplify" it to `import(SPECIFIER)`.
   const spec: string = SPECIFIER;
-  return await import(spec);
+  const transformers = await import(spec);
+  noteOnnxLoaded();
+  return transformers;
 }
 
 /**

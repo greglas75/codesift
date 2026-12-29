@@ -15,6 +15,7 @@ import { autoIndexCurrentRepo } from "./tools/index-tools.js";
 import { maybePrintFirstRunNotice } from "./storage/telemetry/config.js";
 import { startTelemetryTimer } from "./storage/telemetry/uploader.js";
 import { resolveInstructions } from "./instructions.js";
+import { exitNow } from "./utils/exit-now.js";
 import { setupHooksForPlatform } from "./cli/setup.js";
 import { detectPlatform, detectPlatformFromClientInfo, type HookPlatform } from "./cli/platform.js";
 import { createRequire } from "node:module";
@@ -89,8 +90,8 @@ process.on("unhandledRejection", (reason: unknown) => {
  * eating tens of GB and multiple cores — "codesift is killing my machine".
  *
  * The fixes below all converge on the same action: as soon as the transport
- * closes OR stdin hits EOF OR we get a termination signal, exit hard. `exit`
- * fires the sidecar cleanup above; chokidar/fds are released by process teardown.
+ * closes OR stdin hits EOF OR we get a termination signal, exit hard, after
+ * the sidecar cleanup; chokidar/fds are released by process teardown.
  * Idempotent so overlapping triggers (stdin close + transport close) don't double-log.
  */
 let shuttingDown = false;
@@ -98,7 +99,8 @@ function shutdownOnParentGone(reason: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
   console.error(`[codesift] parent gone (${reason}) — exiting`);
-  process.exit(0);
+  cleanupSidecar();
+  exitNow();
 }
 // NOTE: neither the signal nor the stdin EOF handlers may be attached on import. `codesift serve`
 // imports this module: it must outlive its launcher's stdin, and it finishes running calls on SIGTERM,
