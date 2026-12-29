@@ -26,7 +26,12 @@ export async function handleDoctor(_args: string[], flags: Flags): Promise<void>
     const cwd = new URLSearchParams(query).get("cwd");
     // `${workspaceFolder}` is correct in a config: the client expands it per window. Clients match the
     // literal text, so a percent-encoded one is never expanded and is reported.
-    if (!cwd || (isClientPlaceholder(cwd) && query.includes(cwd))) continue;
+    if (!cwd) continue;
+    if (isClientPlaceholder(cwd)) {
+      // Match the first cwd, just as URLSearchParams.get does, even for an encoded key.
+      const field = query.split("&").find((part) => new URLSearchParams(part).has("cwd"));
+      if (field?.slice(field.indexOf("=") + 1) === cwd) continue;
+    }
     const { problem } = inspectCwdValue(cwd);
     if (problem === undefined) continue;
     // An entry for a project directory that is gone as well reaches no session: litter, not a fault.

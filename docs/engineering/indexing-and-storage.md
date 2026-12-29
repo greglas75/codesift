@@ -317,7 +317,7 @@ most of the 1,535 indexes belonged to worktrees agents had removed — measured,
 registry roots were gone, holding 0.1 GB. The 94 GB in 153 worktree indexes is the cost of worktrees
 that still exist, which is a workflow question, not a retention bug. Data dir 141 GB → 111 GB.
 
-## Retention runs itself now — and `prune --dry-run` cannot show you what it will reclaim
+## Automatic retention and what `prune --dry-run` can show
 
 Nothing reclaimed the index of a deleted worktree. `prune` was a command a person types; no timer,
 no cron, nothing in the daemon called it. Measured 2026-09-02: **267 orphaned entries holding
@@ -383,9 +383,16 @@ dir, and their updater is deliberately CLI-only. Unrelated, and not ours to clea
 **2.2 GB in 5 `/root/bot/data/workspaces/*/.codesift`** belonging to popebot, stopped by the owner on
 2026-09-30.
 
-**Read `stale_repos`, never `freed_gb`, from a dry run.** Prune is two-pass by construction — pass
-one unregisters, pass two collects — so a dry run can only ever see the first. Measured here:
+**Read `stale_repos` for the next pass.** The dry run's `freed_gb` covers files eligible for removal
+on this pass, including superseded BM25 caches. Measured here:
 predicted 0.48 GB, actual 0.48 GB then **58.26 GB**. 98 GB → 43 GB.
+
+**WALs and VACUUM have their own counters.** In a dry run, `wal_candidates` and
+`wal_candidate_bytes` count logs of at least 64 KiB with a database left after the artifact sweep.
+This is an upper bound because a reader can prevent truncation. Only a real checkpoint contributes
+to `wal_checkpointed` and `wal_reclaimed_gb`. For each VACUUM candidate, prune checks available
+space on the database filesystem against the larger of the file size and the SQLite page count
+times page size. `vacuum_skipped_low_space` counts candidates below that threshold.
 
 ## Auditing the registry — three traps, all hit on 2026-08-17
 
@@ -399,15 +406,23 @@ therefore reports **602 of 608 entries broken** on a completely healthy data dir
 **`prune` is two-pass by design, and `--dry-run` cannot show the second pass.** Run 1 unregisters
 stale repos; their artifacts get "one full run of retention" (the guard is
 `live.has(hash) || staleHashes.has(hash)` in `cli/prune/reclaim.ts`), so run 2 collects them.
-Because the registry is only rewritten `if (!dryRun && stale.length > 0)`, a dry-run never advances
-that state and reports only pre-existing orphans. Measured: dry-run `freed_gb: 2.1` / 9 files,
+Only a real run writes the registry, so a dry run never advances that state. Measured: dry-run
+`freed_gb: 2.1` / 9 files,
 against **17.08 GB / 374 files** on the real second pass — 65 GB → 46 GB overall. Read `stale_repos`
-in the dry-run output, not `freed_gb`, to predict the reclaim.
+in the dry-run output to see which repositories would be unregistered.
+
+**A root on a volume that is not mounted is not gone.** Prune keeps the index when the volume directory
+(`/Volumes/<v>`, `/mnt/<v>`, `/media/<user>/<v>`) is missing or empty, when the path runs through a link
+whose target is missing, and on any error other than absence. A missing parent directory is normal: agents
+delete `worktrees/<id>/` with the repository in it. The report gives the count in `unavailable_roots` and
+up to five paths in `unavailable_examples`.
 
 **The `.db` file is the source of truth for registry membership, not the registry.** `prune` opens
 each database, reads `meta.repo` / `meta.root`, and if the root still exists it **re-registers** the
-entry (`rescued_repos`). Deleting a row from `registry.json` to drop a repo is therefore futile — it
-comes back on the next prune. Delete the artifacts (`<hash>.index.db`, `-wal`, `-shm`,
+entry (`rescued_repos`). When several unregistered databases claim the same name and root, the
+highest `meta.updated_at` wins, with file mtime as a fallback for older indexes. Deleting a row from
+`registry.json` to drop a repo is therefore futile — it comes back on the next prune.
+Delete the artifacts (`<hash>.index.db`, `-wal`, `-shm`,
 `.snapshot.json`, embeddings/chunks) and the row stops returning. Confirm the target first with
 `sqlite3 <db> "select key,value from meta"`; a stray `local/tmp` rooted at `/private/tmp` had
 indexed 16,514 scratch files (617 MB) and looked like a real repo in the registry.

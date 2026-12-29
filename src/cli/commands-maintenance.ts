@@ -32,15 +32,15 @@ async function handlePruneLocked(ctx: PruneContext): Promise<Record<string, unkn
   const { sweepUnreferencedBases } = await import("../tools/index-tools/worktree-overlay.js");
 
   // First, and committed to disk, before anything is deleted.
-  const { rescued, stale, indeterminate, ...hashes } = await reconcileRegistry(ctx);
+  const { rescued, stale, indeterminate, unavailable, ...hashes } = await reconcileRegistry(ctx);
   const artifacts = reclaim.sweepArtifacts(ctx, hashes);
-  const bm25 = await reclaim.sweepSupersededBm25(ctx);
+  const bm25 = await reclaim.sweepSupersededBm25(ctx, artifacts.preview);
   const vectors = await reclaim.sweepSupersededVectors(ctx);
   const shared = reclaim.sweepSharedCaches(ctx);
   // Worktree overlay bases (worktree-overlay.ts) outlive no overlay that points at them. They do not
   // match `artifactPattern()`, so no sweep above can touch one.
   const bases = await sweepUnreferencedBases(ctx.dataDir, ctx.dryRun);
-  const wal = await checkpointAbandonedWals(ctx);
+  const wal = await checkpointAbandonedWals(ctx, artifacts.preview);
 
   const jobs = [artifacts, bm25, vectors, shared, { files: bases.removed, bytes: bases.freed_bytes }];
   return {
@@ -51,6 +51,9 @@ async function handlePruneLocked(ctx: PruneContext): Promise<Record<string, unkn
     ...(bases.skipped_reason ? { overlay_bases_skipped: bases.skipped_reason } : {}),
     wal_checkpointed: wal.checkpointed,
     wal_reclaimed_gb: +(wal.freedBytes / 1e9).toFixed(2),
+    ...(ctx.dryRun ? { wal_candidates: wal.candidates, wal_candidate_bytes: wal.candidateBytes } : {}),
+    unavailable_roots: unavailable.size,
+    unavailable_examples: [...unavailable].slice(0, 5),
     indeterminate_databases: indeterminate.length,
     indeterminate_examples: indeterminate.slice(0, 5),
     rescued_repos: rescued.length,

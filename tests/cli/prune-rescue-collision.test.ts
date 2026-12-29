@@ -13,7 +13,7 @@
 //     name is already owned by a healthy repo, so a rescue could repoint a working repo at a
 //     different tree and discard its metadata.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { COMMAND_MAP } from "../../src/cli/commands.js";
@@ -29,12 +29,13 @@ const HASH_LIVE = "aaaaaaaaaaaa";   // on disk, tree exists, NOT in the registry
 const HASH_DEAD = "bbbbbbbbbbbb";   // in the registry, tree deleted
 const HASH_OTHER = "cccccccccccc";  // an unrelated live repo, so the "0 repos" guard never fires
 
-function makeDb(path: string, repo: string, root: string): void {
+function makeDb(path: string, repo: string, root: string, updatedAt?: number): void {
   const db = new DatabaseSync!(path);
   db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
   const ins = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
   ins.run("repo", repo);
   ins.run("root", root);
+  if (updatedAt !== undefined) ins.run("updated_at", String(updatedAt));
   db.close();
 }
 
@@ -79,6 +80,27 @@ afterEach(() => {
 });
 
 describeWithSqlite("prune rescue vs stale de-registration", () => {
+  it.each(["updated_at", "mtime"])("rescues the newest database by %s even when it is listed second", async (clock) => {
+    writeRegistry({ other: { root: dir, index_path: join(dir, `${HASH_OTHER}.index.json`) } });
+    writeFileSync(join(dir, `${HASH_LIVE}.index.db`), "");
+    writeFileSync(join(dir, `${HASH_DEAD}.index.db`), "");
+    const [older, newer] = readdirSync(dir).filter((name) => name.endsWith(".index.db"));
+    const old = new Date(Date.now() - 20 * 60 * 1000);
+    const recent = new Date(Date.now() - 10 * 60 * 1000);
+    // A WAL update can leave the newest index with the oldest main file.
+    const byMeta = clock === "updated_at";
+    makeDb(join(dir, older!), "local/foo", liveRoot, byMeta ? old.getTime() : undefined);
+    makeDb(join(dir, newer!), "local/foo", liveRoot, byMeta ? recent.getTime() : undefined);
+    const firstTime = byMeta ? recent : old;
+    const secondTime = byMeta ? old : recent;
+    utimesSync(join(dir, older!), firstTime, firstTime);
+    utimesSync(join(dir, newer!), secondTime, secondTime);
+
+    expect((await runPrune())["rescued_repos"]).toBe(1);
+    expect(registry().repos["local/foo"]?.index_path).toBe(join(dir, newer!.replace(/\.db$/, ".json")));
+    expect(existsSync(join(dir, newer!))).toBe(true);
+  });
+
   it("keeps the entry it just rescued, and its artifacts, across two runs", async () => {
     writeRegistry({
       "local/foo": {

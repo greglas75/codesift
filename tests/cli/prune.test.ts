@@ -1,16 +1,29 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { loadSqliteCtor } from "../../src/storage/sqlite/runtime.js";
 import { COMMAND_MAP } from "../../src/cli/commands.js";
+import { rootStatus } from "../../src/cli/prune/shared.js";
 import { resetConfigCache } from "../../src/config.js";
 
 const LIVE = "aaaaaaaaaaaa";   // hash present in registry
 const ORPH = "bbbbbbbbbbbb";   // hash NOT in registry
 const INDETERMINATE = "cccccccccccc";
+const disk = vi.hoisted(() => ({ lowSpace: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    statfsSync: (path: string) => {
+      const info = actual.statfsSync(path);
+      return disk.lowSpace ? { ...info, bavail: 1, bsize: 4096 } : info;
+    },
+  };
+});
+
 // A pid that is certainly gone. Pid 2 is `kthreadd` on Linux and answers `kill(pid, 0)`, so a
 // hardcoded low number passes on macOS and fails on the farm. Taken per use: the OS may hand the pid
 // to a new process while the file runs.
@@ -53,6 +66,8 @@ describe("codesift prune", () => {
   });
 
   afterEach(() => {
+    disk.lowSpace = false;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     delete process.env.CODESIFT_DATA_DIR;
     resetConfigCache();
@@ -199,8 +214,12 @@ describe("codesift prune", () => {
 
   // Bug it catches: a reindex that drops most of an index frees pages but never returns them —
   // rdesigner's database stayed at 2.5 GB after shedding 68% of its symbols.
-  it("vacuums an index database that is mostly free pages, keeping its data", async () => {
-    process.env.CODESIFT_PRUNE_VACUUM_MIN_MB = "0";
+  it.each([
+    ["vacuums a mostly free database", false],
+    ["skips VACUUM when only one block is available for the rewrite", true],
+  ] as const)("%s, keeping its data", async (_name, lowSpace) => {
+    disk.lowSpace = lowSpace;
+    vi.stubEnv("CODESIFT_PRUNE_VACUUM_MIN_MB", "0");
     const dbPath = join(dir, `${LIVE}.index.db`);
     writeIndexDb(dbPath, "local/live", dir);
     const db = new DatabaseSync(dbPath);
@@ -215,10 +234,10 @@ describe("codesift prune", () => {
 
     await COMMAND_MAP["prune"]!([], { json: true });
     const out = JSON.parse(stdout);
-    delete process.env.CODESIFT_PRUNE_VACUUM_MIN_MB;
-
-    expect(out.vacuumed).toBe(1);
-    expect(statSync(dbPath).size).toBeLessThan(before / 2);
+    expect(out.vacuumed).toBe(lowSpace ? 0 : 1);
+    expect(out.vacuum_skipped_low_space).toBe(lowSpace ? 1 : 0);
+    const ratio = statSync(dbPath).size / before;
+    expect(lowSpace ? ratio === 1 : ratio < 0.5).toBe(true);
     const check = new DatabaseSync(dbPath);
     expect((check.prepare("SELECT COUNT(*) AS n FROM bulk").get() as { n: number }).n).toBe(100);
     check.close();
@@ -255,7 +274,7 @@ describe("codesift prune", () => {
     expect(seenDuring).toEqual(seenBefore);
   });
 
-  it("reclaims a BM25 cache written by a superseded format", async () => {
+  it.each([false, true])("counts a superseded BM25 cache once (dry-run %s)", async (dryRun) => {
     // A format bump strands every existing file: the loader rejects the old header and rebuilds, but
     // the bytes only go away when that repo is indexed again — never, for a repo nobody touches.
     // Measured at the v1 -> v2 bump: 47.78 GB on this machine, unreadable the moment it changed.
@@ -264,9 +283,14 @@ describe("codesift prune", () => {
     const old = new Date(Date.now() - 30 * 60 * 1000);
     utimesSync(stale, old, old);
 
-    await COMMAND_MAP["prune"]!([], { json: true });
-    expect(existsSync(stale)).toBe(false);
-    expect(JSON.parse(stdout).bm25_superseded_format).toBe(1);
+    const orphan = join(dir, `${ORPH}.bm25.ndjson`);
+    writeFileSync(orphan, '{"v":1}\n');
+    utimesSync(orphan, old, old);
+
+    await COMMAND_MAP["prune"]!([], { json: true, "dry-run": dryRun });
+    expect(existsSync(stale)).toBe(dryRun);
+    expect(existsSync(orphan)).toBe(dryRun);
+    expect(JSON.parse(stdout)).toMatchObject({ bm25_superseded_format: 1, orphan_files: 5 });
   });
 
   // Bug it catches: a 7.6 GB ndjson left by a writer that died between renaming the .vec and removing
@@ -325,6 +349,25 @@ describe("codesift prune", () => {
     expect(JSON.parse(stdout).bm25_superseded_format).toBe(0);
   });
 
+  it("previews eligible WAL bytes without checkpointing or counting a stray log", async () => {
+    const path = join(dir, `${LIVE}.index.db`);
+    writeIndexDb(path, "local/live", dir);
+    const Db = await loadSqliteCtor();
+    const db = new Db!(path);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE bulk (data); INSERT INTO bulk VALUES (zeroblob(100000))");
+      const wal = `${path}-wal`;
+      const bytes = statSync(wal).size;
+      writeFileSync(join(dir, `${ORPH}.index.db-wal`), Buffer.alloc(bytes));
+
+      await COMMAND_MAP["prune"]!([], { json: true, "dry-run": true });
+      expect(JSON.parse(stdout)).toMatchObject({ wal_candidates: 1, wal_candidate_bytes: bytes, wal_checkpointed: 0 });
+      expect(statSync(wal).size).toBe(bytes);
+    } finally {
+      db.close();
+    }
+  });
+
   it("--dry-run reports but deletes nothing", async () => {
     await COMMAND_MAP["prune"]!([], { json: true, "dry-run": true });
     expect(existsSync(join(dir, `${ORPH}.embeddings.ndjson`))).toBe(true);
@@ -348,6 +391,54 @@ describe("codesift prune", () => {
     expect(existsSync(v2)).toBe(true);
     expect(existsSync(v3)).toBe(true);
     expect(existsSync(lock)).toBe(true);
+  });
+
+  // Bugs it catches: an unplugged disk read as a deleted repository, and the opposite, indexes of
+  // deleted worktrees kept forever because their parent directory went with them.
+  it.each([
+    ["/Volumes/codesift-not-mounted/repo", "unavailable"],
+    ["/mnt/codesift-not-mounted/team/repo", "unavailable"],
+    ["/media/someone/codesift-not-mounted/repo", "unavailable"],
+    ["worktrees/284e/repo", "gone"],
+    ["registry.json/repo", "gone"],
+    [".", "present"],
+  ] as const)("reads the root %s as %s", (path, status) => {
+    expect(rootStatus(resolve(dir, path))).toBe(status);
+  });
+
+  it.each(["registered", "unregistered"])("keeps a %s index when the root is behind a link to a missing volume", async (state) => {
+    const root = join(dir, "offline-volume", "repo");
+    symlinkSync(join(dir, "not-mounted"), join(dir, "offline-volume"));
+    const path = join(dir, `${INDETERMINATE}.index.db`);
+    writeIndexDb(path, "local/offline", root);
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    utimesSync(path, old, old);
+    const registryPath = join(dir, "registry.json");
+    const reg = JSON.parse(readFileSync(registryPath, "utf-8"));
+    const entry = { root, index_path: join(dir, `${INDETERMINATE}.index.json`) };
+    Object.assign(reg.repos, state === "registered" ? { "local/offline": entry } : {});
+    writeFileSync(registryPath, JSON.stringify(reg));
+
+    await COMMAND_MAP["prune"]!([], { json: true });
+    expect(JSON.parse(stdout)).toMatchObject({ stale_repos: 0, unavailable_roots: 1, unavailable_examples: [root] });
+    expect(existsSync(path)).toBe(true);
+    expect(JSON.parse(readFileSync(registryPath, "utf-8"))).toEqual(reg);
+  });
+
+  it("rescues an index from a data directory containing SQLite URI delimiters", async () => {
+    const dataDir = join(dir, "index ?#%20 data");
+    mkdirSync(dataDir);
+    process.env.CODESIFT_DATA_DIR = dataDir;
+    resetConfigCache();
+    const registryPath = join(dataDir, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({
+      repos: { other: { root: dir, index_path: join(dataDir, `${LIVE}.index.json`) } },
+    }));
+    writeIndexDb(join(dataDir, `${ORPH}.index.db`), "local/rescue", dir);
+
+    await COMMAND_MAP["prune"]!([], { json: true });
+    const reg = JSON.parse(readFileSync(registryPath, "utf-8"));
+    expect(reg.repos["local/rescue"].index_path).toBe(join(dataDir, `${ORPH}.index.json`));
   });
 
   it("preserves live artifacts when stat fails for a reason other than absence", async () => {

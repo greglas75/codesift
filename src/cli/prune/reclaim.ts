@@ -28,7 +28,7 @@ function registryProtectsHash(registryPath: string, hash: string): boolean {
 export function sweepArtifacts(
   ctx: PruneContext,
   { live, staleHashes }: Pick<Liveness, "live" | "staleHashes">,
-): Reclaimed & { kept: number } {
+): Reclaimed & { kept: number; preview: Set<string> } {
   // Suffix list lives with the helpers that build these names, so a new artifact kind
   // cannot quietly become unreclaimable garbage — see ARTIFACT_SUFFIXES.
   const re = artifactPattern();
@@ -50,6 +50,8 @@ export function sweepArtifacts(
   // The exception: chunk-store publishes BY generation name, so the generation files a manifest
   // points at are what readers open — see chunkGenerationGuard.
   const isLiveGeneration = chunkGenerationGuard(ctx.dataDir);
+  // A dry run leaves these files on disk. Later jobs must not count them twice.
+  const preview = new Set<string>();
   let files = 0, bytes = 0, kept = 0;
   for (const name of readdirSync(ctx.dataDir)) {
     const m = re.exec(name);
@@ -85,12 +87,13 @@ export function sweepArtifacts(
         kept++;
         continue;
       }
-      if (!ctx.dryRun) unlinkSync(full);
+      if (ctx.dryRun) preview.add(name);
+      else unlinkSync(full);
       bytes += fileStat.size;
       files++;
     } catch { /* skip unreadable/already-gone */ }
   }
-  return { files, bytes, kept };
+  return { files, bytes, kept, preview };
 }
 
 /**
@@ -105,12 +108,11 @@ export function sweepArtifacts(
  * which format it is. An unreadable or headerless first line is left alone: the file is then either
  * mid-write or something this code does not understand, and neither is a reason to delete.
  */
-export async function sweepSupersededBm25(ctx: PruneContext): Promise<Reclaimed> {
+export async function sweepSupersededBm25(ctx: PruneContext, preview: ReadonlySet<string> = new Set()): Promise<Reclaimed> {
   let files = 0, bytes = 0;
-  if (ctx.dryRun) return { files, bytes };
   const current = bm25FormatVersion();
   for (const name of readdirSync(ctx.dataDir)) {
-    if (!/^[0-9a-f]{8,}\.bm25\.ndjson$/.test(name)) continue;
+    if (preview.has(name) || !/^[0-9a-f]{8,}\.bm25\.ndjson$/.test(name)) continue;
     const full = join(ctx.dataDir, name);
     let version: number | undefined;
     // Capture the identity the version decision is made ABOUT. Every writer here is
@@ -147,7 +149,7 @@ export async function sweepSupersededBm25(ctx: PruneContext): Promise<Reclaimed>
       // Same file, unchanged since its header was read? A different inode or mtime means a writer
       // replaced it, and what sits there now is not what the version check looked at.
       if (fileStat.mtimeMs !== seenMtimeMs || fileStat.ino !== seenIno) continue;
-      unlinkSync(full);
+      if (!ctx.dryRun) unlinkSync(full);
       bytes += fileStat.size;
       files++;
     } catch { /* already gone */ }

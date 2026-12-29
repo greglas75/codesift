@@ -80,6 +80,8 @@ describe("codesift doctor", () => {
   it.each([
     // Clients replace the literal text only, so every window would send this same dead value.
     ["a percent-encoded variable", "cwd=%24%7BworkspaceFolder%7D", 1],
+    ["a literal variable in another field", "client=${workspaceFolder}&cwd=%24%7BworkspaceFolder%7D", 1],
+    ["a literal variable in a later cwd", "cwd=%24%7BworkspaceFolder%7D&cwd=${workspaceFolder}", 1],
     ["a deleted directory behind a fragment", "cwd=/nonexistent/project#notes", 1],
     ["cwd= that is only in the fragment", "client=x#?cwd=/nonexistent/project", 0],
   ])("reads the URL as the daemon receives it: %s", async (_name, query, broken) => {
