@@ -1,6 +1,5 @@
 import { stat } from "node:fs/promises";
-import { bm25CacheBudgetBytes, bm25FootprintBytes, type BM25Index } from "../search/bm25.js";
-import { evictOverBudget } from "../utils/cache-budget.js";
+import { bm25CacheBudgetBytes, bm25FootprintBytes, evictBM25OverBudget, type BM25Index } from "../search/bm25.js";
 
 /**
  * BM25 indexes for conversation repos.
@@ -89,7 +88,8 @@ export function setConversationBM25Index(repoName: string, index: BM25Index, bui
   bm25Indexes.delete(repoName);
   bm25Indexes.set(repoName, index);
   indexedAt.set(repoName, builtAtMs);
-  for (const dropped of evictOverBudget(bm25Indexes, bm25FootprintBytes, conversationBudgetBytes())) {
+  const evicted = evictBM25OverBudget(bm25Indexes, conversationBudgetBytes("native"), conversationBudgetBytes("heap"));
+  for (const dropped of evicted) {
     indexedAt.delete(dropped);
   }
 }
@@ -106,13 +106,13 @@ export function setConversationBM25Index(repoName: string, index: BM25Index, bui
  * quarter-tier still holds around a hundred of them — the recently-active projects — and a miss costs
  * a rebuild, never an error. `CODESIFT_MAX_CONVERSATION_BM25_CACHE_MB` overrides directly.
  */
-function conversationBudgetBytes(): number {
+function conversationBudgetBytes(memory: "heap" | "native"): number {
   const raw = process.env["CODESIFT_MAX_CONVERSATION_BM25_CACHE_MB"];
   if (raw !== undefined) {
     const parsed = Number.parseInt(raw, 10);
     if (Number.isFinite(parsed) && parsed > 0) return parsed * 1024 * 1024;
   }
-  return Math.floor(bm25CacheBudgetBytes() / 4);
+  return Math.floor(bm25CacheBudgetBytes(process.env, undefined, memory) / 4);
 }
 
 /** Entry count and priced bytes, for the cache report on /health. */
