@@ -1,6 +1,6 @@
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import type { Config } from "../config.js";
-import type { CodeSymbol, SearchResult } from "../types.js";
+import type { CodeSymbol, EmbeddingMeta, SearchResult } from "../types.js";
 import { withEmbedSlot } from "./embed-gate.js";
 import { importTransformers, localEmbeddingRemedy } from "./optional-transformers.js";
 import { StaticEmbeddingProvider, staticEmbeddingModel } from "./static-embedding-provider.js";
@@ -494,6 +494,14 @@ export function configuredStaticModel(config: Config): string | null {
   return embeddingProvider === "local" && localModel && isStaticEmbeddingModel(localModel)
     ? staticEmbeddingModel(localModel)
     : null;
+}
+
+/** Only static models require a stamp even for legacy indexes with missing metadata. */
+export function storedModelMatches(config: Config, meta: EmbeddingMeta | null): boolean {
+  const { embeddingProvider, localModel, ollamaModel, openaiModel } = config;
+  if (!embeddingProvider) return true;
+  if (!meta) return configuredStaticModel(config) === null;
+  return meta.model === expectedEmbeddingModel(embeddingProvider, localModel, ollamaModel, openaiModel);
 }
 
 /**

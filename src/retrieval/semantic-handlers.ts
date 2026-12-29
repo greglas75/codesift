@@ -129,20 +129,19 @@ async function chunksShouldAnswer(ctx: SemanticContext): Promise<boolean> {
     await import("../storage/embedding-store.js");
   if (currentEmbeddingFile(getEmbeddingPath(ctx.repoMeta.index_path)) === null) return true;
   const meta = await loadEmbeddingMeta(getEmbeddingMetaPath(ctx.repoMeta.index_path));
-  if (!meta || !(await storedModelMatches(ctx))) return true;
+  const { storedModelMatches } = await import("../search/semantic.js");
+  if (!meta || !storedModelMatches(ctx.config, meta)) return true;
   const { MIN_VECTOR_COVERAGE } = await import("../storage/chunk-store.js");
   const symbolCount = ctx.repoMeta.symbol_count ?? 0;
   return symbolCount > 0 && meta.symbol_count < MIN_VECTOR_COVERAGE * symbolCount;
 }
 
-/** Only static models require a stamp even for legacy indexes with missing metadata. */
-async function storedModelMatches(ctx: SemanticContext): Promise<boolean> {
+async function repoModelMatches(ctx: SemanticContext): Promise<boolean> {
   if (!ctx.repoMeta || !ctx.config.embeddingProvider) return true;
   const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../storage/embedding-store.js");
-  const { expectedEmbeddingModel, configuredStaticModel } = await import("../search/semantic.js");
+  const { storedModelMatches } = await import("../search/semantic.js");
   const meta = await loadEmbeddingMeta(getEmbeddingMetaPath(ctx.repoMeta.index_path));
-  if (!meta) return configuredStaticModel(ctx.config) === null;
-  return meta.model === expectedEmbeddingModel(ctx.config.embeddingProvider, ctx.config.localModel, ctx.config.ollamaModel, ctx.config.openaiModel);
+  return storedModelMatches(ctx.config, meta);
 }
 
 /**
@@ -159,7 +158,7 @@ async function rankChunks(
   if (!ctx.chunks) return null;
   const queries = ctx.vecs.filter((v): v is number[] => Boolean(v)).map((v) => new Float32Array(v));
   const { localEmbeddingsDisabled } = await import("../config.js");
-  if (ctx.chunkVectorPath && !localEmbeddingsDisabled() && (await storedModelMatches(ctx))) {
+  if (ctx.chunkVectorPath && !localEmbeddingsDisabled() && (await repoModelMatches(ctx))) {
     const { rankNativeRrf, chunkSetKey } = await import("../search/native-vectors.js");
     const chunks = ctx.chunks;
     const native = await rankNativeRrf({
@@ -206,7 +205,7 @@ async function nativeSymbolSearch(
   if (localEmbeddingsDisabled()) return null;
   // Vectors of another model are incomparable: the TypeScript path refuses them with the message that
   // says so, so leave it to that path.
-  if (!(await storedModelMatches(ctx))) return null;
+  if (!(await repoModelMatches(ctx))) return null;
   const { getEmbeddingPath, idRebaseFor, currentEmbeddingFile } = await import("../storage/embedding-store.js");
   const indexPath = ctx.repoMeta.index_path;
   const embeddingPath = getEmbeddingPath(indexPath);
