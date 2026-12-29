@@ -51,7 +51,7 @@ export interface WorkingTree {
   mainRoot: string | null;
 }
 
-function readGitLink(dir: string): { linked: boolean; gitDir: string | null } | null {
+function readGitLink(dir: string): { linked: boolean; gitDir: string } | null {
   const dotGit = join(dir, ".git");
   let st;
   try {
@@ -96,28 +96,32 @@ export function mainCheckoutFromGitDir(gitDir: string): string | null {
   return mainRoot.length > 0 ? mainRoot : null;
 }
 
-/**
- * Walk up from `startDir` to the working tree it belongs to.
- *
- * Returns null for a path outside any git checkout — callers must keep working
- * in that case, since plenty of indexed folders are not repositories.
- */
-export function findWorkingTree(startDir: string): WorkingTree | null {
+function findGitLink(startDir: string) {
   let dir = canonicalPath(startDir);
   for (let i = 0; i < MAX_WALK_UP; i++) {
     const link = readGitLink(dir);
-    if (link) {
-      return {
-        root: dir,
-        linked: link.linked,
-        mainRoot: link.linked && link.gitDir ? mainCheckoutFromGitDir(link.gitDir) : null,
-      };
-    }
+    if (link) return { root: dir, ...link };
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   return null;
+}
+
+/** The checkout's own git directory, including the per-worktree directory for a linked tree. */
+export function findGitDir(startDir: string): string | null {
+  return findGitLink(startDir)?.gitDir ?? null;
+}
+
+/** Walk up from `startDir` to its working tree, or return null outside a git checkout. */
+export function findWorkingTree(startDir: string): WorkingTree | null {
+  const link = findGitLink(startDir);
+  if (!link) return null;
+  return {
+    root: link.root,
+    linked: link.linked,
+    mainRoot: link.linked ? mainCheckoutFromGitDir(link.gitDir) : null,
+  };
 }
 
 /**

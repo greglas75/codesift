@@ -612,14 +612,32 @@ describe("handlePrecheckWrite", () => {
 
   it("returns a real denial through the supervised CLI on a fast transcript", () => {
     const input = JSON.stringify({ tool_name: "Write", transcript_path: transcript(prompt("add tax")), tool_input: { file_path: join(repo, "tax.ts") } });
-    const started = performance.now();
-    const output = execFileSync(process.execPath, [join(process.cwd(), "dist/cli.js"), "precheck-write", "--stdin"], {
-      input, env: { ...process.env, HOOK_TOOL_INPUT: input }, encoding: "utf-8", timeout: 2500,
+    // Exercise the launcher's verdict handling with the real worker. The FIFO test
+    // covers the deadline. Here even a slow process start must reach the denial.
+    const cli = join(process.cwd(), "dist/cli.js");
+    const preload = join(dataDir, "untimed-launcher.cjs");
+    writeFileSync(preload, `
+      if (process.argv[1] === ${JSON.stringify(cli)}) {
+        process.uptime = () => 0;
+        const child = require("node:child_process");
+        const spawnSync = child.spawnSync;
+        child.spawnSync = (command, args, options) => {
+          const workerOptions = { ...options };
+          delete workerOptions.timeout;
+          return spawnSync(command, args, workerOptions);
+        };
+        require("node:module").syncBuiltinESMExports();
+      }
+    `);
+    const output = execFileSync(process.execPath, ["--require", preload, cli, "precheck-write", "--stdin"], {
+      input, env: { ...process.env, HOOK_TOOL_INPUT: input }, encoding: "utf-8",
+      timeout: 12_000, // only so that a hung worker fails this test instead of blocking the run
     });
-    const elapsed = performance.now() - started;
-    process.stderr.write(`normal Write hook (including startup): ${Math.round(elapsed)} ms\n`);
-    expect(output).toContain('"permissionDecision":"deny"');
-    expect(elapsed).toBeLessThan(1000);
+    expect(JSON.parse(output).hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: expect.stringContaining("tax.ts"),
+    });
   });
 
   it("denies a new source file when nothing was looked up since the prompt, naming the lookups", async () => {

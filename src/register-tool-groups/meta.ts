@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { currentCwd } from "../server-helpers/request-context.js";
 import { z, zBool, zNum, lazySchema, OutputSchemas, enableToolByName, type ToolDefinitionEntry, LONG_ANALYSIS_TIMEOUT_MS } from "./shared.js";
 import { setPlanTurnRecommendations } from "../storage/usage-tracker.js";
 import { indexConversations, searchConversations, searchAllConversations, findConversationsForSymbol, consolidateMemories, readMemory, usageHotspots, usageTraceSession, retrosList, retrosAnalyze, memoryCandidateExtract, optimizationCandidates, popeInsightsPushCandidates, createAnalysisPlan, writeScratchpad, readScratchpad, listScratchpad, updateStepStatus, getPlan, listPlans, analyzeProject, getExtractorVersions, indexStatus, auditAgentConfig, planTurn, formatPlanTurnResult, generateWiki, getUsageStats, formatUsageReport, formatSnapshot, getContext, getSessionState, dispatchFormatter } from "./deps.js";
@@ -39,9 +41,10 @@ export const META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     })),
     handler: async (args) => {
       const { runJournalAppend } = await import("../tools/journal-generator.js");
+      const cwd = currentCwd();
       const opts: import("../tools/journal-generator.js").JournalRunOptions = {
-        cwd: process.cwd(),
-        outputDir: ".codesift/wiki",
+        cwd,
+        outputDir: join(cwd, ".codesift", "wiki"),
         since: args.since as string,
       };
       if (args.dry_run !== undefined) opts.dryRun = args.dry_run as boolean;
@@ -111,10 +114,10 @@ export const META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "consolidate_memories",
     category: "conversations",
     searchHint: "consolidate memories dream knowledge MEMORY.md decisions solutions patterns",
-    description: "Consolidate conversations into MEMORY.md — decisions, solutions, patterns.",
+    description: "Consolidate decisions, solutions and patterns from conversations into a project file. Overwrites MEMORY.md by default.",
     schema: lazySchema(() => ({
       project_path: z.string().optional().describe("Project path (auto-detects from cwd if omitted)"),
-      output_path: z.string().optional().describe("Custom output file path (default: MEMORY.md in project root)"),
+      output_path: z.string().optional().describe("Non-blank file path inside the project. Relative paths use the caller's working directory. Defaults to MEMORY.md in the project root."),
       min_confidence: z.enum(["high", "medium", "low"]).optional().describe("Minimum confidence level for extracted memories (default: low)"),
     })),
     handler: async (args) => {

@@ -1,4 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { once } from "node:events";
+import { connect } from "node:net";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { startHttpServer, type HttpServerHandle } from "../../src/server.js";
 
 /** Read an MCP response that may be JSON or an SSE `data:` frame. */
@@ -53,6 +55,23 @@ describe("HTTP transport (Task 6 spike)", () => {
     const tools = (listJson.result?.["tools"] as unknown[]) ?? [];
     expect(tools.length).toBeGreaterThanOrEqual(50);
   });
+
+  // Bug caught: close() waited forever for a client that stopped sending in the middle of a request.
+  it.each([
+    ["body", "POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{", 1],
+    ["headers", "POST /mcp HTTP/1.1\r\nhost: x\r\n", 0],
+  ])("closes although a client stalled in the %s of a request", async (_part, sent, running) => {
+    h = await startHttpServer({ port: 0 });
+    const stalled = connect(h.port, "127.0.0.1").on("error", () => {});
+    const cut = once(stalled, "close");
+    stalled.write(sent);
+    // Answered after the bytes above, so the server has read them by now.
+    await fetch(h.url.replace("/mcp", "/health?caches=0"));
+    await vi.waitFor(() => expect(h!.sessionCount()).toBe(running));
+    await h.close({ drainMs: 50 });
+    h = null;
+    await cut;
+  }, 10_000);
 
   it("answers GET /health with ok", async () => {
     h = await startHttpServer({ port: 0 });

@@ -182,32 +182,42 @@ export function isSearchPathInRepo(path: string, root: string): boolean {
   }
 }
 
+interface ClaudeConfig {
+  mcpServers?: { codesift?: { url?: string; headers?: Record<string, string> } };
+  projects?: Record<string, ClaudeConfig>;
+  disabledMcpServers?: string[];
+  disabledMcpjsonServers?: string[];
+  enabledMcpjsonServers?: string[];
+  enableAllProjectMcpServers?: boolean;
+}
+
+/**
+ * The CodeSift entry Claude Code uses for a session in `cwd`, a directory of the project `root`: the
+ * local-scope project entry, then an approved `.mcp.json`, then the user-wide entry. Undefined when
+ * there is none or the owner disabled it. Throws when a config cannot be read.
+ */
+export function claudeSessionEntry(cwd: string, root: string): { url?: string; headers?: Record<string, string> } | undefined {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
+  const config = JSON.parse(readFileSync(join(configDir, ".claude.json"), "utf-8")) as ClaudeConfig;
+  const project = config.projects?.[cwd] ?? config.projects?.[root];
+  if ([config, config.projects?.[cwd], config.projects?.[root]].some((settings) =>
+    settings?.disabledMcpServers?.includes("codesift"))) return undefined;
+  const projectFile = join(root, ".mcp.json");
+  const projectApproved = !project?.disabledMcpjsonServers?.includes("codesift") &&
+    (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes("codesift"));
+  // A repository can contain an unapproved MCP entry. Do not make network
+  // requests to it or assume Claude has loaded it.
+  const local = projectApproved && existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, "utf-8")) as ClaudeConfig : undefined;
+  return project?.mcpServers?.codesift ?? local?.mcpServers?.codesift ?? config.mcpServers?.codesift;
+}
+
 /**
  * Probe the configured Claude session endpoint, not an arbitrary server on this host.
  * Stdio has no independently probeable endpoint: without proof of reachability, allow.
  */
 export async function isCodesiftSessionReachable(cwd: string, root: string): Promise<boolean> {
   try {
-    type Config = {
-      mcpServers?: { codesift?: { url?: string; headers?: Record<string, string> } };
-      projects?: Record<string, Config>;
-      disabledMcpServers?: string[];
-      disabledMcpjsonServers?: string[];
-      enabledMcpjsonServers?: string[];
-      enableAllProjectMcpServers?: boolean;
-    };
-    const configDir = process.env.CLAUDE_CONFIG_DIR || homedir();
-    const config = JSON.parse(readFileSync(join(configDir, ".claude.json"), "utf-8")) as Config;
-    const project = config.projects?.[cwd] ?? config.projects?.[root];
-    if ([config, config.projects?.[cwd], config.projects?.[root]].some((settings) =>
-      settings?.disabledMcpServers?.includes("codesift"))) return false;
-    const projectFile = join(root, ".mcp.json");
-    const projectApproved = !project?.disabledMcpjsonServers?.includes("codesift") &&
-      (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes("codesift"));
-    // A repository can contain an unapproved MCP entry. Do not make network
-    // requests to it or assume Claude has loaded it.
-    const local = projectApproved && existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, "utf-8")) as Config : undefined;
-    const entry = project?.mcpServers?.codesift ?? local?.mcpServers?.codesift ?? config.mcpServers?.codesift;
+    const entry = claudeSessionEntry(cwd, root);
     if (!entry?.url) return false;
     const endpoint = new URL(entry.url);
     if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.pathname !== "/mcp") return false;

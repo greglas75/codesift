@@ -19,20 +19,21 @@ import { setupHooksForPlatform } from "./cli/setup.js";
 import { detectPlatform, detectPlatformFromClientInfo, type HookPlatform } from "./cli/platform.js";
 import { createRequire } from "node:module";
 import { timingSafeEqual } from "node:crypto";
-import { resolve as pathResolve, isAbsolute, join } from "node:path";
-import { homedir } from "node:os";
 import { statSync } from "node:fs";
 import { readVitals, classifyVitals, startVitals } from "./server-helpers/health-vitals.js";
 import { nativeStatus } from "./native/index.js";
 import { embeddingHealthAlert, embeddingHealthSnapshot } from "./storage/embedding-health.js";
 import { fileURLToPath } from "node:url";
 import { isLoopbackHost } from "./utils/loopback.js";
-import { currentCwd, runWithRequestContext } from "./server-helpers/request-context.js";
+import { currentCwd, currentRequestContext, runWithRequestContext } from "./server-helpers/request-context.js";
+import { declaredCwdFromUrl, serveWithUnusableCwd } from "./server-helpers/client-directory.js";
+import { stopGracefullyOnSignals } from "./server-helpers/graceful-stop.js";
 import { envelopeClientName, observeInbound } from "./server-helpers/stdio-envelope.js";
 import { enableShownSourceLedger } from "./server-helpers/shown-source.js";
 import { installStdioDiagnostics } from "./server-helpers/stdio-diagnostics.js";
 
 // Re-export for test compatibility
+export { cwdFromUrl } from "./server-helpers/client-directory.js";
 export { buildResponseHint, resetSessionState } from "./server-helpers.js";
 export { resetSession } from "./storage/session-state.js";
 import { cleanupSidecar, cleanupOrphanSidecars } from "./storage/session-state.js";
@@ -99,18 +100,15 @@ function shutdownOnParentGone(reason: string): void {
   console.error(`[codesift] parent gone (${reason}) — exiting`);
   process.exit(0);
 }
-for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-  process.on(sig, () => shutdownOnParentGone(sig));
-}
-// NOTE: stdin EOF handlers are attached ONLY in the stdio path (see runStdio),
-// never globally — the HTTP daemon (`codesift serve`) is meant to outlive its
-// launcher and must not exit just because its stdin was closed at spawn.
+// NOTE: neither the signal nor the stdin EOF handlers may be attached on import. `codesift serve`
+// imports this module: it must outlive its launcher's stdin, and it finishes running calls on SIGTERM,
+// which an exit handler registered here first would cut off.
 
 loadConfig();
 
 /** Build a fully-configured codesift McpServer (tools registered, not connected). */
 export function createCodesiftServer(
-  project?: { projectRoot: string; frameworkTools: readonly string[] },
+  project?: { projectRoot: string | null; frameworkTools: readonly string[] },
 ): McpServer {
   const s = new McpServer(
     { name: "codesift-mcp", version: PKG_VERSION },
@@ -127,7 +125,12 @@ export interface HttpServerHandle {
   url: string;
   /** Number of live MCP sessions (one McpServer each; all share process caches). */
   sessionCount: () => number;
-  close: () => Promise<void>;
+  /**
+   * Stop serving. `drainMs` lets calls already running finish first: clients do not reconnect on
+   * their own after a reset, so every call cut here is an agent left without its tools. A call still
+   * running after `drainMs` (default 0) is cut.
+   */
+  close: (opts?: { drainMs?: number }) => Promise<void>;
 }
 
 
@@ -185,54 +188,6 @@ function codeReplacedUnderUs(): boolean {
 }
 
 /**
- * Working directory declared in the connection URL: `/mcp?cwd=/abs/path`.
- *
- * Module scope now that serving is stateless: there is no session object to
- * hang it on, and every request carries it independently.
- *
- * Validated rather than trusted: an absolute path to a real directory or
- * nothing. Not a security boundary (the daemon is loopback-only and already
- * serves every indexed repo to any local caller) but it keeps a typo from
- * silently resolving every repo to garbage.
- *
- * Two shapes come from VS Code-derived clients writing `?cwd=${workspaceFolder}`,
- * which is what lets ONE GLOBAL entry serve every project on a client that has no
- * per-project MCP config. Both were measured against Cursor 1.0 (probe, 2026-08-27):
- *
- *   - `~/DEV/thing` — Cursor expands the variable to a TILDE path, not an absolute
- *     one. `pathResolve` expands `~` against the process cwd, which for a
- *     launchd-started daemon is `/`, producing `/~/DEV/thing`; that fails `statSync`
- *     and the directory silently vanished. Expanding it here is what makes the
- *     single-entry configuration work at all.
- *   - `${workspaceFolder}` verbatim — a window with NO folder open leaves the
- *     placeholder unexpanded. It must not become a directory name.
- *
- * A rejected value is announced once. The whole reason this cost a full
- * investigation is that an unusable cwd degraded into "no cwd" without a word,
- * and the symptom surfaced far away as `Repository "local/" not found`.
- */
-const warnedCwdValues = new Set<string>();
-const MAX_WARNED_CWD_VALUES = 32;
-
-function warnUnusableCwd(value: string, why: string): void {
-  // Bounded: the value comes from a URL, so an unbounded set is a memory leak a
-  // client could drive. Past the cap we stay quiet rather than grow.
-  if (warnedCwdValues.has(value) || warnedCwdValues.size >= MAX_WARNED_CWD_VALUES) return;
-  warnedCwdValues.add(value);
-  console.error(
-    `[codesift] ignoring ?cwd=${value} — ${why}. Repo auto-resolution will fail for this ` +
-      `client; pass an absolute path, or an explicit repo argument.`,
-  );
-}
-
-/** Expand a leading `~`. `~user` is left alone — it cannot be resolved reliably. */
-function expandTilde(value: string): string {
-  if (value === "~") return homedir();
-  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
-  return value;
-}
-
-/**
  * Which client this connection belongs to, from `?client=` in the URL.
  *
  * Written by `codesift setup <platform> --http`. It travels in the URL for the same reason `cwd`
@@ -248,42 +203,6 @@ export function clientFromUrl(rawUrl: string): string | undefined {
     if (!value || !/^[a-z][a-z0-9-]{0,31}$/i.test(value)) return undefined;
     return value.toLowerCase();
   } catch {
-    return undefined;
-  }
-}
-
-export function cwdFromUrl(rawUrl: string): string | undefined {
-  const q = rawUrl.indexOf("?");
-  if (q < 0) return undefined;
-  let value: string | null;
-  try {
-    value = new URLSearchParams(rawUrl.slice(q + 1)).get("cwd");
-  } catch {
-    return undefined;
-  }
-  if (!value) return undefined;
-
-  // An unexpanded client-side placeholder, not a path.
-  if (value.includes("${")) {
-    warnUnusableCwd(value, "the client did not expand this variable (window with no folder open?)");
-    return undefined;
-  }
-
-  const expanded = expandTilde(value);
-  if (!isAbsolute(expanded)) {
-    // Resolving a relative path against the daemon's cwd (`/` under launchd) is
-    // meaningless and would silently name the wrong directory.
-    warnUnusableCwd(value, "not an absolute path");
-    return undefined;
-  }
-
-  try {
-    const resolved = pathResolve(expanded);
-    if (statSync(resolved).isDirectory()) return resolved;
-    warnUnusableCwd(value, "not a directory");
-    return undefined;
-  } catch {
-    warnUnusableCwd(value, "no such directory");
     return undefined;
   }
 }
@@ -347,7 +266,7 @@ export async function startHttpServer(
 ): Promise<HttpServerHandle> {
   const http = await import("node:http");
   const { createMcpHandler } = await import("@modelcontextprotocol/server");
-  const { toNodeHandler } = await import("@modelcontextprotocol/node");
+  const { toNodeHandler, toWebRequest } = await import("@modelcontextprotocol/node");
 
   const host = opts.host ?? "127.0.0.1"; // loopback unless a token is configured
   const token = opts.token ?? process.env["CODESIFT_HTTP_TOKEN"];
@@ -410,10 +329,12 @@ export async function startHttpServer(
    * the full list too.
    */
   const handler = createMcpHandler(async ({ requestInfo }) => {
-    const projectRoot = currentCwd();
+    const context = currentRequestContext();
+    // An unusable directory still gets a server (its tools/list must answer), without framework tools.
+    const projectRoot = context?.cwdProblem ? null : currentCwd();
     // Finish detection before creating the server so the first tools/list and
     // every tools/call have the same project-specific registrations.
-    const frameworkTools = await detectAutoLoadToolsCached(projectRoot).catch(() => []);
+    const frameworkTools = projectRoot === null ? [] : await detectAutoLoadToolsCached(projectRoot).catch(() => []);
     const s = createCodesiftServer({ projectRoot, frameworkTools });
     const client = clientFromUrl(requestInfo?.url ?? "");
     const platform = envPlatformForHttp !== "unknown"
@@ -502,14 +423,23 @@ export async function startHttpServer(
 
         // The caller's directory, pinned per request. Statelessness makes this
         // the natural carrier: there is no session to have learned it once.
-        const cwd = cwdFromUrl(url);
+        const declared = declaredCwdFromUrl(url);
         inFlight++;
         try {
-          await (cwd
-            // Cast: Node types `method`/`url` as optional, the handler wants
-            // them required. Both are always present on a served request.
-            ? runWithRequestContext({ cwd }, () => nodeHandler(req as never, res))
-            : nodeHandler(req as never, res));
+          // Cast: Node types `method`/`url` as optional, the handler wants
+          // them required. Both are always present on a served request.
+          const served = req as never;
+          if (declared?.problem) {
+            await serveWithUnusableCwd(req, res, declared, {
+              node: (body) => nodeHandler(served, res, body),
+              fetch: async (body, signal) =>
+                handler.fetch(await toWebRequest(served, body, { signal }), { parsedBody: body }),
+            });
+          } else if (declared) {
+            await runWithRequestContext({ cwd: declared.cwd }, () => nodeHandler(served, res));
+          } else {
+            await nodeHandler(served, res);
+          }
         } finally {
           inFlight--;
         }
@@ -538,9 +468,17 @@ export async function startHttpServer(
     // No sessions to count any more; report work in flight so /health still
     // says something true about load.
     sessionCount: () => inFlight,
-    close: async () => {
+    close: async ({ drainMs = 0 } = {}) => {
+      const closed = new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      const deadline = Date.now() + drainMs;
+      // `closed` waits for every active socket: a client stalled mid-request, even mid-headers where
+      // nothing counts it as running, would hold it forever.
+      const cut = setTimeout(() => httpServer.closeAllConnections(), drainMs);
+      while (inFlight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
       await handler.close();
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      httpServer.closeIdleConnections();
+      await closed;
+      clearTimeout(cut);
     },
   };
 }
@@ -673,18 +611,23 @@ function startStdioTransport(startTs: number, onClientIdentified: (clientName: s
   });
 }
 
+/** Port 0 asks the OS to select a free port as part of listen(). */
+export function httpPort(raw: string | undefined): number {
+  return raw === "0" ? 0 : Number(raw) || 7077;
+}
+
 async function main(): Promise<void> {
   const startTs = Date.now();
-
   // Shared HTTP daemon mode: one process serves all editor windows, embeddings
   // load once. `codesift serve` (Task 7) sets CODESIFT_TRANSPORT=http.
   if (process.env["CODESIFT_TRANSPORT"] === "http") {
-    const port = Number(process.env["CODESIFT_HTTP_PORT"]) || 7077;
+    const port = httpPort(process.env["CODESIFT_HTTP_PORT"]);
     // Shared daemon: index/embed in child processes, never on the thread serving every client —
     // switched on before listening, so no early request indexes in-process.
     const { enableOutOfProcessIndexing } = await import("./tools/index-tools/out-of-process.js");
     enableOutOfProcessIndexing();
     const handle = await startHttpServer({ port });
+    stopGracefullyOnSignals(handle);
     console.error(`CodeSift MCP HTTP server on ${handle.url}`);
     autoEnableFrameworkToolsFromPackageJson(process.cwd()).catch(() => {});
     autoIndexCurrentRepo(process.cwd()).catch((err: unknown) => {
@@ -698,6 +641,9 @@ async function main(): Promise<void> {
 
   installStdioDiagnostics(loadConfig().dataDir);
 
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.on(sig, () => shutdownOnParentGone(sig));
+  }
   // stdio only: stdin EOF/close is the canonical "parent died" signal. Attached
   // here (not globally) so the HTTP daemon path is unaffected.
   process.stdin.on("end", () => shutdownOnParentGone("stdin end"));

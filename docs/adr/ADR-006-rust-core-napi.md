@@ -354,7 +354,7 @@ exposed — its `dist/` predates the native loader — but the next build would 
 **What a safe stage 1 requires:** every access to an index database within a process going through
 ONE copy of SQLite — `src/storage/sqlite/*` (connection cache, migrations, meta, incremental writes,
 paged loads, narrow reads) plus the four modules outside it that open index databases
-(`cli/commands-daemon.ts`, `cli/commands-maintenance.ts` — prune checkpoints WALs —
+(`cli/commands-daemon.ts`, `cli/prune/databases.ts` — prune checkpoints WALs —
 `storage/registry.ts`, `tools/index-tools/worktree-seed.ts`). Partial ownership is not a smaller
 version of the safe design; it is the unsafe one. Until that migration happens, the measured stage 1
 gains (3–8x less event-loop block on reads, 6 s of main-thread writes per large index) are not taken.
@@ -411,7 +411,7 @@ rewrite the cost estimate assumed.
 
 **Approach: port `node:sqlite` itself, not the callers.** Every index-database caller already reached
 SQLite through one seam — `loadSqliteCtor()` — or through `import("node:sqlite")` in two places
-(`commands-maintenance.ts` prune, `worktree-seed.ts`), now routed through the seam too. So the core got
+(`cli/prune/databases.ts`, `worktree-seed.ts`), now routed through the seam too. So the core got
 a `DatabaseSync`/`StatementSync` of its own (`crates/codesift-napi/src/sqlite_compat.rs`, a line-by-line
 port of `node_sqlite.cc` on the raw C API of the SAME bundled SQLite rusqlite uses, re-exported as
 `codesift_core::sqlite_ffi`), and `loadSqliteCtor()` returns it whenever the store is on. The choice is

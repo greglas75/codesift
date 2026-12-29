@@ -80,6 +80,7 @@ export function isAncestorOrEqual(ancestor: string, descendant: string): boolean
  *     what flags the mismatch to the caller (hint H19).
  *  5. If nothing matches, fall back to `local/<basename(cwd)>` so the tool
  *     surfaces a clear NOT INDEXED error instead of silently using a stale value.
+ *     When that name belongs to another directory, throw that error here.
  */
 export function resolveRepoFromCwd(cwd: string, registryPath: string = registryPathFromEnv()): string {
   const usable = loadRegistrySync(registryPath).filter(
@@ -110,8 +111,16 @@ export function resolveRepoFromCwd(cwd: string, registryPath: string = registryP
     // getRepoName is the same function index_folder registers under, so an unindexed worktree now
     // reports a name that does not exist (`local/repo@worktree`) and the tools say so, instead of
     // describing somebody else's files. For a plain directory it yields the same
-    // `local/<basename>` as before, so nothing else changes.
-    return getRepoName(cwd);
+    // `local/<basename>` as before, unless another directory is registered under that name.
+    const name = getRepoName(cwd);
+    const namesake = loadRegistrySync(registryPath).find((r) => r.name === name && typeof r.root === "string");
+    if (namesake && canonicalPath(namesake.root) !== canonicalPath(cwd)) {
+      throw new Error(
+        `${cwd} is not indexed, and "${name}" is a different directory (${namesake.root}). `
+        + `Run index_folder(path="${cwd}") first, or pass \`repo=\` explicitly.`,
+      );
+    }
+    return name;
   }
   candidates.sort((a, b) => b.root.length - a.root.length);
   return candidates[0]!.name;
@@ -160,6 +169,12 @@ export function canonicalizeRepoName(
   return ciMatch ?? repoName;
 }
 
+/** True when this call would derive its repository (or a relative path) from the caller's directory. */
+export function callNeedsClientDirectory(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName === "index_file") return typeof args["path"] === "string" && !isAbsolute(args["path"]);
+  return !TOOLS_WITHOUT_REPO.has(toolName) && !args["repo"];
+}
+
 export function resolveToolRepoArgs(toolName: string, args: Record<string, unknown>): void {
   if (TOOLS_WITHOUT_REPO.has(toolName)) return;
   const provided = args["repo"];
@@ -181,10 +196,9 @@ export function resolveToolRepoArgs(toolName: string, args: Record<string, unkno
     // agent off to re-index instead of telling it the real problem: the daemon
     // was never told where the client works.
     //
-    // Stateless serving has no session to have learned it once, and asking the
-    // client for its MCP roots on EVERY request is a server->client round-trip
-    // per tool call. The URL is the carrier — `setup --http` always writes it —
-    // so a missing one is a configuration fault, and it says so.
+    // The URL is the carrier — `setup --http` always writes it — so a missing
+    // one is a configuration fault, and it says so. (A declared directory that no
+    // longer exists is handled earlier: client-directory.ts asks for MCP roots.)
     if (resolved === "local/" && hasRequestContext()) {
       throw new Error(
         "CodeSift daemon does not know your working directory. "

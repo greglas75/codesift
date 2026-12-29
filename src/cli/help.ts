@@ -12,6 +12,7 @@ Commands:
   repos                           List all indexed repositories
   invalidate <repo>               Clear index cache for a repository
   prune [--dry-run]               Delete orphaned cache (embeddings/index of dead repos)
+  doctor                          List client configs that point at a deleted directory
   cleanup-processes [--dry-run]   Kill stale MCP helper processes that leak memory
   serve [--port N] [--host H]     Run one shared local daemon (embeddings load once for all windows)
   service install|uninstall|status  Supervise that daemon (autostart + restart on crash)
@@ -148,13 +149,21 @@ Arguments:
 
   prune: `codesift prune [--dry-run]
 
-Delete orphaned per-repo cache artifacts (embeddings, index, bm25, graph) whose
-hash is no longer in the registry — left behind by re-indexes and ephemeral/test
-repos. Each can be multi-GB. Safe: regenerable, and aborts if the registry is
-unreadable or empty.
+Remove orphaned artifacts and superseded caches, checkpoint WALs and compact
+indexes with enough free disk space. Keep and report unavailable roots.
+The first pass unregisters missing repositories. A later pass collects their
+artifacts. Prune aborts if the registry is unreadable or empty.
 
 Flags:
-  --dry-run    Report what would be freed without deleting`,
+  --dry-run    Preview this pass. WAL candidate bytes are an upper bound.`,
+
+  doctor: `codesift doctor
+
+Check the HTTP entries for CodeSift in the MCP client configs on this machine
+(Claude Code, Codex, Cursor, Gemini, Antigravity, Kimi, and the project files
+they name). Lists every ?cwd= that names a directory which no longer exists:
+calls from that client fail unless they pass a repo. Changes nothing. Exits 1
+when an entry a session can still reach is broken.`,
 
   "cleanup-processes": `codesift cleanup-processes [--dry-run] [--global-codesift]
 
@@ -201,7 +210,7 @@ daemon reads files from its own disk, so getting the code there is deployment
 (a checkout, a mirror), not something CodeSift does for you.
 
 Flags:
-  --port N     Port to listen on (default 7077)
+  --port N     Port to listen on (default 7077, 0 lets the OS choose)
   --host H     Bind address (default 127.0.0.1 — do not expose to the network)`,
 
   search: `codesift search <repo> <query> [options]

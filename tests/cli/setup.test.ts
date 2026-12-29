@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { join } from "node:path";
-import { chmod, mkdtemp, readdir, rm, readFile, stat, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, realpath, rm, readFile, stat, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parseArgs } from "../../src/cli/args.js";
@@ -344,6 +344,17 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("claude", () => {
+    it.each([
+      { value: [] }, { value: null }, { value: false }, { value: 0 }, { value: "custom" },
+    ])("rejects non-object mcpServers ($value) without rewriting the file", async ({ value }) => {
+      const file = join(tempHome, ".claude.json");
+      const original = JSON.stringify({ theme: "dark", mcpServers: value }) + "\n";
+      await writeFile(file, original);
+
+      await expect(setup("claude")).rejects.toThrow(/mcpServers/);
+      expect(await readFile(file, "utf-8")).toBe(original);
+    });
+
     it("creates ~/.claude.json when none exists", async () => {
       const result = await setup("claude");
 
@@ -458,14 +469,51 @@ describe("setup", () => {
       // is the only thing that can say where this client works. Without it, every
       // auto-resolved call returns `Repository "local/" not found`.
       //
-      // (This comment used to add that Claude Code answers `roots/list` with
-      // -32601. It does not — see the correction in setup/mcp.ts. The reason the
-      // daemon cannot use roots at all is that it serves statelessly, which
-      // leaves no session for a server->client round trip.)
       const result = await setup("claude", { http: true, cwd: "/proj/beta" });
       const content = JSON.parse(await readFile(result.config_path, "utf-8"));
       const url = new URL(content.mcpServers.codesift.url);
       expect(url.searchParams.get("cwd")).toBe("/proj/beta");
+    });
+
+    describe("inside a linked git worktree", () => {
+      let main: string;
+      let worktree: string;
+
+      beforeEach(async () => {
+        main = join(await realpath(tempHome), "repo");
+        worktree = join(await realpath(tempHome), "repo-worktrees", "task");
+        const gitDir = join(main, ".git", "worktrees", "task");
+        await mkdir(gitDir, { recursive: true });
+        await mkdir(worktree, { recursive: true });
+        await writeFile(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+      });
+
+      it("pins the main checkout, which outlives the worktree", async () => {
+        const result = await setup("claude", { http: true, cwd: worktree });
+        const content = JSON.parse(await readFile(result.config_path, "utf-8"));
+        expect(new URL(content.mcpServers.codesift.url).searchParams.get("cwd")).toBe(main);
+      });
+
+      it("writes --project under the main checkout, not over the user-wide entry", async () => {
+        const path = join(tempHome, ".claude.json");
+        const global = { command: "codesift-mcp", args: [] };
+        await writeFile(path, JSON.stringify({
+          mcpServers: { codesift: global },
+          projects: { [main]: { allowedTools: ["x"] } },
+        }));
+        await setup("claude", { http: true, projectScope: true, cwd: worktree });
+        const content = JSON.parse(await readFile(path, "utf-8"));
+        expect(content.mcpServers.codesift).toEqual(global);
+        expect(Object.keys(content.projects)).toEqual([main]);
+        expect(content.projects[main].allowedTools).toEqual(["x"]);
+        expect(new URL(content.projects[main].mcpServers.codesift.url).searchParams.get("cwd")).toBe(main);
+      });
+
+      it("keeps the worktree itself in Codex's project file, which is deleted with it", async () => {
+        const result = await setup("codex", { http: true, projectScope: true, cwd: worktree });
+        expect(result.config_path).toBe(join(worktree, ".codex", "config.toml"));
+        expect(await readFile(result.config_path, "utf-8")).toContain(encodeURIComponent(worktree));
+      });
     });
 
     it("defaults the pinned directory to the CWD", async () => {
@@ -543,6 +591,22 @@ describe("setup", () => {
       // The server refuses a routable bind without a token, so the client must
       // send one or every call comes back 401.
       expect(content.mcpServers.codesift.headers).toEqual({ Authorization: "Bearer secret" });
+    });
+
+    it("keeps the token and other fields when it repairs the directory of an HTTP entry", async () => {
+      const file = join(tempHome, ".claude.json");
+      const entry = {
+        type: "http", url: "http://127.0.0.1:7077/mcp?client=claude&cwd=%2Fgone", timeout: 9,
+        headers: { Authorization: "Bearer secret" },
+      };
+      await writeFile(file, JSON.stringify({ mcpServers: { codesift: entry } }));
+      const repaired = async (options: object) => {
+        await setup("claude", { http: true, cwd: "/proj", ...options });
+        return JSON.parse(await readFile(file, "utf-8")).mcpServers.codesift;
+      };
+      expect(await repaired({})).toEqual({ ...entry, url: "http://127.0.0.1:7077/mcp?client=claude&cwd=%2Fproj" });
+      // Another server must not receive this one's token.
+      expect((await repaired({ host: "100.69.215.9" })).headers).toBeUndefined();
     });
 
     it("refuses to write a bearer token onto a plaintext remote URL", async () => {

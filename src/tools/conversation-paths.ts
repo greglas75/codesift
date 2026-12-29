@@ -1,8 +1,13 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { currentCwd, resolveFromCwd } from "../server-helpers/request-context.js";
 
 function getCurrentHomeDir(): string {
   return process.env.HOME ?? process.env.USERPROFILE ?? homedir();
+}
+
+export function isConversationIndexRoot(root: string): boolean {
+  return root.replaceAll("\\", "/").includes("/.claude/projects/");
 }
 
 export function encodeCwdToClaudePath(cwd: string): string {
@@ -17,5 +22,5 @@ export function getClaudeConversationProjectPath(
 }
 
 export function resolveConversationProjectPath(projectPath?: string): string {
-  return projectPath ? resolve(projectPath) : getClaudeConversationProjectPath(process.cwd());
+  return projectPath ? resolveFromCwd(projectPath) : getClaudeConversationProjectPath(currentCwd());
 }

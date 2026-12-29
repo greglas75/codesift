@@ -1,5 +1,5 @@
 import { repoRootFor } from "./repo-resolution.js";
-import { currentClient, currentCwd } from "./request-context.js";
+import { currentClient, currentRequestContext, currentCwd } from "./request-context.js";
 import { findWorkingTree, isAnswerFromWrongTree } from "../utils/worktree.js";
 import { getSessionState } from "../storage/session-state.js";
 const HIGH_CARDINALITY_THRESHOLD = 50;
@@ -56,7 +56,8 @@ const CALLER_IDLE_MS = 60 * 60_000;
 const callers = new Map<string, CallerCalls>();
 
 function callerCalls(): CallerCalls {
-  const key = `${currentCwd()}\0${currentClient() ?? ""}`;
+  // Not currentCwd(): it throws for a directory that is gone, and here the path only tells callers apart.
+  const key = `${currentRequestContext()?.cwd ?? process.cwd()}\0${currentClient() ?? ""}`;
   const now = Date.now();
   let caller = callers.get(key);
   callers.delete(key); // re-inserted below as the most recently used

@@ -11,7 +11,7 @@ import { setupJsonPlatform } from "./mcp.js";
 // entry was dead: tools never loaded, while the SessionStart hook still announced "CodeSift MCP is
 // available". It only looked fine on machines where someone had also run `claude mcp add`. Hooks DO
 // belong in settings.json and stay there.
-const CLAUDE_CONFIG = { configDirName: "", configFileName: ".claude.json" };
+const CLAUDE_CONFIG = { configDirName: "", configFileName: ".claude.json", projectEntries: true };
 
 const STDIN_HOOK_SUBCOMMANDS = [
   "session-start", "session-gate", "precheck-read", "precheck-bash", "precheck-glob",

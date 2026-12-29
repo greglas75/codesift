@@ -1,5 +1,6 @@
 import { writeFile, mkdir, readFile, readdir, rename, unlink, appendFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { resolveFromCwd } from "../server-helpers/request-context.js";
 import { getCurrentGitCommit } from "../utils/git-head.js";
 import { isPathWithin } from "../utils/path-within.js";
 import { findRepoSymbolsInFiles, getIndexSummary } from "./index-tools.js";
@@ -166,13 +167,12 @@ export async function generateWiki(
   const index = await getIndexSummary(repo);
   if (!index) throw new Error(`Repository "${repo}" not found.`);
 
-  const outputDir = options?.output_dir ?? join(index.root, ".codesift", "wiki");
+  const outputDir = options?.output_dir ? resolveFromCwd(options.output_dir) : join(index.root, ".codesift", "wiki");
 
   // Path traversal guard
   if (options?.output_dir) {
-    const resolved = resolve(options.output_dir);
     const root = resolve(index.root);
-    if (!isPathWithin(root, resolved)) {
+    if (!isPathWithin(root, outputDir)) {
       throw new Error(`output_dir "${options.output_dir}" is outside the repository root — path traversal not allowed`);
     }
   }
@@ -585,7 +585,7 @@ export async function generateWiki(
   const mode = options?.journal_mode ?? "skip";
   if (mode !== "skip") {
     const { runJournalInit, runJournalAppend, refreshOverviewAndRollup } = await import("./journal-generator.js");
-    const baseOpts = { cwd: process.cwd(), outputDir };
+    const baseOpts = { cwd: index.root, outputDir };
     try {
       if (mode === "refresh-overview") {
         await refreshOverviewAndRollup(baseOpts);
