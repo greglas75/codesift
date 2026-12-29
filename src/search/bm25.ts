@@ -410,7 +410,7 @@ export function bm25CacheBudgetBytes(
   let total = 8 * 1024 ** 3;
   try { total = totalBytes ?? totalmem(); } catch { /* keep the floor */ }
   if (!Number.isFinite(total) || total <= 0) total = 8 * 1024 ** 3;
-  return defaultCacheBudgetBytes(32, 8192, memory === "native" ? "external" : "heap", total);
+  return defaultCacheBudgetBytes(32, 8192, memory === "native" ? undefined : 1 / 8, total);
 }
 
 function bm25HeapBytes(index: BM25Index): number | undefined {

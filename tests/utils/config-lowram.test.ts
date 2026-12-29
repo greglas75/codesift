@@ -45,7 +45,7 @@ describe("low-RAM protection (auto-lite + RAM-aware cache budget)", () => {
   it("does not let a 128 GiB host fill the stdio heap with index and TypeScript BM25 caches", () => {
     const mib = 1024 ** 2;
     heapLimit = 4288 * mib;
-    expect(indexCacheMemBudgetBytes()).toBe(536 * mib);
+    expect(indexCacheMemBudgetBytes()).toBe(1072 * mib);
     expect(bm25CacheBudgetBytes({}, mockedTotal, "heap")).toBe(536 * mib);
     expect(bm25CacheBudgetBytes({}, mockedTotal, "native")).toBe(4096 * mib);
     expect(embeddingMemBudgetBytes()).toBe(2048 * mib);
@@ -64,8 +64,9 @@ describe("low-RAM protection (auto-lite + RAM-aware cache budget)", () => {
     expect(indexCacheMemBudgetBytes()).toBe(900 * mib);
 
     delete process.env["CODESIFT_MAX_INDEX_CACHE_MB"];
-    heapLimit = 32 * GIB;
+    heapLimit = 16 * GIB; // the default daemon heap for this host
     expect(indexCacheMemBudgetBytes()).toBe(4096 * mib);
+    heapLimit = 32 * GIB;
     expect(bm25CacheBudgetBytes({}, mockedTotal, "heap")).toBe(4096 * mib);
   });
 

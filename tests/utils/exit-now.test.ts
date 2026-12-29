@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // onnxruntime-node is optional: npm drops it on a failed download.
@@ -33,8 +34,8 @@ process.stdout.write("ran", () => exitNow());
 
 describe("exitNow", () => {
   it.skipIf(!hasOnnx)("does not crash in native teardown after an ONNX session has run", () => {
-    const module = join(process.cwd(), "dist", "utils", "exit-now.js");
-    const child = spawnSync(process.execPath, ["--input-type=module", "-e", SCRIPT, module], { encoding: "utf-8" });
+    const module = pathToFileURL(join(process.cwd(), "dist", "utils", "exit-now.js")).href;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", SCRIPT, module], { encoding: "utf-8", timeout: 20_000 });
     expect(child.stdout).toBe("ran");
     expect(child.stderr).not.toContain("terminating");
     expect({ status: child.status, signal: child.signal }).toEqual({ status: null, signal: "SIGKILL" });

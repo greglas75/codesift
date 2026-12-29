@@ -12,11 +12,11 @@ Background, measurements and incident history. The binding rules are summarised 
 ## A stdio server ran out of heap because its caches were sized by RAM (2026-12-29)
 
 On the 128 GiB Mac, V8 reported a 4,288 MiB limit for stdio. The RAM tier alone allowed
-4,096 MiB per index cache. Each of the storage and tool index caches now gets at most
-one eighth of the V8 limit, as does TypeScript BM25. Conversation BM25 gets a quarter
-of that share. Counting both index caches separately gives 536 + 536 + 536 + 134 MiB,
-or 40.625% of the heap. The 32 GiB daemon keeps its 4,096 MiB tiers. Explicit overrides
-and the rule that retains the newest entry can exceed these defaults.
+4,096 MiB per index cache. Each of the storage and tool index caches (mostly the same rows)
+now gets at most a quarter of the V8 limit, TypeScript BM25 an eighth and conversation BM25 a
+quarter of that: 1,072 + 1,072 + 536 + 134 MiB at worst. A daemon with the default heap (RAM/8)
+keeps its 4,096 MiB on that Mac. Explicit overrides and the rule that retains the newest entry
+can exceed these defaults.
 
 Rust postings, call graphs, native vector sets and typed-array embedding payloads keep
 their RAM budgets. Store-backed native BM25 resolves hits on demand. Native conversation
