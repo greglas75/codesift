@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+import { saveEmbeddings } from "../../src/storage/embedding-store.js";
 import { mkdtemp, writeFile, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -47,6 +48,23 @@ describe("conversation embeddings cache (mtime-validated)", () => {
     expect(second).not.toBe(first);
 
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it("reloads replaced .vec embeddings instead of keeping the old model when .ndjson is absent", async () => {
+    const path = join(dir, "model.embeddings.ndjson");
+    vi.stubEnv("CODESIFT_VECTOR_FORMAT", "vec");
+    try {
+      await saveEmbeddings(path, new Map([["a", new Float32Array([1, 0])]]));
+      expect((await loadConversationEmbeddingsCached(path)).get("a")).toEqual(new Float32Array([1, 0]));
+
+      await saveEmbeddings(path, new Map([["a", new Float32Array([0, 1])]]));
+      const future = new Date(Date.now() + 5_000);
+      await utimes(join(dir, "model.embeddings.vec"), future, future);
+      expect((await loadConversationEmbeddingsCached(path)).get("a")).toEqual(new Float32Array([0, 1]));
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("caches the empty result for a missing file", async () => {

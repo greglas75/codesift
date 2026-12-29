@@ -35,6 +35,7 @@ import {
   getEmbeddingPath,
   vectorFilePathFor,
   getEmbeddingMetaPath,
+  loadEmbeddingMeta,
   loadEmbeddings,
 } from "../../storage/embedding-store.js";
 import { getChunkPath, getChunkEmbeddingPath } from "../../storage/chunk-store.js";
@@ -677,14 +678,9 @@ export async function getChunkEmbeddingCache(
 
     // Same model-mismatch rule as the symbol path: vectors from another model are not stale, they
     // are incomparable, and every downstream path drops them silently into "nothing matched".
-    const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../../storage/embedding-store.js");
-    const { expectedEmbeddingModel, configuredStaticModel } = await import("../../search/semantic.js");
+    const { storedModelMatches } = await import("../../search/semantic.js");
     const embMeta = await loadEmbeddingMeta(getEmbeddingMetaPath(meta.index_path));
-    if (!embMeta && configuredStaticModel(config)) return null;
-    if (embMeta && config.embeddingProvider) {
-      const want = expectedEmbeddingModel(config.embeddingProvider, config.localModel, config.ollamaModel, config.openaiModel);
-      if (embMeta.model !== want) return null;
-    }
+    if (!storedModelMatches(config, embMeta)) return null;
 
     const { loadChunkEmbeddings, getChunkEmbeddingPath } = await import("../../storage/chunk-store.js");
     embeddingLoadCount++;
@@ -752,20 +748,18 @@ export async function getEmbeddingCache(
     // Treat a model change as cache invalidation, mirroring the existing
     // per-language extractor_version rule. Checking the tiny meta file first
     // also avoids reading (and briefly holding) a GB-scale ndjson we cannot use.
-    const { getEmbeddingMetaPath, loadEmbeddingMeta } = await import("../../storage/embedding-store.js");
-    const { expectedEmbeddingModel, configuredStaticModel } = await import("../../search/semantic.js");
+    const { expectedEmbeddingModel, storedModelMatches } = await import("../../search/semantic.js");
     const embMeta = await loadEmbeddingMeta(getEmbeddingMetaPath(meta.index_path));
-    if (!embMeta && configuredStaticModel(config)) return null;
-    if (embMeta && config.embeddingProvider) {
-      const want = expectedEmbeddingModel(config.embeddingProvider, config.localModel, config.ollamaModel, config.openaiModel);
-      if (embMeta.model !== want) {
+    if (!storedModelMatches(config, embMeta)) {
+      if (embMeta && config.embeddingProvider) {
+        const want = expectedEmbeddingModel(config.embeddingProvider, config.localModel, config.ollamaModel, config.openaiModel);
         console.error(
           `[codesift] ${repoName}: embeddings were built with "${embMeta.model}" but the active ` +
             `provider uses "${want}" — not loading them (they cannot be compared). ` +
             `Re-index to rebuild embeddings with the current model.`,
         );
-        return null;
       }
+      return null;
     }
 
     embeddingLoadCount++;
