@@ -15,7 +15,7 @@ describe("bm25CacheBudgetBytes", () => {
     ["512 GB caps at 8 GB", 512 * GB, 8192 * MB],
     ["an unreadable total falls back to the smallest tier", Number.NaN, 256 * MB],
   ])("%s", (_case, total, expected) => {
-    expect(bm25CacheBudgetBytes({}, total)).toBe(expected);
+    expect(bm25CacheBudgetBytes({}, total, "native")).toBe(expected);
   });
 
   it("lets CODESIFT_MAX_BM25_CACHE_MB win", () => {

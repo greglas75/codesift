@@ -20,7 +20,7 @@ const footprints = new WeakMap<CodeIndex, number>();
  * (the JSON backend, a hand-built index in a test) where re-walking to measure would cost more
  * than the eviction decision is worth.
  */
-const ESTIMATED_BYTES_PER_SYMBOL = 1_600;
+export const ESTIMATED_BYTES_PER_SYMBOL = 1_600;
 const ESTIMATED_BYTES_PER_FILE = 300;
 
 export function recordIndexFootprint(index: CodeIndex, bytes: number): void {

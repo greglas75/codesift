@@ -1,5 +1,6 @@
 import { homedir, totalmem } from "node:os";
 import { join } from "node:path";
+import { getHeapStatistics } from "node:v8";
 
 export type EmbeddingProvider = "voyage" | "openai" | "ollama" | "local" | null;
 
@@ -71,8 +72,7 @@ export function localEmbeddingsDisabled(): boolean {
  * that it scales with the machine, and the `max(1024, …)` keeps the old value as a
  * floor so no configuration gets smaller than before.
  */
-function scaledCacheBudgetMb(divisor: number, cap: number): number {
-  const total = totalmem();
+function scaledCacheBudgetMb(divisor: number, cap: number, total: number): number {
   // Inclusive boundaries: a 16 GB machine reports ~16·GiB, and it must get the small budget, not the
   // next tier up.
   if (total <= 16 * GIB) return 256;
@@ -82,15 +82,27 @@ function scaledCacheBudgetMb(divisor: number, cap: number): number {
 }
 
 /**
- * A resident-cache budget in bytes: `envVar` (in MB) when it is a positive number, else the RAM-scaled
- * default. The caches differ only in their share of RAM (`1/divisor`) and their cap.
+ * Count both index LRUs even when they share rows. With TS BM25 and its quarter-sized
+ * conversation cache the defaults total at most (2 + 1 + 1/4) / 8 of V8's limit.
+ * Leave the rest for loads, indexing and queries. An oversized newest entry can still exceed its share.
  */
-function cacheBudgetBytes(envVar: string, divisor: number, capMb: number): number {
+export function defaultCacheBudgetBytes(
+  divisor: number, capMb: number, memory: "heap" | "external", total = totalmem(),
+): number {
+  const ram = scaledCacheBudgetMb(divisor, capMb, total) * 1024 ** 2;
+  return memory === "heap" ? Math.min(ram, Math.floor(getHeapStatistics().heap_size_limit / 8)) : ram;
+}
+
+/**
+ * A resident-cache budget in bytes: `envVar` (in MB) when it is a positive number, else the RAM-scaled
+ * default, also limited by V8 for heap data.
+ */
+function cacheBudgetBytes(envVar: string, divisor: number, capMb: number, memory: "heap" | "external" = "external"): number {
   const raw = process.env[envVar];
   const n = raw ? Number(raw) : NaN; // not parseInt, which reads "1e3" as 1
   const bytes = Math.floor(n * 1024 * 1024);
   if (Number.isSafeInteger(bytes) && bytes > 0) return bytes;
-  return scaledCacheBudgetMb(divisor, capMb) * 1024 * 1024;
+  return defaultCacheBudgetBytes(divisor, capMb, memory);
 }
 
 /**
@@ -137,7 +149,7 @@ export function embeddingMemBudgetBytes(): number {
 export function indexCacheMemBudgetBytes(): number {
   // A larger share than embeddings: this is the cache whose miss costs a cold
   // index load, i.e. the one a client can time out on.
-  return cacheBudgetBytes("CODESIFT_MAX_INDEX_CACHE_MB", 32, 8192);
+  return cacheBudgetBytes("CODESIFT_MAX_INDEX_CACHE_MB", 32, 8192, "heap");
 }
 
 // The former 90 s default cut 13% of calls over 3 days under host load (2026-12-05). Kept below MAX:

@@ -9,6 +9,26 @@ Background, measurements and incident history. The binding rules are summarised 
 - `CODESIFT_MAX_INDEX_CACHE_MB` (**ADR-004**) — resident index-**cache** budget, same RAM-scaled tiers as the embedding budget. Replaces a bound on entry COUNT (`CODESIFT_MAX_CACHED_INDEXES`, kept as a secondary cap), which priced a 349 MB index and a 2 MB one identically — "at most three indexes" permitted ~1 GB of long-lived heap. Footprint is tallied by the SQLite loader as it walks the rows (one addition per row, no extra query); other backends fall back to constants calibrated from a `heapUsed` delta on the real 240k-symbol index. Both constants are rounded **up** — over-reporting costs a re-read, under-reporting silently breaks the budget (measured overshoot 9.4%). The most recently loaded index is never evicted, even if it alone exceeds the budget, or every call would re-read and re-evict it.
 - **Load *time* is a separate problem, mostly fixed in 0.21.0** (ADR-004 stage 2). Measured on the 240k-symbol index: 349 MB resident, of which `source` is 185 MB (45%) — but omitting `source` makes the load only 2% faster, because the cost is constructing 240k objects, not attaching strings. Fixing it means tools querying the DB for the rows they need instead of materialising the index: **348 call sites in 150 files** at the start; 0.21.0 moved ~125 of the remaining ~160, and what is left (call graph, ranked `search_text`, `review_diff`, `plan_turn`, a few helpers typed `CodeIndex`) is listed in ADR-004. Do NOT "fix" it by omitting `source` by default (hands `undefined` to ~60 files that read it, indistinguishable from a symbol with no source) or by a lazy getter (`JSON.stringify` skips prototype getters — source would vanish from serialised responses; own accessors on 240k objects force dictionary mode).
 
+## A stdio server ran out of heap because its caches were sized by RAM (2026-12-29)
+
+On the 128 GiB Mac, V8 reported a 4,288 MiB limit for stdio. The RAM tier alone allowed
+4,096 MiB per index cache. Each of the storage and tool index caches now gets at most
+one eighth of the V8 limit, as does TypeScript BM25. Conversation BM25 gets a quarter
+of that share. Counting both index caches separately gives 536 + 536 + 536 + 134 MiB,
+or 40.625% of the heap. The 32 GiB daemon keeps its 4,096 MiB tiers. Explicit overrides
+and the rule that retains the newest entry can exceed these defaults.
+
+Rust postings, call graphs, native vector sets and typed-array embedding payloads keep
+their RAM budgets. Store-backed native BM25 resolves hits on demand. Native conversation
+search retains JavaScript symbols, so the heap check estimates those rows separately.
+Conversation persistence explicitly builds TypeScript maps even with the addon loaded.
+
+## `process.exit()` aborts once an ONNX session has run (2026-12-29)
+
+Exit code 134 and a crash report, on Node 24 and 26, with a one-node model. A process that must stop at
+once calls `exitNow()` (`utils/exit-now.ts`), which uses SIGKILL when ONNX Runtime is loaded. The one-shot
+CLI drains and exits by itself instead (`cli.ts`).
+
 ## The heap had a second BM25 cache with no bound at all (2026-09-27)
 
 The daemon reached **15,194 MB of a 16,384 MB heap** while every documented cache budget summed to

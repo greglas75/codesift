@@ -5,6 +5,12 @@ const GIB = 1024 ** 3;
 // Mock node:os so we can drive totalmem(). homedir() stays real for config's
 // dataDir default. mockedTotal is set per-test.
 let mockedTotal = 128 * GIB;
+// Keep the RAM-tier cases independent of the test runner's own heap.
+let heapLimit = 64 * GIB;
+vi.mock("node:v8", async (importActual) => {
+  const actual = await importActual<typeof import("node:v8")>();
+  return { ...actual, getHeapStatistics: () => ({ ...actual.getHeapStatistics(), heap_size_limit: heapLimit }) };
+});
 vi.mock("node:os", async (importActual) => {
   const actual = await importActual<typeof import("node:os")>();
   return { ...actual, totalmem: () => mockedTotal };
@@ -12,11 +18,13 @@ vi.mock("node:os", async (importActual) => {
 
 const { localEmbeddingsDisabled, embeddingMemBudgetBytes, indexCacheMemBudgetBytes } =
   await import("../../src/config.js");
+const { bm25CacheBudgetBytes, buildBM25Index, evictBM25OverBudget } = await import("../../src/search/bm25.js");
 
 const ENV = [
   "CODESIFT_DISABLE_LOCAL_EMBEDDINGS",
   "CODESIFT_MAX_EMBEDDING_MEM_MB",
   "CODESIFT_MAX_INDEX_CACHE_MB",
+  "CODESIFT_MAX_BM25_CACHE_MB",
 ];
 
 describe("low-RAM protection (auto-lite + RAM-aware cache budget)", () => {
@@ -27,10 +35,38 @@ describe("low-RAM protection (auto-lite + RAM-aware cache budget)", () => {
     mockedTotal = 128 * GIB;
   });
   afterEach(() => {
+    heapLimit = 64 * GIB;
     for (const k of ENV) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
+  });
+
+  it("does not let a 128 GiB host fill the stdio heap with index and TypeScript BM25 caches", () => {
+    const mib = 1024 ** 2;
+    heapLimit = 4288 * mib;
+    expect(indexCacheMemBudgetBytes()).toBe(536 * mib);
+    expect(bm25CacheBudgetBytes({}, mockedTotal, "heap")).toBe(536 * mib);
+    expect(bm25CacheBudgetBytes({}, mockedTotal, "native")).toBe(4096 * mib);
+    expect(embeddingMemBudgetBytes()).toBe(2048 * mib);
+
+    // Use the index's token counters to price a 600 MiB fallback without allocating it.
+    const cold = buildBM25Index([]);
+    cold.totalFieldLengths.body = 1000;
+    const large = buildBM25Index([]);
+    large.totalFieldLengths.body = 600 * mib / 40;
+    const cache = new Map([["cold", cold], ["large", large]]);
+    evictBM25OverBudget(cache);
+    expect([...cache.keys()]).toEqual(["large"]);
+
+    expect(bm25CacheBudgetBytes({ CODESIFT_MAX_BM25_CACHE_MB: "900" }, mockedTotal, "heap")).toBe(900 * mib);
+    process.env["CODESIFT_MAX_INDEX_CACHE_MB"] = "900";
+    expect(indexCacheMemBudgetBytes()).toBe(900 * mib);
+
+    delete process.env["CODESIFT_MAX_INDEX_CACHE_MB"];
+    heapLimit = 32 * GIB;
+    expect(indexCacheMemBudgetBytes()).toBe(4096 * mib);
+    expect(bm25CacheBudgetBytes({}, mockedTotal, "heap")).toBe(4096 * mib);
   });
 
   it("auto-disables the local model on a 16 GB machine", () => {
