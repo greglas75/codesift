@@ -1,5 +1,5 @@
-import { writeFile, mkdir, readFile, readdir, rename, unlink, appendFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { writeFile, mkdir, readFile, readdir, realpath, rename, unlink, appendFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { resolveFromCwd } from "../server-helpers/request-context.js";
 import { getCurrentGitCommit } from "../utils/git-head.js";
 import { isPathWithin } from "../utils/path-within.js";
@@ -112,10 +112,34 @@ function unwrapSettled<T, R>(
 
 async function loadOldManifest(outputDir: string): Promise<unknown> {
   try {
-    const raw = await readFile(join(outputDir, "manifest.json"), "utf-8");
+    const raw = await readFile(join(outputDir, "wiki-manifest.json"), "utf-8");
     return JSON.parse(raw as string) as unknown;
   } catch {
     return undefined;
+  }
+}
+
+/** Markdown files the previous run wrote, by its manifest. Everything else in the directory is the user's. */
+function generatedFiles(manifest: unknown): Set<string> {
+  const files = new Set<string>();
+  const pages = (manifest as { pages?: unknown } | null | undefined)?.pages;
+  for (const page of Array.isArray(pages) ? pages : []) {
+    if (typeof page?.file !== "string") continue;
+    files.add(page.file);
+    // Community pages have a summary beside them, which the manifest does not list.
+    if (page.type === "community") files.add(page.file.replace(/\.md$/, ".summary.md"));
+  }
+  return files;
+}
+
+/** The real path of `path`, or of its nearest existing parent: where creating it would write. */
+async function realExistingPath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (err) {
+    const parent = dirname(path);
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT" || parent === path) throw err;
+    return realExistingPath(parent);
   }
 }
 
@@ -172,7 +196,8 @@ export async function generateWiki(
   // Path traversal guard
   if (options?.output_dir) {
     const root = resolve(index.root);
-    if (!isPathWithin(root, outputDir)) {
+    // The second check follows symlinks: generation overwrites and deletes files in this directory.
+    if (!isPathWithin(root, outputDir) || !isPathWithin(await realpath(root), await realExistingPath(outputDir))) {
       throw new Error(`output_dir "${options.output_dir}" is outside the repository root — path traversal not allowed`);
     }
   }
@@ -562,7 +587,7 @@ export async function generateWiki(
     await writeFile(join(outputDir, page.file), page.content, "utf-8");
   }
 
-  // Stale page cleanup: delete .md files from a previous run that are no longer generated.
+  // Stale page cleanup: delete pages the previous manifest lists and this run did not write.
   // Protected prefixes are plain path-prefix strings (NOT globs) — see pruneStaleWikiFiles
   // contract for exact semantics. "journal" protects the wiki journal (D1 safeguard).
   const newFiles = new Set(resolvedPageInfos.map((p) => p.file));
@@ -573,7 +598,7 @@ export async function generateWiki(
   for (const comm of communityPages) {
     newFiles.add(`${comm.slug}.summary.md`);
   }
-  await pruneStaleWikiFiles(outputDir, newFiles, ["journal"]);
+  await pruneStaleWikiFiles(outputDir, newFiles, ["journal"], generatedFiles(oldManifest));
 
   // Atomic manifest write: write to .tmp then rename
   const manifestPath = join(outputDir, "wiki-manifest.json");
@@ -622,13 +647,14 @@ export async function generateWiki(
 }
 
 /**
- * Delete `.md` files under `outputDir` that are not part of the freshly generated
- * page set, while skipping any entry protected by `protectedPrefixes`.
+ * Delete the `.md` files of the previous run (`previousFiles`) that the new run did not
+ * generate, while skipping any entry protected by `protectedPrefixes`. `output_dir` may be a
+ * directory with the user's own documents, so a file this tool did not write is never deleted.
  *
  * Contract invariant — `protectedPrefixes` are plain path-prefix strings, NOT globs:
  * - Skip `f` where `f === p` OR `f.startsWith(p + "/")` for any `p ∈ protectedPrefixes`.
  * - Skip entries where `!f.endsWith(".md")` (directories and non-markdown files).
- * - Skip entries present in `knownFiles`.
+ * - Skip entries present in `knownFiles` or absent from `previousFiles`.
  * - Everything else is `unlink()`-ed.
  *
  * Currently called with a non-recursive `readdir`, but the guard is defence-in-depth
@@ -641,6 +667,7 @@ export async function pruneStaleWikiFiles(
   outputDir: string,
   knownFiles: Set<string>,
   protectedPrefixes: string[],
+  previousFiles: Set<string>,
 ): Promise<string[]> {
   const entries = await readdir(outputDir);
   const deleted: string[] = [];
@@ -651,7 +678,7 @@ export async function pruneStaleWikiFiles(
     );
     if (isProtected) continue;
     if (!f.endsWith(".md")) continue;
-    if (knownFiles.has(f)) continue;
+    if (knownFiles.has(f) || !previousFiles.has(f)) continue;
     const full = join(outputDir, f);
     try {
       await unlink(full);
