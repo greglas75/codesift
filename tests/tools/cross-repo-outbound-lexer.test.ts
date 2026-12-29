@@ -83,6 +83,8 @@ describe("extractOutboundCalls argument list", () => {
     ["a regex closing paren", String.raw`fetch("/a", { body: s.replace(/\)/g, ""), method: "POST" });`],
     ["a division after a string", `fetch("/a", { n: "10" / 2, method: "POST" });`],
     ["a division after a postfix increment", `fetch("/a", { n: i++ / 2, method: "POST" });`],
+    ["a nested call without arguments", `fetch("/a", { signal: ky(), method: "POST" });`],
+    ["a nested call opening with a parenthesis", `fetch("/a", { signal: fetch((await u()).href), method: "POST" });`],
     ["a nested call with a non-literal URL", `fetch("/a", { signal: fetch(url), method: "POST" });`],
   ])("finds the method past %s", (_name, source) => {
     expect(extractOutboundCalls(source, "c.ts")).toMatchObject([{ url_prefix: "/a", method: "POST" }]);
@@ -104,8 +106,8 @@ describe("extractOutboundCalls argument list", () => {
     expect(extractOutboundCalls(source, "c.ts")).toMatchObject([{ url_prefix: "/a", method }]);
   });
 
-  it("does not read another object's ky() method as the HTTP client", () => {
-    expect(extractOutboundCalls(`store.ky("/a");`, "c.ts")).toEqual([]);
+  it.each([`store.ky("/a");`, `store.\n  ky("/a");`])("does not read another object's ky() method as the HTTP client", (source) => {
+    expect(extractOutboundCalls(source, "c.ts")).toEqual([]);
   });
 
   it.each([
