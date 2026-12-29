@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { writeFile, mkdir, readFile, readdir, realpath, rename, unlink, appendFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { resolveFromCwd } from "../server-helpers/request-context.js";
@@ -60,6 +61,12 @@ function isTimeout(v: unknown): v is TimeoutSentinel {
 }
 
 const ANALYSIS_TIMEOUT = 15000;
+
+/** Overwrites a page, but fails on a symlink with its name instead of writing to the link's target. */
+const PAGE_WRITE = {
+  encoding: "utf-8",
+  flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+} as const;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -193,13 +200,11 @@ export async function generateWiki(
 
   const outputDir = options?.output_dir ? resolveFromCwd(options.output_dir) : join(index.root, ".codesift", "wiki");
 
-  // Path traversal guard
-  if (options?.output_dir) {
-    const root = resolve(index.root);
-    // The second check follows symlinks: generation overwrites and deletes files in this directory.
-    if (!isPathWithin(root, outputDir) || !isPathWithin(await realpath(root), await realExistingPath(outputDir))) {
-      throw new Error(`output_dir "${options.output_dir}" is outside the repository root — path traversal not allowed`);
-    }
+  // Path traversal guard. The second check follows symlinks, which a repo can also ship at the default
+  // path: generation overwrites and deletes files in this directory.
+  const root = resolve(index.root);
+  if (!isPathWithin(root, outputDir) || !isPathWithin(await realpath(root), await realExistingPath(outputDir))) {
+    throw new Error(`output_dir "${options?.output_dir ?? outputDir}" is outside the repository root — path traversal not allowed`);
   }
 
   await mkdir(outputDir, { recursive: true });
@@ -453,7 +458,7 @@ export async function generateWiki(
       hub_symbols: commHubs,
     };
     const summary = generateCommunitySummary(summaryData, slugToModule.get(comm.slug));
-    await writeFile(join(outputDir, `${comm.slug}.summary.md`), summary, "utf-8");
+    await writeFile(join(outputDir, `${comm.slug}.summary.md`), summary, PAGE_WRITE);
   }
 
   // Hubs page — prefer PageRank-ranked hubs when available
@@ -584,7 +589,7 @@ export async function generateWiki(
 
   // Write pages
   for (const page of resolvedPageInfos) {
-    await writeFile(join(outputDir, page.file), page.content, "utf-8");
+    await writeFile(join(outputDir, page.file), page.content, PAGE_WRITE);
   }
 
   // Stale page cleanup: delete pages the previous manifest lists and this run did not write.
@@ -603,7 +608,7 @@ export async function generateWiki(
   // Atomic manifest write: write to .tmp then rename
   const manifestPath = join(outputDir, "wiki-manifest.json");
   const tmpPath = manifestPath + ".tmp";
-  await writeFile(tmpPath, JSON.stringify(manifest, null, 2));
+  await writeFile(tmpPath, JSON.stringify(manifest, null, 2), PAGE_WRITE);
   await rename(tmpPath, manifestPath);
 
   // Journal dispatch (lazy import — no penalty when mode=skip)

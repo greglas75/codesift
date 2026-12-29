@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, cpSync, rmSync, existsSync, readdirSync, symlinkSync } from "node:fs";
 import { mkdir, readFile, writeFile, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { resetConfigCache } from "../../src/config.js";
 
 describe("Wiki cleanup — journal guard (D1)", () => {
@@ -74,18 +74,29 @@ describe("Wiki cleanup — journal guard (D1)", () => {
       expect(JSON.parse(await readFile(manifestPath, "utf-8")).slug_redirects).toMatchObject({ "old-name": "gone" });
     }, 60_000);
 
-    it.each(["out", "out/new/wiki"])("refuses output_dir %s when the symlink out leads outside the repo", async (dir) => {
+    it.each([
+      { name: "output_dir itself", link: "out", output_dir: "out" },
+      { name: "a parent of output_dir", link: "out", output_dir: "out/new/wiki" },
+      { name: "the default directory", link: ".codesift", output_dir: undefined },
+      { name: "a page in output_dir", link: "docs/index.md", output_dir: "docs", target: "notes.md" },
+      { name: "output_dir, with a missing target", link: "out", output_dir: "out", target: "missing" },
+    ])("writes nothing outside the repo through a symlink at $name", async ({ link, output_dir, target = "" }) => {
       const outside = mkdtempSync(join(tmpdir(), "wiki-outside-"));
       try {
         await writeFile(join(outside, "notes.md"), "mine");
-        symlinkSync(outside, join(workdir, "out"), "dir");
         const { indexFolder } = await import("../../src/tools/index-tools.js");
         const { repo } = await indexFolder(workdir);
+        rmSync(join(workdir, link), { recursive: true, force: true });
+        await mkdir(dirname(join(workdir, link)), { recursive: true });
+        symlinkSync(join(outside, target), join(workdir, link));
         const { generateWiki } = await import("../../src/tools/wiki-tools.js");
 
-        await expect(generateWiki(repo, { output_dir: join(workdir, dir) })).rejects.toThrow(/outside the repository root/);
+        await expect(
+          generateWiki(repo, output_dir === undefined ? {} : { output_dir: join(workdir, output_dir) }),
+        ).rejects.toThrow();
 
         expect(readdirSync(outside)).toEqual(["notes.md"]);
+        expect(await readFile(join(outside, "notes.md"), "utf-8")).toBe("mine");
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }
