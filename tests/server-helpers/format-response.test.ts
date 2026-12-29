@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { readFileSync } from "node:fs";
 import { wrapTool, resetSessionState, registerShortener, resetShorteningRegistry, resolveRepoFromCwd, cutAtRecordBoundary } from "../../src/server-helpers.js";
 import { SHOWN_SOURCE_POINTER_MARK } from "../../src/server-helpers/shown-source.js";
-import { currentCwd, runWithRequestContext } from "../../src/server-helpers/request-context.js";
+import { currentCwd, resolveFromCwd, runWithRequestContext } from "../../src/server-helpers/request-context.js";
 import { dispatchFormatter } from "../../src/formatter-dispatch.js";
 import { formatTraceRouteCompact, formatTraceRouteCounts } from "../../src/formatters-shortening.js";
 
@@ -99,6 +99,16 @@ describe("formatResponse behavior (via wrapTool)", () => {
     }, async () => project)();
     await search("/a");
     expect((await search("/b")).content[0].text).toContain("/b");
+  });
+
+  it.each([
+    ["analyze_project", { repo: "local/shared" }],
+    ["generate_claude_md", { repo: "local/shared", output_path: "/repo/overview.md" }],
+  ] as const)("answers %s that names its target when the caller's directory is gone", async (tool, args) => {
+    const result = await runWithRequestContext({ cwd: "/gone", cwdProblem: "it does not exist" }, () =>
+      wrapTool(tool, { ...args }, async () => resolveFromCwd("/repo"))(),
+    );
+    expect(result.content[0].text).toContain("/repo");
   });
 
   it("shares a cached answer across callers targeting the same named repo", async () => {

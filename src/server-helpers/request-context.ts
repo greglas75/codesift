@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 /**
  * Per-request working directory.
@@ -102,7 +102,7 @@ export function currentCwdNote(): string | undefined {
 
 /** Resolve a tool path as if the caller had started the server in its own directory. */
 export function resolveFromCwd(path = "."): string {
-  return resolve(currentCwd(), path);
+  return isAbsolute(path) ? resolve(path) : resolve(currentCwd(), path);
 }
 
 /** Which client this request belongs to, when its URL said so. */

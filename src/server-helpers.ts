@@ -9,7 +9,7 @@ import { resolveToolRepoArgs } from "./server-helpers/repo-resolution.js";
 import { buildResponseHint, resetHintState, trackSequentialCalls } from "./server-helpers/response-hints.js";
 import { SHOWN_SOURCE_POINTER_MARK, usesShownSourceLedger } from "./server-helpers/shown-source.js";
 import { runWithFormattedDataSlot, type FormattedDataSlot } from "./server-helpers/formatted-data.js";
-import { currentAnalysisSignal, currentCwd } from "./server-helpers/request-context.js";
+import { currentAnalysisSignal, currentRequestContext } from "./server-helpers/request-context.js";
 import { CHARS_PER_TOKEN, resolveMaxResponseTokens, responseBodyCharBudget } from "./server-helpers/response-budget.js";
 export { loadRegistrySync, isAncestorOrEqual, resolveRepoFromCwd, canonicalizeRepoName, _resetRegistryCacheForTests } from "./server-helpers/repo-resolution.js";
 export { buildResponseHint, trackSequentialCalls } from "./server-helpers/response-hints.js";
@@ -105,8 +105,7 @@ function usesCallerDirectory(toolName: string, args: Record<string, unknown>): b
     case "index_conversations":
     case "read_memory":
     case "consolidate_memories": return !args.project_path || isRelativePath(args.project_path);
-    // A conversation index is recognised by its root, which the arguments do not show; an unchanged
-    // index is answered from the tool's own cache anyway.
+    // A conversation index is recognised by its root, which the arguments do not show.
     case "analyze_project":
     case "journal_append": return true;
     case "codebase_retrieval":
@@ -118,7 +117,8 @@ function usesCallerDirectory(toolName: string, args: Record<string, unknown>): b
 }
 
 function getCacheKey(toolName: string, args: Record<string, unknown>): string {
-  const cwd = usesCallerDirectory(toolName, args) ? currentCwd() : "";
+  // Not currentCwd(): it throws for a directory that is gone, and here the path only tells callers apart.
+  const cwd = usesCallerDirectory(toolName, args) ? currentRequestContext()?.cwd ?? process.cwd() : "";
   // A top-level JSON replacer list would drop nested selectors such as queries[].project.
   return `${toolName}\0${cwd}\0${stableStringify(args)}`;
 }
