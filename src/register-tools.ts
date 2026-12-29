@@ -114,7 +114,7 @@ const zStringArrayJson = () => z.string().transform((value, ctx) => {
 
 export function registerTools(
   server: McpServer,
-  options?: { deferNonCore?: boolean; projectRoot?: string; frameworkTools?: readonly string[] },
+  options?: { deferNonCore?: boolean; projectRoot?: string | null; frameworkTools?: readonly string[] },
 ): void {
   const deferNonCore = options?.deferNonCore ?? false;
   const projectRoot = options?.projectRoot ?? process.cwd();
@@ -124,6 +124,8 @@ export function registerTools(
   // when .py files exist, same for PHP and Kotlin.
   let languages: ProjectLanguages;
   try {
+    // null = the client's directory is unknown; its calls can still name a repository of any language.
+    if (options?.projectRoot === null) throw new Error("no project directory");
     languages = detectProjectLanguagesSync(projectRoot);
   } catch {
     // On failure, enable everything — conservative fallback

@@ -2,7 +2,7 @@ import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { annotationConfig } from "./annotations.js";
 import { getRepoVersionToken } from "./repo-version.js";
 import { toolTimeoutBudgetMs } from "../config.js";
-import { currentCwd } from "../server-helpers/request-context.js";
+import { currentCwd, currentCwdNote } from "../server-helpers/request-context.js";
 import {
   wrapTool,
   isIncompleteToolResponse,
@@ -170,7 +170,7 @@ function repoForArgs(args: Record<string, unknown>): string {
  * The version component combines the on-disk index-version AND a git-state token,
  * so a change to EITHER the code index (in- or out-of-process re-index) OR git
  * state (commit / branch switch / staged change) bumps the key → cache miss →
- * fresh compute. Both halves are recomputed on every call (a few statSync), so
+ * fresh compute. Both halves are recomputed on every call (file stamps and the branch tip), so
  * invalidation is instant.
  *
  * Degraded contract: when the INDEX half is empty — repo not in the registry, or
@@ -392,7 +392,9 @@ export function registerToolDefinition(
           isError: true,
         };
       }
-      return res;
+      // After the cache: the note belongs to this caller, not to everyone sharing the entry.
+      const cwdNote = currentCwdNote();
+      return cwdNote ? { ...res, content: [...res.content, { type: "text" as const, text: cwdNote }] } : res;
     },
   );
 

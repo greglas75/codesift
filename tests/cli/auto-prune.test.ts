@@ -220,6 +220,33 @@ describe("auto-prune schedule", () => {
     }
   });
 
+  it("logs a sweep that failed before its child started", async () => {
+    // Bug caught: the error was swallowed, so a sweep that could never start looked like one not due.
+    const handle = scheduleAutoPrune({
+      dataDir: dir, cliEntry: "/cli.js", env: {}, delayMs: 1,
+      spawnChild: () => { throw new Error("spawn EAGAIN"); },
+    });
+    try {
+      await vi.waitFor(() => expect(existsSync(pruneLogPath(dir))).toBe(true), { timeout: 3000 });
+      const line = JSON.parse(readFileSync(pruneLogPath(dir), "utf-8").trim());
+      expect(line).toEqual({ at: expect.any(Number), error: "spawn EAGAIN" });
+    } finally {
+      handle.stop();
+    }
+  });
+
+  it("logs a child the system could not start", async () => {
+    // Bug caught: spawn reports this as an event, not a throw, so it became an uncaught exception.
+    const node = process.execPath;
+    process.execPath = join(dir, "no-such-node");
+    try {
+      await runAutoPruneOnce({ dataDir: dir, cliEntry: "/cli.js", env: {} });
+      await vi.waitFor(() => expect(readFileSync(pruneLogPath(dir), "utf-8")).toContain("ENOENT"), { timeout: 3000 });
+    } finally {
+      process.execPath = node;
+    }
+  });
+
   it("names a log beside the stamp, so a sweep's outcome is a tail and not an investigation", () => {
     // `stdio: "ignore"` made a 35 GB reclaim and a death on one of handlePrune's die() guards leave
     // the same trace: none. On 2026-10-04 the stamp claimed a sweep nine hours earlier while 35.42 GB
