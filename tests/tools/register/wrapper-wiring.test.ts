@@ -125,7 +125,7 @@ beforeAll(async () => {
   // Hermetic + fast: BM25 + symbols only (we only need the on-disk index file).
   process.env["CODESIFT_DISABLE_LOCAL_EMBEDDINGS"] = "1";
   // Invalidation is INSTANT by construction: the per-repo version token is
-  // recomputed (statSync only, no memo, no TTL) on every cacheKeyFor call, so an
+  // recomputed (no memo, no TTL) on every cacheKeyFor call, so an
   // index_file-style / git mutation is reflected on the very next call.
   resetIndexFolderRedundancyForTesting();
 
@@ -677,21 +677,59 @@ describe("register wrapper wiring — git-state cache invalidation", () => {
   });
 
   // Unit: exception-safe coarse fallback ("") for unknown / non-git repos; a
-  // git-dir stat token (mtimeMs:size per HEAD / index / logs-HEAD) for a git repo.
+  // git-dir file stamps and current ref for a git repo.
   // NOTE: no git subprocess is spawned — `execFileSync("git", …)` had no timeout and
   // no maxBuffer (a stalled git blocked the event loop; many untracked files →
   // ENOBUFS → a dirty tree silently reported clean).
-  it("getRepoGitVersion: '' for unknown/non-git repo, a stat token for a git repo", () => {
+  it("getRepoGitVersion: '' for unknown/non-git repo, a file token for a git repo", () => {
     // Unknown repo id → not in registry → coarse fallback, never throws.
     expect(getRepoGitVersion("no/such/repo")).toBe("");
     expect(getRepoGitVersion("")).toBe("");
     // The outer fixture repo root is a plain (non-git) temp dir → "".
     expect(getRepoGitVersion(repoName)).toBe("");
-    // A real git repo → one `mtimeMs:size` field per git-state file, comma-joined.
+    // A real git repo → one `mtimeMs:size` field per git-state file, then the branch tip.
     const token = getRepoGitVersion(gitRepoName);
     const fields = token.split(",");
-    expect(fields).toHaveLength(3); // HEAD, index, logs/HEAD
-    for (const f of fields) expect(f).toMatch(/^[\d.]+:\d+$/);
+    expect(fields).toHaveLength(4);
+    for (const f of fields.slice(0, 3)) expect(f).toMatch(/^[\d.]+:\d+$/);
+    expect(fields[3]).toBe(head());
+  });
+
+  it.each([
+    ["a checkout with reflogs off", false],
+    ["a package inside a linked worktree with reflogs off", true],
+  ] as const)("invalidates a ref-only update in %s", async (_, linked) => {
+    const dir = await mkdtemp(join(tmpdir(), "cs-wrapwire-ref-"));
+    const previous = process.env["CODESIFT_DATA_DIR"];
+    try {
+      const common = join(dir, "main", ".git");
+      const gitDir = linked ? join(common, "worktrees", "wt") : common;
+      const root = linked ? join(dir, "wt", "packages", "api") : join(dir, "main");
+      const ref = join(common, "refs", "heads", "topic");
+      await mkdir(join(common, "refs", "heads"), { recursive: true });
+      await mkdir(gitDir, { recursive: true });
+      await mkdir(root, { recursive: true });
+      if (linked) {
+        await writeFile(join(dir, "wt", ".git"), "gitdir: ../main/.git/worktrees/wt\n");
+        await writeFile(join(gitDir, "commondir"), "../..\n");
+      }
+      await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/topic\n");
+      await writeFile(ref, "a".repeat(40) + "\n");
+      await writeFile(join(dir, "registry.json"), JSON.stringify({
+        repos: { topic: { name: "local/topic", root } },
+      }));
+      process.env["CODESIFT_DATA_DIR"] = dir;
+
+      const before = getRepoGitVersion("local/topic");
+      expect(before).not.toBe("");
+      // Only the branch tip moves. HEAD and the index stay put and there is no logs/HEAD.
+      await writeFile(ref, "b".repeat(40) + "\n");
+      expect(getRepoGitVersion("local/topic")).not.toBe(before);
+    } finally {
+      if (previous === undefined) delete process.env["CODESIFT_DATA_DIR"];
+      else process.env["CODESIFT_DATA_DIR"] = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   // A cacheable tool must be RE-INVOKED when git HEAD changes even though the
@@ -725,7 +763,7 @@ describe("register wrapper wiring — git-state cache invalidation", () => {
 
   // INSTANT freshness (replaces the old short-TTL memo, deleted with the git
   // subprocesses it existed to throttle). The version token is recomputed from
-  // statSync on EVERY call — there is no memo window in which a cacheable tool can
+  // disk on EVERY call — there is no memo window in which a cacheable tool can
   // serve pre-change analysis. That window was a real hazard: index_file runs on a
   // post-edit hook, so a ≤2s stale token could hand an agent PRE-EDIT results.
   it("version token is recomputed on every call — a git change is visible immediately", () => {

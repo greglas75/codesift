@@ -27,8 +27,9 @@ use rusqlite::{Connection, OpenFlags, Statement};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-/// Must match `MAX_BOUND_PARAMS` in queries.ts: chunk boundaries decide where `limit` cuts.
-const MAX_BOUND_PARAMS: usize = 900;
+/// Batch size for rowid lookups. For symbol ids, queries.ts routes lists over 900 to
+/// `streamManyIds` before calling the native reader so `limit` applies in global rowid order.
+const ROWID_BATCH_SIZE: usize = 900;
 
 /// Every column except `source`, in table order — `COLUMNS_WITHOUT_SOURCE` in queries.ts.
 const COLUMNS_WITHOUT_SOURCE: &str =
@@ -245,15 +246,6 @@ fn escape_glob(s: &str) -> String {
     out
 }
 
-/// `chunkIds`: `None` -> one unfiltered pass; `Some([])` -> no pass at all (an empty id list means
-/// "none of them", never "all of them").
-fn chunk_ids(ids: Option<&Vec<String>>) -> Vec<Option<&[String]>> {
-    match ids {
-        None => vec![None],
-        Some(ids) => ids.chunks(MAX_BOUND_PARAMS).map(Some).collect(),
-    }
-}
-
 /// Size at which a result is split into another JSON array.
 ///
 /// Two limits meet here. V8 cannot hold a string longer than ~2^29 characters (~512 MB), and one
@@ -330,8 +322,7 @@ fn find_symbols_chunked(
     chunk_bytes: usize,
 ) -> Result<Vec<String>> {
     let conn = open(db_path)?;
-    // One snapshot across the id chunks. The TS path reads them from a shared connection without
-    // a transaction; reading them from one snapshot is strictly no weaker.
+    // Read the repo name and its symbols from the same snapshot.
     conn.execute_batch("BEGIN")?;
     let result = find_in_snapshot(&conn, q, chunk_bytes);
     let _ = conn.execute_batch("COMMIT");
@@ -348,24 +339,18 @@ fn find_in_snapshot(conn: &Connection, q: &SymbolQuery, chunk_bytes: usize) -> R
         COLUMNS_WITHOUT_SOURCE
     };
     let mut out = Chunks::new(chunk_bytes);
-    let mut emitted: i64 = 0;
-    for chunk in chunk_ids(q.ids.as_ref()) {
-        if let Some(limit) = q.limit {
-            if emitted >= limit {
-                break;
-            }
-        }
-        let (pred, binds) = build_predicate(q, chunk);
-        let limit_sql = match q.limit {
-            Some(limit) => format!(" LIMIT {}", (limit - emitted).max(0)),
-            None => String::new(),
-        };
-        // ORDER BY rowid, as queries.ts: the order a full load hands back, so `limit` keeps choosing
-        // the same rows.
-        let sql = format!("SELECT {columns} FROM symbols {pred} ORDER BY rowid{limit_sql}");
-        let mut stmt = conn.prepare(&sql)?;
-        emitted += write_rows(&mut stmt, &binds, &repo, &mut out)?.0;
+    if q.ids.as_ref().is_some_and(Vec::is_empty) || q.limit.is_some_and(|limit| limit <= 0) {
+        return out.finish();
     }
+    let (pred, binds) = build_predicate(q, q.ids.as_deref());
+    let limit_sql = match q.limit {
+        Some(limit) => format!(" LIMIT {limit}"),
+        None => String::new(),
+    };
+    // ORDER BY rowid, as queries.ts: the order a full load hands back.
+    let sql = format!("SELECT {columns} FROM symbols {pred} ORDER BY rowid{limit_sql}");
+    let mut stmt = conn.prepare(&sql)?;
+    write_rows(&mut stmt, &binds, &repo, &mut out)?;
     out.finish()
 }
 
@@ -404,7 +389,7 @@ fn symbols_by_rowid_in(
     unique.sort_unstable();
     unique.dedup();
     let mut by_rowid: HashMap<i64, (String, Vec<u8>)> = HashMap::with_capacity(unique.len());
-    for chunk in unique.chunks(MAX_BOUND_PARAMS) {
+    for chunk in unique.chunks(ROWID_BATCH_SIZE) {
         let marks = vec!["?"; chunk.len()].join(",");
         let sql = format!("SELECT rowid AS _rid, {columns} FROM symbols WHERE rowid IN ({marks})");
         let mut stmt = conn.prepare(&sql)?;
@@ -1078,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_id_list_means_none_and_limit_spans_chunks() {
+    fn empty_id_list_means_none_and_limit_applies_to_matches() {
         let (_d, p) = db();
         assert_eq!(
             one(
