@@ -114,10 +114,10 @@ export const META_TOOL_ENTRIES: ToolDefinitionEntry[] = [
     name: "consolidate_memories",
     category: "conversations",
     searchHint: "consolidate memories dream knowledge MEMORY.md decisions solutions patterns",
-    description: "Consolidate conversations into MEMORY.md — decisions, solutions, patterns.",
+    description: "Consolidate decisions, solutions and patterns from conversations into a project file. Overwrites MEMORY.md by default.",
     schema: lazySchema(() => ({
       project_path: z.string().optional().describe("Project path (auto-detects from cwd if omitted)"),
-      output_path: z.string().optional().describe("Custom output file path (default: MEMORY.md in project root)"),
+      output_path: z.string().optional().describe("Non-blank file path inside the project. Relative paths use the caller's working directory. Defaults to MEMORY.md in the project root."),
       min_confidence: z.enum(["high", "medium", "low"]).optional().describe("Minimum confidence level for extracted memories (default: low)"),
     })),
     handler: async (args) => {
