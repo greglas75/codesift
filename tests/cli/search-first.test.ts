@@ -631,6 +631,7 @@ describe("handlePrecheckWrite", () => {
     `);
     const output = execFileSync(process.execPath, ["--require", preload, cli, "precheck-write", "--stdin"], {
       input, env: { ...process.env, HOOK_TOOL_INPUT: input }, encoding: "utf-8",
+      timeout: 12_000, // only so that a hung worker fails this test instead of blocking the run
     });
     expect(JSON.parse(output).hookSpecificOutput).toMatchObject({
       hookEventName: "PreToolUse",

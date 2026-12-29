@@ -100,7 +100,8 @@ function gitFileStamp(path: string): string {
 function headRefVersion(gitDir: string): string {
   const head = readGitFile(join(gitDir, "HEAD"));
   const ref = head.match(/^ref: (refs\/[^\\\s]+)$/)?.[1];
-  if (!ref || ref.includes("..")) return "";
+  if (!ref) return head; // detached: HEAD holds the object id itself
+  if (ref.includes("..")) return "";
 
   // Linked worktrees keep HEAD locally and share branch refs through commondir.
   const common = resolve(gitDir, readGitFile(join(gitDir, "commondir")));

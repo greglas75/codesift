@@ -725,6 +725,10 @@ describe("register wrapper wiring — git-state cache invalidation", () => {
       // Only the branch tip moves. HEAD and the index stay put and there is no logs/HEAD.
       await writeFile(ref, "b".repeat(40) + "\n");
       expect(getRepoGitVersion("local/topic")).not.toBe(before);
+
+      // Detached: HEAD is rewritten in place, same size, possibly within one timestamp tick.
+      await writeFile(join(gitDir, "HEAD"), "c".repeat(40) + "\n");
+      expect(getRepoGitVersion("local/topic").endsWith("," + "c".repeat(40))).toBe(true);
     } finally {
       if (previous === undefined) delete process.env["CODESIFT_DATA_DIR"];
       else process.env["CODESIFT_DATA_DIR"] = previous;
