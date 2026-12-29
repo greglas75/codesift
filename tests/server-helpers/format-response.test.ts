@@ -82,7 +82,7 @@ describe("formatResponse behavior (via wrapTool)", () => {
     ["codebase_retrieval", { repo: "local/shared", queries: [{ type: "conversation", query: "migration" }] }],
     ["read_memory", {}],
     ["generate_claude_md", { repo: "local/shared", output_path: "overview.md" }],
-    ["analyze_project", { repo: "conversations/shared" }],
+    ["analyze_project", { repo: "local/shared" }],
   ] as const)("reuses completed %s results only in the directory they describe", async (tool, args) => {
     // Same basename, so even auto-injected repo names agree.
     const call = (cwd: string) => runWithRequestContext({ cwd }, () =>

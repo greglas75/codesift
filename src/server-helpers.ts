@@ -105,9 +105,10 @@ function usesCallerDirectory(toolName: string, args: Record<string, unknown>): b
     case "index_conversations":
     case "read_memory":
     case "consolidate_memories": return !args.project_path || isRelativePath(args.project_path);
-    case "journal_append": return true;
+    // A conversation index is recognised by its root, which the arguments do not show; an unchanged
+    // index is answered from the tool's own cache anyway.
     case "analyze_project":
-      return typeof args.repo === "string" && (args.repo.startsWith("conversations/") || args.repo.includes("/.claude/projects/"));
+    case "journal_append": return true;
     case "codebase_retrieval":
       return Array.isArray(args.queries) && args.queries.some(
         (q) => q?.type === "conversation" && (!q.project || isRelativePath(q.project)),
