@@ -344,6 +344,17 @@ describe("setup", () => {
   // -------------------------------------------------------------------------
 
   describe("claude", () => {
+    it.each([
+      { value: [] }, { value: null }, { value: false }, { value: 0 }, { value: "custom" },
+    ])("rejects non-object mcpServers ($value) without rewriting the file", async ({ value }) => {
+      const file = join(tempHome, ".claude.json");
+      const original = JSON.stringify({ theme: "dark", mcpServers: value }) + "\n";
+      await writeFile(file, original);
+
+      await expect(setup("claude")).rejects.toThrow(/mcpServers/);
+      expect(await readFile(file, "utf-8")).toBe(original);
+    });
+
     it("creates ~/.claude.json when none exists", async () => {
       const result = await setup("claude");
 

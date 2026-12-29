@@ -53,8 +53,8 @@ findings there; add a line here only when it changes what an agent must do.
 - Every large-artifact writer calls `cleanupOrphanTempFiles`; a new temp-name shape must be known to
   `writerPidIsAlive`.
 - `prune` is two-pass and the daemon runs it itself (outcome in `<dataDir>/auto-prune.log`). In a dry run read
-  `stale_repos`, not `freed_gb`. `index_path` is an identifier, its `.json` file is normally absent. Dropping a
-  repo means deleting its `<hash>.*` artifacts, not its registry row.
+  `stale_repos` for the next pass and `freed_gb` for this pass. `index_path` is an identifier, its `.json` file is
+  normally absent. Dropping a repo means deleting its `<hash>.*` artifacts, not its registry row.
 
 ## Caches and performance work
 

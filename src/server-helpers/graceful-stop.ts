@@ -24,7 +24,7 @@ export function stopGracefullyOnSignals(server: Stoppable): void {
       } finally {
         process.exit(1);
       }
-    }, SHUTDOWN_WATCHDOG_MS).unref();
+    }, SHUTDOWN_WATCHDOG_MS);
     server.close({ drainMs: SHUTDOWN_DRAIN_MS }).then(
       () => process.exit(0),
       (error: unknown) => {

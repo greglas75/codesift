@@ -243,9 +243,13 @@ export function claudeProjectKey(cwd: string): string {
 }
 
 /** `parent[key]` as an object, created when it is missing. */
-function childObject(parent: Record<string, unknown>, key: string): Record<string, unknown> {
-  parent[key] ??= {};
-  return parent[key] as Record<string, unknown>;
+function childObject(parent: Record<string, unknown>, key: string, path: string): Record<string, unknown> {
+  if (!Object.hasOwn(parent, key)) parent[key] = {};
+  const child = parent[key];
+  if (typeof child !== "object" || child === null || Array.isArray(child)) {
+    throw new Error(`Expected a JSON object for ${key} in ${path}. Fix the file and retry.`);
+  }
+  return child as Record<string, unknown>;
 }
 
 /**
@@ -286,8 +290,9 @@ export async function setupJsonPlatform(
   await ensureDir(configDir);
   const exists = existsSync(configPath);
   const settings = exists ? await readJsonFile(configPath) : {};
-  const scope = projectKey === undefined ? settings : childObject(childObject(settings, "projects"), projectKey);
-  const servers = childObject(scope, "mcpServers");
+  const scope = projectKey === undefined ? settings
+    : childObject(childObject(settings, "projects", configPath), projectKey, configPath);
+  const servers = childObject(scope, "mcpServers", configPath);
   const existing = servers["codesift"];
   if (existing && serverEntriesEquivalent(existing, entry)) {
     return { platform, config_path: configPath, status: "already_configured" };

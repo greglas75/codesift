@@ -334,14 +334,14 @@ describe("cwdFromUrl — what a VS Code-derived client actually sends", () => {
   });
 
   it("escapes control characters in the cwd warning while preserving the declared path", () => {
-    const cwd = "relative/\x1b[31m\0\t\r\n\x7f\x9b\u2028\u2029";
+    const cwd = "relative/\x1b[31m\0\t\r\n\x7f\x9b\u2028\u2029\u202e";
     const warning = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(declaredCwdFromUrl(`/mcp?cwd=${encodeURIComponent(cwd)}`)).toEqual({
         cwd, problem: "not an absolute path",
       });
       expect(warning).toHaveBeenCalledWith(expect.stringContaining(
-        String.raw`?cwd=relative/\u001b[31m\u0000\u0009\u000d\u000a\u007f\u009b\u2028\u2029 —`,
+        String.raw`?cwd=relative/\u001b[31m\u0000\u0009\u000d\u000a\u007f\u009b\u2028\u2029\u202e —`,
       ));
     } finally {
       warning.mockRestore();

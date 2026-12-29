@@ -1,8 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,23 +23,14 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function freePort(): Promise<number> {
-  const probe = createServer().listen(0, "127.0.0.1");
-  await once(probe, "listening");
-  const { port } = probe.address() as AddressInfo;
-  await new Promise((done) => probe.close(done));
-  return port;
-}
-
 it("reports a stalled drain once and exits with failure when the watchdog fires", async () => {
-  // Keep the child alive with a close that never resolves, without signalling the test runner.
+  // Nothing else keeps this child alive: the watchdog itself has to outlast a close that never ends.
   const script = `
     import { stopGracefullyOnSignals } from "./src/server-helpers/graceful-stop.ts";
     stopGracefullyOnSignals({
       sessionCount: () => 2,
       close: () => new Promise(() => {}),
     });
-    setInterval(() => {}, 1000);
     process.emit("SIGTERM", "SIGTERM");
   `;
   daemon = spawn(process.execPath, [
@@ -58,20 +48,28 @@ it("reports a stalled drain once and exits with failure when the watchdog fires"
  * daemon's own. Every restart reset the calls in flight, and left daemon.pid behind.
  */
 it.each([
-  ["codesift serve", (port: number) => [resolve("src/cli.ts"), "serve", "--port", String(port)], {}],
-  ["server.ts with CODESIFT_TRANSPORT=http", () => [resolve("src/server.ts")], { CODESIFT_TRANSPORT: "http" }],
+  ["codesift serve", [resolve("src/cli.ts"), "serve", "--port", "0"], {}],
+  ["server.ts with CODESIFT_TRANSPORT=http", [resolve("src/server.ts")], { CODESIFT_TRANSPORT: "http", CODESIFT_HTTP_PORT: "0" }],
 ] as const)("%s finishes a call that is already running when it is told to stop", async (_name, args, extraEnv) => {
-  const port = await freePort();
-  daemon = spawn(process.execPath, ["--import", resolve("node_modules/tsx/dist/loader.mjs"), ...args(port)], {
+  daemon = spawn(process.execPath, ["--import", resolve("node_modules/tsx/dist/loader.mjs"), ...args], {
     cwd: dir,
     env: {
       ...process.env, HOME: dir, CODESIFT_DATA_DIR: dir, CODESIFT_AUTO_PRUNE: "0",
-      CODESIFT_HTTP_PORT: String(port), ...extraEnv,
+      ...extraEnv,
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
   daemon.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
-  await vi.waitFor(() => fetch(`http://127.0.0.1:${port}/health?caches=0`), { timeout: 40_000, interval: 50 });
+  // Let the daemon bind port 0 itself. The CLI publishes its bound port in daemon.port,
+  // while the standalone server announces its URL on stderr.
+  const port = await vi.waitFor(async () => {
+    const bound = "CODESIFT_TRANSPORT" in extraEnv
+      ? /CodeSift MCP HTTP server on http:\/\/127\.0\.0\.1:(\d+)\/mcp/.exec(stderr)?.[1]
+      : readFileSync(join(dir, "daemon.port"), "utf-8");
+    expect(Number(bound)).toBeGreaterThan(0);
+    await fetch(`http://127.0.0.1:${bound}/health?caches=0`);
+    return Number(bound);
+  }, { timeout: 40_000, interval: 50 });
 
   // A request whose body is still arriving is a running call for as long as the test needs one.
   const body = JSON.stringify({
