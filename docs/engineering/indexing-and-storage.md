@@ -76,13 +76,25 @@ cannot replace one overlays already read; reusing a base touches its mtime so `p
 covers the seed in flight; and a donor whose `git status` fails gets no base at all (its dirty list
 would be baked in empty). The base renames `parent` ids along with `id`. `prune` keeps a base while any `*.index.db`
 points at it, for 1 h after it is written, and deletes nothing if an index database cannot be read.
+
+**What a seed copies, and when it is thrown away (2026-12-24..30).** The donor must carry the current
+`EXTRACTOR_VERSIONS` and cover the whole repo: an older or scoped index would be copied, reported as success and
+then refused by every tool. `pruneFilesNotInWorktree` leaves out donor files that are neither on disk here nor
+tracked by git; git diff never names ignored files, so without it every descendant inherited them (195k files in an
+index of a 55k-file repo). The catch-up then refuses the copy when more than `catchUpCeiling` files differ
+(max(100, 10%)); a path the copy does not hold is not counted. The daemon log says which case it was: `Seeded … from
+…`, then `caught up … text index reused|built|none` or `seed not usable (N files differ …) — full index`.
+After a release that bumps an extractor every existing index is stale: refresh the main checkouts first (they are the
+donors), then the worktrees still in use.
+
 The text index is seeded too (`worktree-seed-bm25.ts`): the donor's `<hash>.bm25n.bin` is loaded, the files that
 differ are re-applied, and it is saved under the worktree. "Differ" is judged against the copy BEFORE the catch-up,
 whose rows still carry the donor's mtimes, plus the overlay's own rows after it. A donor file saved by another codesift
 version cannot be used, so after every release the index child builds one until the donor is searched or indexed
 again. A donor whose ids the base renamed gives none. Import
-centrality stays the donor's, as after any `update_file`. Without this the first search paid the build (174 s on
-2026-12-30, 0.26.15).
+centrality stays the donor's, as after any `update_file`. Without this the first search paid the build. A new
+rdesigner worktree, indexing + first search: ryzen-dev 20 + 174 s on 0.26.15, 7 + 2 s on 0.26.16; Mac 54 + 69 s and
+36 + 5 s (its load differed between runs).
 
 Vectors cloned into a seeded worktree are rebased to the BASE prefix (most rows carry it). The Rust
 store embeds the SQL — after changing it, rebuild the addon (`npm run build:native`).
@@ -92,8 +104,9 @@ Rust store), 3.51 does not (node:sqlite on Node 22: "qualified table names are n
 `overlayWritesSupported` probes it once per SQLite. Without it the seed declines (a full index runs),
 a re-walk writes the whole index (the overlay becomes plain), and an overlay another process made
 opens with its views only. CI runs Node 24 (since 2026-10-15; it was 22, where the overlay suites
-skipped). The one seed test for the decline path runs only on a Node 22 SQLite — run it on the farm
-with Node 22 when touching that path.
+skipped). The one seed test for the decline path
+runs only where SQLite is older than 3.53: `CODESIFT_NATIVE=0` (the addon bundles its own SQLite) AND an old Node 22,
+e.g. `npx -y -p node@22.16.0 -c '…'` (3.49); the latest Node 22 already ships 3.54 and skips it.
 
 ### index_folder sanity check is now visible + self-healing (NEW)
 When a re-walk finds <50% of the previously indexed file count, index_folder keeps the old index — but now returns `status: "rejected_partial"` + `reason` + `hint` instead of silently echoing the old counts as success (pre-fix this skipped saveIndex AND registerRepo, so the repo could vanish from the registry while the tool reported OK). Before rejecting, it samples the old index's paths on disk: if ≥50% no longer exist (e.g. deleted `.worktrees/` swept by an older walker), the old index is treated as stale and the new one is accepted (auto-heal — breaks the poisoned-baseline deadlock where every honest reindex was rejected forever).

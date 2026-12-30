@@ -44,7 +44,7 @@ findings there; add a line here only when it changes what an agent must do.
 - Changed what an extractor emits → bump its `EXTRACTOR_VERSIONS` entry. Changed a cache format → bump its version.
 - A linked worktree has its own registry name (`local/<repo>@<worktree>`) and its index is an overlay on a shared
   read-only `base-<hash>.db`. Never write to a base. The overlay's triggers need SQLite 3.53+ (Node 24); test the
-  decline path on Node 22 when touching it.
+  decline path on Node 22.16 with `CODESIFT_NATIVE=0` when touching it (newer Node 22 skips that test).
 - The walker honours `.gitignore` (`CODESIFT_RESPECT_GITIGNORE=0` turns it off).
 - `index_folder` may return `status: "rejected_partial"`: the old index was kept. Read `reason` and `hint`.
 - Symbol ids are not unique. `getSymbol(s)` throw `AmbiguousSymbolIdError` (test with `isAmbiguousSymbolIdError`,
@@ -144,9 +144,11 @@ H19 fires once per repo per session, only when a BARE name or an absolute path r
 ### Building and publishing a new version
 
 Use [the release runbook](docs/release-native.md) from a clean worktree off `origin/main`.
+Check tags and open PRs for a conflicting version before you bump it.
 Commit the package version, lockfile and changelog together in a PR. After merging, wait for
 `ci-ok` on the exact `main` commit. Push only the matching version tag after owner confirmation.
 The release workflow verifies the main push and npm packages before promoting `candidate` to `latest`.
+For deployments to our machines, see [daemon operations](docs/engineering/daemon-operations.md).
 
 ### Installing (for users)
 ```bash

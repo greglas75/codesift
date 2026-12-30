@@ -69,6 +69,28 @@ Boot and shutdown lines now carry a timestamp, so a client's ECONNRESET can be m
 its port refuses the connection, the hook says so instead of announcing the tools. A slow answer does
 not count as down.
 
+## Deploying a release to the Mac and ryzen-dev
+
+Wait until npm shows the version for `codesift-mcp` AND `@codesift/core-<platform>`; a restart cuts every call in
+flight, so do it once per release.
+
+- **Mac:** `npm i -g codesift-mcp@<version> --ignore-scripts --prefer-online`, then `launchctl unload` + `load` of the
+  plist.
+- **ryzen-dev:** `systemctl --user start cc-update.service` installs the latest version and restarts the daemon (log:
+  `~/.local/state/cc-remote/update.log`).
+- **Check:** `/health` shows the version on both. Then search once in the largest repo: its saved text index belongs to
+  the old version and is rebuilt by the first search (12-29 s for rdesigner).
+- Never print the daemon's plist or environment (`plutil -p`, `launchctl print`, `systemctl show`): they hold API keys.
+  To compare a key, compare it inside a script and print only yes or no.
+
+## ryzen-dev: a lost call may be the memory guard, not the tool (2026-12-30)
+
+`codesift-restart.timer` checks every 10 minutes and restarts the daemon when it stays over 8 GB (anonymous memory +
+swap) at two checks in a row. That was 40-60 restarts a day from 2026-12-28, each cutting the calls in flight. Look
+there first: `journalctl --user -u codesift-restart.service`. The default cache budgets alone exceed that limit on this
+host: call graphs and vectors get RAM/32 each, about 6 GB. Open: B-20261230-DAEMON-MEM-GUARD-LOOP in
+`memory/backlog.md`.
+
 ## The daemon OOMs and launchd restarts it into the same wall (2026-08-28)
 
 Symptom from the outside: "CodeSift is down and won't come back." It is not down — it is
