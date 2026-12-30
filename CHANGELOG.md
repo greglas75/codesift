@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.26.16] — 2026-12-30
+
+No extractor changed: existing indexes stay valid.
+
 ### Fixed
 
 - **The first search in a new worktree no longer builds its text index from every symbol.** The copied index came
