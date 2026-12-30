@@ -3,8 +3,8 @@
 // unrelated. onnxruntime-node's install step downloads a CUDA/GPU build on linux/x64 even with no
 // GPU; when it fails npm drops it AND @huggingface/transformers, then exits 0 (measured on
 // burst-i9 2026-08-12: 238 packages -> 207, `Error: socket hang up`).
-import { describe, it, expect } from "vitest";
-import { embeddingInstallNotice, repairArgs, repairLocalEmbeddings } from "../../src/install-check.js";
+import { describe, it, expect, vi } from "vitest";
+import { embeddingInstallNotice, type RepairDeps, repairLocalEmbeddings } from "../../src/install-check.js";
 import { localEmbeddingRemedy } from "../../src/search/optional-transformers.js";
 
 describe("embeddingInstallNotice", () => {
@@ -70,49 +70,35 @@ describe("localEmbeddingRemedy", () => {
 });
 
 describe("repairLocalEmbeddings", () => {
-  it("confines a global install's retry to the locked CPU tree and skips dependency scripts", () => {
-    const args = repairArgs("/tmp/example/dist");
-    expect(args.slice(0, 3)).toEqual(["ci", "--prefix", "/tmp/example/dist"]);
-    expect(args).toContain("--global=false");
-    expect(args).toContain("--ignore-scripts");
+  const runtimeRoot = "/tmp/example/dist";
+
+  it("confines the install to the CPU project and skips package scripts", async () => {
+    const run = vi.fn<RepairDeps["run"]>().mockResolvedValue(0);
+    const repaired = await repairLocalEmbeddings({ runtimeRoot, run, resolved: async () => true });
+    expect(repaired).toBe(true);
+    expect(run).toHaveBeenCalledExactlyOnceWith([
+      "ci", "--prefix", runtimeRoot, "--global=false", "--include=optional",
+      "--ignore-scripts", "--no-audit", "--no-fund",
+    ], runtimeRoot);
   });
 
-  it("does not accept a stale module after a failed repair", async () => {
-    expect(await repairLocalEmbeddings({
-      run: async () => 1,
-      resolved: async () => true,
-      runtimeRoot: "/tmp/example/dist",
-    })).toBe(false);
-  });
-
-  it("reports success only when the package is importable afterwards", async () => {
-    // npm exits 0 when it DROPS a failed optional package — that is the very behaviour that put us
-    // here. Trusting the exit code would let the repair claim success on the exact failure it
-    // exists to undo, so the verdict comes from resolving the module, not from npm.
+  it.each([
+    { failure: "npm silently omitted the package", status: 0, importable: false },
+    { failure: "npm failed but a stale package imports", status: 1, importable: true },
+  ])("reports no repair when $failure", async ({ status, importable }) => {
     const repaired = await repairLocalEmbeddings({
-      run: async () => 0,
-      resolved: async () => false,
-      runtimeRoot: "/tmp/example/dist",
+      runtimeRoot,
+      run: async () => status,
+      resolved: async () => importable,
     });
     expect(repaired).toBe(false);
   });
 
-  it("reports success when the package resolves after the retry", async () => {
+  it("keeps a missing npm executable from aborting the outer installation", async () => {
     const repaired = await repairLocalEmbeddings({
-      run: async () => 0,
-      resolved: async () => true,
-      runtimeRoot: "/tmp/example/dist",
-    });
-    expect(repaired).toBe(true);
-  });
-
-  it("treats a spawn failure as unrepaired rather than throwing into the install", async () => {
-    // Anything thrown here would surface as a failed `npm install -g codesift-mcp`. A diagnostic
-    // that can break the install is worse than the problem it reports.
-    const repaired = await repairLocalEmbeddings({
+      runtimeRoot,
       run: async () => { throw new Error("npm not on PATH"); },
-      resolved: async () => true,   // even so: no claim of success without a real attempt
-      runtimeRoot: "/tmp/example/dist",
+      resolved: async () => true,
     });
     expect(repaired).toBe(false);
   });

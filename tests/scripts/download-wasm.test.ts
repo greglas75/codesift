@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -93,7 +93,8 @@ it("refuses to include an unpinned cached grammar without deleting it", () => {
 it("blocks a cache replacement between download and build before writing any grammar", () => {
   const out = join(root, "dist/parser/languages");
   writeFileSync(cache, "changed after download");
-  expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), out)).toThrow(/SHA-256.*tree-sitter-json/);
+  expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), out))
+    .toThrow(new Error(`SHA-256 mismatch for tree-sitter-json@0.24.8/${file}`));
   expect(existsSync(join(out, "tree-sitter-typescript.wasm"))).toBe(false);
 });
 
@@ -104,4 +105,34 @@ it("keeps unrelated files out of the npm artifact even when the cache is restore
   copyVerifiedGrammars(source, out);
   expect(readFileSync(join(out, file)).equals(readFileSync(cache))).toBe(true);
   expect(existsSync(join(out, "extra.js"))).toBe(false);
+});
+
+it("refuses to refresh or build from a linked cache directory", () => {
+  const source = join(root, "src/parser/languages");
+  const other = join(root, "other");
+  renameSync(source, other);
+  symlinkSync(other, source, "junction");
+  writeFileSync(join(other, file), "external");
+  expect(run().stderr).toContain("Invalid grammar directory");
+  expect(() => copyVerifiedGrammars(source, join(root, "out")))
+    .toThrow(new Error(`Invalid grammar source: ${source}`));
+  expect(readFileSync(join(other, file), "utf8")).toBe("external");
+});
+
+it("never writes the compiled grammars through an output directory link", () => {
+  const other = join(root, "other");
+  const out = join(root, "out");
+  mkdirSync(other);
+  writeFileSync(join(other, file), "external");
+  symlinkSync(other, out, "junction");
+  expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), out))
+    .toThrow(new Error(`Invalid grammar directory: ${out}`));
+  expect(readFileSync(join(other, file), "utf8")).toBe("external");
+});
+
+it("rejects a non-file cache entry before staging any output", () => {
+  rmSync(cache);
+  mkdirSync(cache);
+  expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), join(root, "out")))
+    .toThrow(new Error(`Expected a regular grammar file: ${file}`));
 });

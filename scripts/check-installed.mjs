@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -66,8 +67,24 @@ model Post {
   }
 }
 
+function checkFailedRepair() {
+  // With npm absent, a failed optional repair must leave the CLI installed
+  // and tell the user how to recover.
+  const result = spawnSync(process.execPath, [join(dist, "install-check.js")], {
+    cwd: dist, encoding: "utf8", timeout: 15_000,
+    env: { ...process.env, PATH: join(dist, "no-executables") },
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /local embeddings are unavailable/);
+  assert.match(result.stderr, /ONNXRUNTIME_NODE_INSTALL_CUDA=skip|install-check\.js/);
+  assert.doesNotMatch(result.stderr, /embeddings restored/);
+}
+
 if (mode !== "cpu") {
   await checkStdio();
   await checkIndex();
 }
 await checkLocalModel(dist, mode);
+if (mode === "minimal" && process.arch === "x64" && ["linux", "darwin"].includes(process.platform)) {
+  checkFailedRepair();
+}
