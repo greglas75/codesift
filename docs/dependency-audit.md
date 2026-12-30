@@ -1753,3 +1753,20 @@ Packed server passed with and without optional dependencies
 Z siedmiu pominiętych przypadków cztery wykonano w dodatkowych trybach. `CODESIFT_E2E_LOCAL=true npx --no-install vitest run --pool=forks tests/search/semantic.test.ts` dało 30/30, `CODESIFT_NATIVE=0 npx --no-install vitest run tests/storage/sqlite-fault-classification.test.ts` dało 7/7, a próba z `CODESIFT_NATIVE=1` objęła warunek z `tests/native/loader.test.ts:155`. Pozostałe trzy wymagają macOS (`tests/cli/daemon-token-transport.test.ts:200`), SQLite bez obsługi zapisu przez overlay (`tests/tools/worktree-seed.test.ts:649`) lub celowego nadpisania wzorca React (`tests/integration/react-tier5-baseline.test.ts:145–148`).
 
 **Granice weryfikacji.** W kontrolowanych instalacjach `npm install --os=<system> --cpu=<architektura> --ignore-scripts --include=optional` i `npm ci --prefix <dist>` sprawdzono nagłówki binariów dla macOS arm64 i x64, Linuksa glibc arm64 i x64 oraz Windows x64. Wszystkie pięć wariantów otrzymało właściwy moduł CodeSift, Parcel, `sharp` i zapasowy ONNX. W ONNX 1.31.1 zabrakło jedynie binariów Intel Mac. Testy wykonawcze odbyły się tylko na Linuksie x64. W `.github/workflows/test.yml:117–125,159–162` dodano kontrolę archiwum na Linuksie, macOS Apple Silicon, [macOS Intel](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) i Windows. `actionlint .github/workflows/test.yml` zakończył się kodem 0. Nie uruchamiano GitHub Actions, instalacji CUDA, konfiguracji klientów użytkownika ani publikacji. Brakuje danych o zewnętrznych skryptach czytających dawną ścieżkę `src/parser/languages`. Wynik 0 dotyczy znanych zgłoszeń w dniu pomiaru.
+
+### Kontrola po przeglądzie
+
+Poniższe odwołania dotyczą `aeed7260`. Liczby zależności z tabeli nie zmieniły się. Polecenie `git diff 78a724a3..aeed7260 -- package.json package-lock.json Cargo.lock` dało pusty wynik.
+
+- W `69149502` poprawiono dwa przypadki, w których samodzielna kontrola mogła uznać dane za poprawne. Nowy test starego parsera względem nowszego lockfile oraz test cyklu bez źródłowego ostrzeżenia w jednej z gałęzi raportu npm początkowo zawiodły. Po zmianie `scripts/check-package.mjs:13–80` wszystkie 25 testów pliku `tests/scripts/check-package.test.ts` przeszło. Testy rozróżniają też cykl prowadzący do rzeczywistego ostrzeżenia i błędny cykl bez takiej ścieżki.
+- W `1dea916f` dodano przypadki przekierowania odczytu i zapisu gramatyk przez dowiązania oraz symulację braku npm podczas naprawy. Próba z brakiem npm potwierdza ostrzeżenie i kod wyjścia 0, bez fałszywego potwierdzenia sukcesu (`scripts/check-installed.mjs:70–90`). Osobne wywołania Vitest dla `tests/scripts/download-wasm.test.ts` i `tests/search/install-check.test.ts` dały odpowiednio 10/10 i 16/16.
+- W `aeed7260` opisano ograniczenie trybu `--omit=optional`. W tej instalacji nie ma binariów obserwatora. Klient SDK v1 z osobnego projektu wykonał `index_folder` z `watch: false`, a następnie znalazł symbol przez `search_symbols`. Sprawdzono ponownie 60 narzędzi przez oba transporty i tę samą listę po restarcie HTTP. Domyślną wartość parametru i nową wskazówkę podaje `src/register-tool-groups/core/index.ts:38,51`.
+
+Końcowe wyniki `rt --full` po rozszerzeniu testów oraz `npm run check:package` w odrębnej instalacji z npm 12 były następujące.
+
+```text
+Test Files  569 passed (569)
+Tests       7517 passed | 7 skipped (7524)
+Production advisories: checkout=0 consumer=0
+Packed server passed with and without optional dependencies
+```
