@@ -393,11 +393,7 @@ fn symbols_by_rowid_in(
         let marks = vec!["?"; chunk.len()].join(",");
         let sql = format!("SELECT rowid AS _rid, {columns} FROM symbols WHERE rowid IN ({marks})");
         let mut stmt = conn.prepare(&sql)?;
-        let names: Vec<String> = stmt
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let col = |n: &str| names.iter().position(|c| c == n);
         let rid_col = col("_rid").expect("selected");
         let idx = ColumnIndex {
@@ -457,11 +453,7 @@ fn write_rows(
     repo: &str,
     out: &mut Chunks,
 ) -> Result<(i64, Option<i64>)> {
-    let names: Vec<String> = stmt
-        .column_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let col = |n: &str| names.iter().position(|c| c == n);
     let rid = col("_rid");
     let idx = ColumnIndex {
