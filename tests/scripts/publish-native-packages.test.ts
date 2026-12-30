@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 
 // Run the release command in a disposable checkout. PATH has only a fake npm. No client
 // credentials, network requests, or real registry writes are involved.
-type Scenario = "reject" | "missing" | "conflict" | "read-error" | "resume" | "bad-upload";
+type Scenario = "reject" | "missing" | "conflict" | "read-error" | "resume" | "bad-upload" | "lost-response";
 
 function publishWithFailure(failingTag: string, scenario: Scenario = "reject") {
   const root = mkdtempSync(join(tmpdir(), "cs-native-publish-"));
@@ -40,9 +40,10 @@ if (cmd === "pack") {
   fs.writeFileSync("core.tgz", "stub tarball");
   console.log(JSON.stringify([{ filename: "core.tgz", integrity: "sha512-example" }]));
 } else if (cmd === "publish") {
-  fs.writeFileSync(process.env.STATE + "/write", "attempted");
+  fs.appendFileSync(process.env.STATE + "/write", JSON.stringify({ name, target }) + "\\n");
   if (scenario === "reject") process.exit(1);
   fs.writeFileSync(stamp, "published");
+  if (scenario === "lost-response") process.exit(1);
 } else if (cmd === "view") {
   if (scenario === "read-error") {
     console.log(JSON.stringify({ error: { code: "ETIMEDOUT" } }));
@@ -61,9 +62,13 @@ if (cmd === "pack") {
     });
     expect(run.error).toBeUndefined();
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const writes = join(root, "write");
+    const uploads: { name: string; target: string }[] = existsSync(writes)
+      ? readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      : [];
     return {
       status: run.status, stderr: run.stderr, pins: manifest.optionalDependencies,
-      attemptedWrite: existsSync(join(root, "write")), uploaded: existsSync(join(root, "core-" + failingTag)),
+      uploads,
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -73,6 +78,7 @@ if (cmd === "pack") {
 it.each(["darwin-arm64", "linux-x64-gnu"])("blocks the main package when the registry rejected %s despite a present binary", (tag) => {
   const result = publishWithFailure(tag);
   expect(result.status).toBe(1);
+  expect(result.uploads).toContainEqual({ name: `@codesift/core-${tag}`, target: "core.tgz" });
   expect(result.stderr).toContain(tag);
   expect(result.pins).toEqual({ pg: "^8", "@codesift/core-removed": "1.0.0" });
 });
@@ -86,13 +92,18 @@ it("retains unrelated dependencies and only pins verified platforms when an opti
 it("checks every required build before the first irreversible upload", () => {
   const result = publishWithFailure("linux-x64-gnu", "missing");
   expect(result.status).toBe(1);
-  expect(result.attemptedWrite).toBe(false);
+  expect(result.stderr).toContain("Missing required native build for linux-x64-gnu");
+  expect(result.uploads).toEqual([]);
 });
 
-it.each(["read-error", "conflict"] as const)("does not publish over a required platform after a registry %s", (scenario) => {
+it.each([
+  ["read-error", "Cannot verify @codesift/core-darwin-arm64@1.2.3"],
+  ["conflict", "differs from the built package"],
+] as const)("does not publish over a required platform after a registry %s", (scenario, error) => {
   const result = publishWithFailure("darwin-arm64", scenario);
   expect(result.status).toBe(1);
-  expect(result.attemptedWrite).toBe(false);
+  expect(result.stderr).toContain(error);
+  expect(result.uploads).toEqual([]);
 });
 
 it("rejects a successful upload when the registry returns a different archive", () => {
@@ -104,6 +115,14 @@ it("rejects a successful upload when the registry returns a different archive", 
 it("reuses a matching native archive on retry without a second upload", () => {
   const result = publishWithFailure("darwin-arm64", "resume");
   expect(result.status).toBe(0);
-  expect(result.uploaded).toBe(false);
+  expect(result.uploads.map(({ name }) => name)).not.toContain("@codesift/core-darwin-arm64");
   expect(result.pins["@codesift/core-darwin-arm64"]).toBe("1.2.3");
+});
+
+it("recovers a write accepted by npm before the client lost its response", () => {
+  const result = publishWithFailure("linux-x64-gnu", "lost-response");
+  expect(result.status).toBe(0);
+  expect(result.uploads.filter(({ name }) => name === "@codesift/core-linux-x64-gnu"))
+    .toEqual([{ name: "@codesift/core-linux-x64-gnu", target: "core.tgz" }]);
+  expect(result.pins["@codesift/core-linux-x64-gnu"]).toBe("1.2.3");
 });

@@ -16,10 +16,20 @@ describe("release eligibility", () => {
   const pkg = { name: "codesift-mcp", version: "1.2.3" };
   const lock = { ...pkg, packages: { "": pkg } };
 
+  it("accepts a stable tag when the manifest and both lockfile versions agree", () => {
+    expect(() => checkVersion("v1.2.3", pkg, lock)).not.toThrow();
+  });
+
+  it("rejects prereleases even when all versions agree", () => {
+    const preview = { ...pkg, version: "1.2.3-rc.1" };
+    expect(() => checkVersion("v1.2.3-rc.1", preview, { ...preview, packages: { "": preview } })).toThrow(/stable/);
+  });
+
   it.each([
     ["v1.2.4", lock],
     ["v1.2.3", { ...lock, version: "1.2.2" }],
     ["v1.2.3", { ...lock, packages: { "": { ...pkg, version: "1.2.2" } } }],
+    ["v1.2.3", { ...pkg, packages: {} }],
   ] as const)("rejects inconsistent tag or lockfile versions (%#)", (tag, lockfile) => {
     expect(() => checkVersion(tag, pkg, lockfile)).toThrow(/version/i);
   });
@@ -37,6 +47,8 @@ describe("release eligibility", () => {
 
   it.each([
     ["missing", []],
+    ["duplicate", [gate, gate]],
+    ["incomplete", [{ ...gate, status: "in_progress" }]],
     ["skipped", [{ ...gate, conclusion: "skipped" }]],
     ["older attempt", [{ ...gate, run_attempt: 1 }]],
     ["another SHA", [{ ...gate, head_sha: "b".repeat(40) }]],

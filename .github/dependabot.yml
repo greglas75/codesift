@@ -21,6 +21,12 @@ updates:
       timezone: "Europe/Warsaw"
     commit-message:
       prefix: "chore"
+    # Grammar changes need matching WASM pins and parity checks.
+    groups:
+      tree-sitter:
+        patterns:
+          - "tree-sitter"
+          - "tree-sitter-*"
 
   # npm — single root entry. No workspaces here, one package-lock.json at the root.
   - package-ecosystem: "npm"
@@ -56,7 +62,7 @@ updates:
           - "@types/*"
     ignore:
       # web-tree-sitter majors change the WASM ABI: every grammar in
-      # scripts/download-wasm.ts has to be re-pinned and re-verified against the
+      # scripts/wasm-grammars.json has to be re-pinned and re-verified against the
       # new runtime, and src/parser/extractors/* walk the resulting node types.
       # That is a migration, not a bot bump — do it deliberately.
       - dependency-name: "web-tree-sitter"

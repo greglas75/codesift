@@ -24,12 +24,12 @@ it("allows an exact rerun to resume at smoke testing without republishing the ve
 });
 
 it.each([
-  ["another commit", { gitHead: "b".repeat(40) }],
-  ["another version", { version: "0.26.16" }],
-  ["missing macOS", { optionalDependencies: { "@codesift/core-linux-x64-gnu": version } }],
-  ["stale Linux", { optionalDependencies: { ...pins, "@codesift/core-linux-x64-gnu": "0.26.16" } }],
-])("rejects an existing candidate with %s", (_, patch) => {
-  expect(() => checkCandidate({ ...candidate, ...patch }, version, sha)).toThrow();
+  ["another commit", { gitHead: "b".repeat(40) }, /tagged commit/],
+  ["another version", { version: "0.26.16" }, /tagged commit/],
+  ["missing macOS", { optionalDependencies: { "@codesift/core-linux-x64-gnu": version } }, /darwin-arm64/],
+  ["stale Linux", { optionalDependencies: { ...pins, "@codesift/core-linux-x64-gnu": "0.26.16" } }, /linux-x64-gnu/],
+] as const)("rejects an existing candidate with %s", (_, patch, expected) => {
+  expect(() => checkCandidate({ ...candidate, ...patch }, version, sha)).toThrow(expected);
 });
 
 it("compares release numbers numerically and is idempotent after promotion", () => {
@@ -38,10 +38,10 @@ it("compares release numbers numerically and is idempotent after promotion", () 
 });
 
 it.each([
-  ["newer stable release", { latest: "0.27.0", candidate: version }],
-  ["replaced candidate", { latest: "0.26.16", candidate: "0.26.18" }],
-  ["unknown current version", { candidate: version }],
-  ["invalid current version", { latest: "invalid", candidate: version }],
-])("does not overwrite latest on retry with %s", (_, tags) => {
-  expect(() => promotionNeeded(version, tags)).toThrow();
+  ["newer stable release", { latest: "0.27.0", candidate: version }, /backwards/],
+  ["replaced candidate", { latest: "0.26.16", candidate: "0.26.18" }, /owns the candidate/],
+  ["unknown current version", { candidate: version }, /current stable npm version/],
+  ["invalid current version", { latest: "invalid", candidate: version }, /current stable npm version/],
+] as const)("does not overwrite latest on retry with %s", (_, tags, expected) => {
+  expect(() => promotionNeeded(version, tags)).toThrow(expected);
 });

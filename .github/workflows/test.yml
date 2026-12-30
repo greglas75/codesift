@@ -19,7 +19,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +65,26 @@ jobs:
             exit 1
           fi
           exit "$rc"
+
+      # Newer Node 22 builds and the native addon both provide a newer SQLite.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.16.0'
+          package-manager-cache: false
+      - name: Require the worktree fallback on older SQLite
+        env:
+          CODESIFT_NATIVE: "0"
+        run: |
+          result="$RUNNER_TEMP/worktree-seed.json"
+          npx --no-install vitest run tests/tools/worktree-seed.test.ts --reporter=default --reporter=json --outputFile.json="$result"
+          node --input-type=module - "$result" <<'NODE'
+          import { readFileSync } from "node:fs";
+          const results = JSON.parse(readFileSync(process.argv[2], "utf8")).testResults;
+          const title = "declines on a SQLite that cannot write through an overlay";
+          const checks = results.flatMap(file => file.assertionResults).filter(test => test.title === title);
+          if (checks.length !== 1 || checks[0].status !== "passed") throw new Error("SQLite fallback test did not run successfully");
+          console.log("Verified the worktree fallback on", process.version);
+          NODE
 
   # Build independently of the TypeScript fallback job and require the addon.
   native:

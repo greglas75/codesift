@@ -9,18 +9,23 @@ writes. The CLI, MCP server and native packages share one version.
 1. Run [test.yml](../.github/workflows/test.yml) on a PR. In the GitHub rules for `main`, require a
    pull request and the `ci-ok` check from GitHub Actions once that check exists. Verify on a PR
    that a missing or failed matrix job blocks the merge. This repository setting is separate from YAML.
-2. Keep [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) configured on all six
+2. Set up [GitHub tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+   for `v*` before releasing. Restrict creation to release maintainers and block updates and deletions.
+   The tag selects both the workflow and its verification script. The checks in that commit depend
+   on the repository enforcing who may create release tags.
+3. Keep [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) configured on all six
    packages for `greglas75/codesift` and the workflow filename `release.yml`. Leave the environment
    field blank. Allow `npm publish` for all six. For **codesift-mcp only**, also enable
    [Allow npm dist-tag](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing).
    That permission is independent of publishing. Without it the tested candidate will remain available
    by version and promotion will fail.
-3. Keep the OIDC jobs on GitHub-hosted runners. Their pinned npm CLI supports both operations.
+4. Keep the OIDC jobs on GitHub-hosted runners. Their pinned npm CLI supports both operations.
    No persistent npm token is required. Only `publish` and `promote` receive `id-token: write`.
 
 ## Release a stable version
 
-1. Start from a clean worktree based on `origin/main`. Run `npm version patch --no-git-tag-version`
+1. Start from a clean worktree based on `origin/main`. Check open PRs and Git tags for a conflicting
+   version. Run `npm version patch --no-git-tag-version`
    (or the minor or major equivalent) and update `CHANGELOG.md`. Commit `package.json`,
    `package-lock.json` and the changelog together. Check any user-facing documentation affected by
    the release. Submit a PR to `main`.

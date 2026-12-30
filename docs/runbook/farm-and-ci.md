@@ -3,7 +3,9 @@
 Use `rt` for the full Vitest run, `rt rust` for Cargo checks and `rt npm run lint` for Biome and
 TypeScript. The project manifest selects Node 24, full Git history and the debug native addon.
 The `test` workflow also runs the TypeScript fallback in a clean checkout and tests release builds
-of the addon on Linux, macOS and Windows. See [the release runbook](../release-native.md) for the
+of the addon on Linux, macOS and Windows. The Linux job also runs `tests/tools/worktree-seed.test.ts`
+on Node 22.16.0 with `CODESIFT_NATIVE=0`. It checks the test result explicitly because newer SQLite
+versions skip the case where a worktree must decline the overlay. See [the release runbook](../release-native.md) for the
 required status and npm distribution.
 
 The measurements below are historical notes from August 2026. Sections 2.4 and 3 reflect the

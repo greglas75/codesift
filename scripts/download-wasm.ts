@@ -7,7 +7,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,23 @@ interface Grammar {
 }
 
 function matches(file: string, digest: string): boolean {
-  return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === digest;
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() === true
+    && createHash("sha256").update(readFileSync(file)).digest("hex") === digest;
+}
+
+function replaceGrammars(target: string, verified: Map<string, string>): void {
+  mkdirSync(target, { recursive: true });
+  // Rename regular files into place. Copying over a symlink would write through it.
+  const staging = mkdtempSync(join(target, ".wasm-"));
+  try {
+    for (const [name, source] of verified) {
+      const staged = join(staging, name);
+      copyFileSync(source, staged);
+      renameSync(staged, join(target, name));
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 function install(prefix: string, packages: string[]): void {
@@ -60,15 +76,14 @@ export function ensureGrammars(
       }
     }
     // A bad download must not replace any known-good file on --force.
-    mkdirSync(target, { recursive: true });
-    for (const [name, source] of verified) copyFileSync(source, join(target, name));
+    replaceGrammars(target, verified);
   } finally {
     rmSync(prefix, { recursive: true, force: true });
   }
 }
 
 const script = fileURLToPath(import.meta.url);
-if (process.argv[1] === script) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === script) {
   const manifest = JSON.parse(readFileSync(join(dirname(script), "wasm-grammars.json"), "utf8")) as Grammar[];
   const target = join(dirname(script), "..", "src", "parser", "languages");
   ensureGrammars(target, manifest, install, process.argv.includes("--force"));
