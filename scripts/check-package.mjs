@@ -18,19 +18,31 @@ function advisories(report) {
     throw new Error("Incomplete npm audit report");
   }
   const result = new Map();
+  const affectedParents = new Map();
+  const explained = new Set();
   for (const [name, entry] of Object.entries(entries)) {
     if (!severities.has(entry?.severity) || !Array.isArray(entry.via) || !entry.via.length) {
       throw new Error("Invalid npm audit entry");
     }
     for (const issue of entry.via) {
-      if (typeof issue === "string" && Object.hasOwn(entries, issue)) continue;
+      if (typeof issue === "string" && Object.hasOwn(entries, issue)) {
+        if (!affectedParents.has(issue)) affectedParents.set(issue, []);
+        affectedParents.get(issue).push(name);
+        continue;
+      }
       if (!Number.isSafeInteger(issue?.source) || !severities.has(issue.severity)) {
         throw new Error("Invalid npm audit advisory");
       }
       result.set(`${name}#${issue.source}`, issue.severity);
+      explained.add(name);
     }
   }
-  if (Object.keys(entries).length && !result.size) throw new Error("No advisory in nonempty npm audit");
+  // A valid issue in one subtree cannot account for a disconnected cycle
+  // elsewhere. A Set iterator visits newly added parents just once.
+  for (const name of explained) {
+    for (const parent of affectedParents.get(name) ?? []) explained.add(parent);
+  }
+  if (explained.size !== Object.keys(entries).length) throw new Error("Unresolved npm audit references");
   return result;
 }
 
@@ -45,15 +57,27 @@ export function compareProductionAudits(repository, consumer) {
 }
 
 // npm audit of a consumer cannot see packages compiled into a JS file.
-export function checkBundledDependencies(report, inventory) {
-  if (!Array.isArray(inventory) || !inventory.length ||
-      inventory.some((pkg) => !pkg?.name || !pkg.version)) {
-    throw new Error("Invalid bundle inventory");
+export function checkBundledDependencies(report, inventory, packages) {
+  if (!Array.isArray(inventory) || !inventory.length) throw new Error("Invalid bundle inventory");
+  const versions = new Set(Object.entries(packages).map(([path, pkg]) =>
+    `${path.split("node_modules/").at(-1)}@${pkg.version}`));
+  const names = new Set();
+  for (const item of inventory) {
+    const { name, version } = item ?? {};
+    if (typeof name !== "string" || !name || typeof version !== "string" || !version) {
+      throw new Error("Invalid bundle inventory");
+    }
+    if (!versions.has(`${name}@${version}`)) throw new Error(`Stale bundle: ${name}@${version}. Run npm run build.`);
+    names.add(name);
   }
-  const names = new Set(inventory.map(({ name }) => name));
   for (const id of advisories(report).keys()) {
     if (names.has(id.split("#")[0])) throw new Error(`Advisory in bundled dependency: ${id}`);
   }
+}
+
+export function checkRepairAudit(report) {
+  const issues = [...advisories(report).keys()];
+  if (issues.length) throw new Error(`Advisories in CPU repair lock: ${issues.join(", ")}`);
 }
 
 function npm(cwd, command, ...args) {
@@ -116,11 +140,12 @@ function checkPackage() {
     checkBundledDependencies(
       npm(root, "audit", "--package-lock-only", "--include=dev", "--include=optional"),
       JSON.parse(readFileSync(inventory, "utf8")),
+      JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).packages,
     );
     const result = compareProductionAudits(audit(root), audit(dir));
     console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
     if (result.blocked.length) throw new Error(`New or serious consumer advisories: ${result.blocked.join(", ")}`);
-    if (advisories(audit(dist)).size) throw new Error("Advisories in the CPU repair lock");
+    checkRepairAudit(audit(dist));
     // Intel Macs need the postinstall repair even with all optional packages present.
     if (process.platform === "darwin" && process.arch === "x64") {
       runIsolated(dir, "repair", join(dist, "install-check.js"));
