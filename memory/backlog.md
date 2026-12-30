@@ -262,11 +262,11 @@ Pochodzenie każdego wpisu: niedokończone / niesprawdzone / pominięte świadom
 - **Dlaczego ważne:** bez niego instalacja na Linuksie po cichu gubi `@huggingface/transformers`.
 - **Następny krok:** ustawić `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` w `test.yml`, `release.yml` i `.tf.json`.
 
-## B-20261230-SEED-DECLINE-TEST-CI [P3] test odmowy kopiowania na starym SQLite może nie uruchamiać się w CI
+## B-20261230-SEED-DECLINE-TEST-CI [P3] test odmowy kopiowania na starym SQLite nie uruchamia się w CI
 - **Status:** otwarte. Pochodzenie: przeoczone (wyszło przy sprawdzaniu 30.12).
-- **Co:** test „declines on a SQLite that cannot write through an overlay" (`tests/tools/worktree-seed.test.ts`) rusza tylko z SQLite starszym niż 3.53 i bez dodatku w Ruście. Najnowszy Node 22 (22.24) ma 3.54 i go pomija. Ręcznie na farmie, Node 22.16.0 + `CODESIFT_NATIVE=0`: przechodzi.
+- **Co:** test „declines on a SQLite that cannot write through an overlay" (`tests/tools/worktree-seed.test.ts`) rusza tylko z SQLite starszym niż 3.53 i bez dodatku w Ruście. CI idzie tylko na Node 24 (`test.yml`), a najnowszy Node 22 (22.24) ma 3.54 i też go pomija. Ręcznie na farmie, Node 22.16.0 + `CODESIFT_NATIVE=0`: przechodzi.
 - **Dlaczego ważne:** użytkownicy starszego Node 22 idą tą ścieżką, a regresji nikt nie zobaczy.
-- **Następny krok:** sprawdzić w logu CI, na jakiej wersji Node 22 idzie macierz, i przypiąć jeden wariant do 22.16.0.
+- **Następny krok:** dodać w `test.yml` jeden krótki krok: ten plik testów na Node 22.16.0 z `CODESIFT_NATIVE=0`.
 
 ## B-20261230-SEED-GHOST-TEST-TIMEOUT [P3] test nieśledzonych plików dawcy raz przekroczył 15 s
 - **Status:** otwarte, przyczyna nieznana. Pochodzenie: niesprawdzone.
