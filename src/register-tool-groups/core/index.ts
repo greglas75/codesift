@@ -35,7 +35,7 @@ export const CORE_INDEX_TOOL_ENTRIES: ToolDefinitionEntry[] = [
         zJsonArray(z.string().trim().min(1)),
       ]).optional().describe("Repo-relative glob patterns or literal file/directory paths to include. Can be passed as JSON string."),
       max_files: z.number().int().positive().optional().describe("Cap on files indexed. Default 50000 (or CODESIFT_MAX_FILES env). Walker stops at this count and returns partial results — protects against OOM on huge repos. Use include_paths to scope instead of raising this for large vendored trees."),
-      watch: zBool().describe("Whether to set up a chokidar file watcher for incremental updates after indexing. Default true. Pass false for bulk/CI indexing scenarios — file watchers consume system file descriptors (1+ per repo on macOS FSEvents); indexing many repos with watchers active can exhaust the system file table (ENFILE)."),
+      watch: zBool().describe("Watch for incremental updates with @parcel/watcher. Default true. Pass false after npm install --omit=optional, which excludes the platform binary, or to conserve file descriptors during bulk indexing."),
     })),
     handler: async (args, progress) => {
       const { path, job_id: jobId, background } = args;
