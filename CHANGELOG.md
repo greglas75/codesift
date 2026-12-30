@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.26.15] — 2026-12-30
+
+No extractor changed: indexes refreshed for 0.26.13 stay valid.
+
+### Fixed
+
+- **A new worktree keeps the index copied for it when the source checkout holds many untracked files.** They were
+  left out of the copy and then still counted as differences, so the copy was thrown away and the worktree was
+  indexed in full.
+
 ## [0.26.14] — 2026-12-30
 
 No extractor changed: indexes refreshed for 0.26.13 stay valid.
