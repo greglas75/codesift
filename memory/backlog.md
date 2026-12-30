@@ -262,11 +262,11 @@ Pochodzenie każdego wpisu: niedokończone / niesprawdzone / pominięte świadom
 - **Dlaczego ważne:** bez niego instalacja na Linuksie po cichu gubi `@huggingface/transformers`.
 - **Następny krok:** ustawić `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` w `test.yml`, `release.yml` i `.tf.json`.
 
-## B-20261230-SEED-DECLINE-TEST-CI [P3] test odmowy kopiowania na starym SQLite nie uruchamia się w CI
+## B-20261230-SEED-DECLINE-TEST-CI [P3] test odmowy kopiowania na starym SQLite nie uruchamia się w CI -- IN-PR #202 @c3888cf
 - **Status:** otwarte. Pochodzenie: przeoczone (wyszło przy sprawdzaniu 30.12).
 - **Co:** test „declines on a SQLite that cannot write through an overlay" (`tests/tools/worktree-seed.test.ts`) rusza tylko z SQLite starszym niż 3.53 i bez dodatku w Ruście. CI idzie tylko na Node 24 (`test.yml`), a najnowszy Node 22 (22.24) ma 3.54 i też go pomija. Ręcznie na farmie, Node 22.16.0 + `CODESIFT_NATIVE=0`: przechodzi.
 - **Dlaczego ważne:** użytkownicy starszego Node 22 idą tą ścieżką, a regresji nikt nie zobaczy.
-- **Następny krok:** dodać w `test.yml` jeden krótki krok: ten plik testów na Node 22.16.0 z `CODESIFT_NATIVE=0`.
+- [PR #202](https://github.com/greglas75/codesift/pull/202) uruchamia ten plik na Node 22.16.0 z `CODESIFT_NATIVE=0` i wymaga zaliczenia wskazanego przypadku w raporcie Vitest. [Pierwsza próba](https://github.com/greglas75/codesift/actions/runs/52759524777) przeszła. Po scaleniu potwierdzić wynik na `main`.
 
 ## B-20261230-SEED-GHOST-TEST-TIMEOUT [P3] test nieśledzonych plików dawcy raz przekroczył 15 s
 - **Status:** otwarte, przyczyna nieznana. Pochodzenie: niesprawdzone.
