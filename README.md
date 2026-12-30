@@ -871,49 +871,26 @@ Kotlin support includes full tree-sitter parsing with a dedicated extractor for 
 
 ```bash
 git clone https://github.com/greglas75/codesift.git
-cd codesift-mcp
-npm install
+cd codesift
+npm ci
 npm run download-wasm   # Download tree-sitter WASM grammars
 npm run build           # TypeScript compilation
-npm test                # Run tests (Vitest, 2900+ tests)
+npm test                # Run the Vitest suite
 npm run test:coverage   # Coverage report
-npm run lint            # Type check (tsc --noEmit)
+npm run lint            # Biome and TypeScript checks
 ```
 
 ## Publishing a new version
 
-After making changes, follow these steps to publish to npm:
+Use the [release runbook](https://github.com/greglas75/codesift/blob/main/docs/release-native.md).
+Update the version and lockfile in a pull request. After merging, wait for the
+`ci-ok` check on the **merge commit** on `main`. Push only its matching `vX.Y.Z` tag.
+GitHub Actions builds and verifies the platform packages, publishes the main package
+under `candidate`, and moves `latest` after both native installation tests pass.
 
-```bash
-# 1. Ensure clean working tree
-git status              # No uncommitted changes
-
-# 2. Build and verify
-npm run build           # Must succeed with 0 errors
-npm test                # Must pass (flaky ast-query tests may fail in full suite — OK if they pass individually)
-
-# 3. Bump version (choose one)
-npm version patch       # 0.2.0 → 0.2.1 (bug fixes)
-npm version minor       # 0.2.0 → 0.3.0 (new features)
-npm version major       # 0.2.0 → 1.0.0 (breaking changes)
-# This creates a git commit + tag automatically
-
-# 4. Publish to npm
-npm publish --ignore-scripts
-# npm will open browser for WebAuthn/Keychain authentication
-# Press Enter, confirm in browser, done
-
-# 5. Push to GitHub (commit + tag)
-git push && git push --tags
-```
-
-### What gets published
-
-The `files` field in `package.json` controls what ships:
-- `dist/` — compiled JavaScript
-- `rules/` — platform-specific agent rules (codesift.md, codesift.mdc, codex.md, gemini.md)
-- `src/parser/languages/` — tree-sitter WASM grammars
-- `README.md`, `LICENSE`
+The npm package contains the compiled CLI and server, one copy of the WASM grammars
+in `dist/parser/languages`, setup rules and hooks, the postinstall entry point, and
+the README and license. Native binaries come from version-matched optional packages.
 
 ### After publishing
 
@@ -925,17 +902,6 @@ codesift setup all                 # Update rules files to latest version
 
 `codesift setup all` rewrites old `npx` / `dist/server.js` MCP entries to the
 current absolute `codesift-mcp` bin path.
-
-### Checklist before publishing
-
-- [ ] `npm run build` — 0 TypeScript errors
-- [ ] `npm test` — 2900+ tests pass
-- [ ] `rules/codesift.md` updated if hints or tools changed
-- [ ] `src/instructions.ts` updated if rules changed (compact version)
-- [ ] `README.md` updated if features added
-- [ ] `CLAUDE.md` updated if architecture changed
-- [ ] Version bumped via `npm version`
-- [ ] Changes committed and pushed to GitHub
 
 ## License
 

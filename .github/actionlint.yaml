@@ -1,0 +1,6 @@
+# GitHub supports a queue of pending releases. actionlint 1.7.12 only knows the
+# older concurrency keys. Remove this one diagnostic filter after rhysd/actionlint#654.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

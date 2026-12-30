@@ -1,309 +1,91 @@
 /**
- * Download tree-sitter WASM grammar files for web-tree-sitter.
+ * Install the parser grammars in scripts/wasm-grammars.json. The digests cover
+ * the exact bytes shipped in 0.26.16. Bump native grammar versions and verify
+ * extractor parity when updating the manifest (ADR-006).
  *
- * Installs each grammar's npm package into a temp directory, copies the
- * `.wasm` file to `src/parser/languages/`, then cleans up.
- *
- * Usage:
- *   npx tsx scripts/download-wasm.ts          # skip existing files
- *   npx tsx scripts/download-wasm.ts --force   # re-download all
+ * npm run download-wasm [-- --force]
  */
-
-import { execSync } from "node:child_process";
-import {
-  mkdirSync,
-  copyFileSync,
-  existsSync,
-  rmSync,
-  readdirSync,
-} from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-// ---------------------------------------------------------------------------
-// Paths
-// ---------------------------------------------------------------------------
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const projectRoot = join(__dirname, "..");
-const targetDir = join(projectRoot, "src", "parser", "languages");
-
-// ---------------------------------------------------------------------------
-// Grammar definitions
-// ---------------------------------------------------------------------------
-
-interface GrammarDef {
-  /** npm package name */
+interface Grammar {
   pkg: string;
-  /**
-   * Relative paths (from package root inside node_modules) to the .wasm files
-   * to copy. The last segment of each path is used as the output filename.
-   */
-  wasmPaths: string[];
+  files: Record<string, string>;
 }
 
-const GRAMMARS: GrammarDef[] = [
-  {
-    // Pinned to 0.23.2 — the version every shipped build has used (its .wasm is byte-identical to the
-    // one in src/parser/languages). Unpinned, a new release would change the trees web-tree-sitter
-    // builds while the Rust parser (ADR-006 stage 3, crate tree-sitter-typescript 0.23.2) kept the
-    // old ones, and the two extractors would silently disagree. Bump both together.
-    pkg: "tree-sitter-typescript@0.23.2",
-    wasmPaths: [
-      "tree-sitter-typescript.wasm",
-      "tree-sitter-tsx.wasm",
-    ],
-  },
-  {
-    // Pinned to 0.23.1 — ABI 14 compat with web-tree-sitter 0.24.x.
-    // tree-sitter-javascript 0.24+ requires ABI 15.
-    pkg: "tree-sitter-javascript@0.23.1",
-    wasmPaths: ["tree-sitter-javascript.wasm"],
-  },
-  {
-    // Pinned to 0.23.6 — ABI 14 compat with web-tree-sitter 0.24.x.
-    // tree-sitter-python 0.24+ requires ABI 15.
-    pkg: "tree-sitter-python@0.23.6",
-    wasmPaths: ["tree-sitter-python.wasm"],
-  },
-  {
-    pkg: "tree-sitter-go",
-    wasmPaths: ["tree-sitter-go.wasm"],
-  },
-  {
-    pkg: "tree-sitter-rust",
-    wasmPaths: ["tree-sitter-rust.wasm"],
-  },
-  {
-    pkg: "tree-sitter-java",
-    wasmPaths: ["tree-sitter-java.wasm"],
-  },
-  {
-    pkg: "tree-sitter-ruby",
-    wasmPaths: ["tree-sitter-ruby.wasm"],
-  },
-  {
-    // Pinned to 0.23.12 — ABI 14 compat with web-tree-sitter 0.24.x.
-    // tree-sitter-php 0.24+ requires ABI 15 (web-tree-sitter 0.25+).
-    pkg: "tree-sitter-php@0.23.12",
-    wasmPaths: ["tree-sitter-php.wasm", "tree-sitter-php_only.wasm"],
-  },
-  // tree-sitter-markdown ships NO prebuilt .wasm in any published package
-  // (raw `tree-sitter-markdown` needs a node-gyp build we skip; the scoped
-  // `@tree-sitter-grammars/tree-sitter-markdown` carries none either). It has
-  // never resolved here, so the grammar was already absent at runtime — its
-  // entry only made `download-wasm` exit 1 on every clean run. Re-add with a
-  // working prebuilt-wasm source if markdown tree-sitter support is needed.
-  {
-    pkg: "tree-sitter-css",
-    wasmPaths: ["tree-sitter-css.wasm"],
-  },
-  {
-    pkg: "tree-sitter-json",
-    wasmPaths: ["tree-sitter-json.wasm"],
-  },
-  {
-    pkg: "@tree-sitter-grammars/tree-sitter-kotlin",
-    wasmPaths: ["tree-sitter-kotlin.wasm"],
-  },
-];
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const force = process.argv.includes("--force");
-
-function log(msg: string): void {
-  process.stdout.write(msg);
+function matches(file: string, digest: string): boolean {
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() === true
+    && createHash("sha256").update(readFileSync(file)).digest("hex") === digest;
 }
 
-function logLine(msg: string): void {
-  console.log(msg);
-}
-
-/**
- * Recursively search for a file by name inside a directory tree.
- * Returns the first match or undefined.
- */
-function findFile(dir: string, fileName: string): string | undefined {
-  let entries: import("node:fs").Dirent[];
+function replaceGrammars(target: string, verified: Map<string, string>): void {
+  mkdirSync(target, { recursive: true });
+  // Rename regular files into place. Copying over a symlink would write through it.
+  const staging = mkdtempSync(join(target, ".wasm-"));
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return undefined;
-  }
-
-  for (const entry of entries) {
-    const fullPath = join(dir, entry.name);
-
-    if (entry.isFile() && entry.name === fileName) {
-      return fullPath;
-    }
-    if (entry.isDirectory() && entry.name !== ".git") {
-      const found = findFile(fullPath, fileName);
-      if (found) return found;
-    }
-  }
-
-  return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
-async function main(): Promise<void> {
-  logLine("tree-sitter WASM grammar downloader");
-  logLine("====================================\n");
-
-  // Ensure target directory exists
-  mkdirSync(targetDir, { recursive: true });
-
-  // Create temp working directory
-  const tmpDir = mkdtempSync(join(tmpdir(), "tree-sitter-wasm-"));
-  logLine(`Temp directory: ${tmpDir}\n`);
-
-  const results: { name: string; status: "downloaded" | "skipped" | "failed"; error?: string }[] = [];
-
-  try {
-    for (const grammar of GRAMMARS) {
-      const allExist =
-        !force &&
-        grammar.wasmPaths.every((wp) => {
-          const outName = wp.split("/").pop()!;
-          return existsSync(join(targetDir, outName));
-        });
-
-      if (allExist) {
-        const names = grammar.wasmPaths.map((wp) => wp.split("/").pop()).join(", ");
-        logLine(`Skipping ${grammar.pkg} (${names} already exists)`);
-        for (const wp of grammar.wasmPaths) {
-          results.push({ name: wp.split("/").pop()!, status: "skipped" });
-        }
-        continue;
-      }
-
-      log(`Downloading ${grammar.pkg}...`);
-
-      try {
-        // Install the package into temp dir. --ignore-scripts skips each
-        // grammar's node-gyp `rebuild` (it builds the native .node addon, which
-        // we don't need — the .wasm ships prebuilt in the package). Without it,
-        // a grammar whose native binding fails to compile on the host toolchain
-        // (e.g. `-fexceptions` on CI gcc) aborts the whole download.
-        execSync(`npm install --ignore-scripts --prefix "${tmpDir}" ${grammar.pkg}`, {
-          stdio: "pipe",
-          timeout: 120_000,
-        });
-
-        const pkgDir = join(tmpDir, "node_modules", grammar.pkg);
-
-        for (const wasmRelPath of grammar.wasmPaths) {
-          const outName = wasmRelPath.split("/").pop()!;
-
-          // Try direct path first
-          let srcPath = join(pkgDir, wasmRelPath);
-
-          // If not found at the direct path, search recursively
-          if (!existsSync(srcPath)) {
-            const found = findFile(pkgDir, outName);
-            if (found) {
-              srcPath = found;
-            }
-          }
-
-          // Also search the broader node_modules in case it's a transitive dep
-          if (!existsSync(srcPath)) {
-            const found = findFile(join(tmpDir, "node_modules"), outName);
-            if (found) {
-              srcPath = found;
-            }
-          }
-
-          if (!existsSync(srcPath)) {
-            logLine(` WARN: ${outName} not found in package`);
-            results.push({
-              name: outName,
-              status: "failed",
-              error: "WASM file not found in installed package",
-            });
-            continue;
-          }
-
-          copyFileSync(srcPath, join(targetDir, outName));
-          results.push({ name: outName, status: "downloaded" });
-        }
-
-        logLine(" done");
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        logLine(` FAILED`);
-        logLine(`  Error: ${message}`);
-        for (const wp of grammar.wasmPaths) {
-          results.push({
-            name: wp.split("/").pop()!,
-            status: "failed",
-            error: message,
-          });
-        }
-      }
+    for (const [name, source] of verified) {
+      const staged = join(staging, name);
+      copyFileSync(source, staged);
+      renameSync(staged, join(target, name));
     }
   } finally {
-    // Clean up temp directory
-    log("\nCleaning up temp directory...");
-    try {
-      rmSync(tmpDir, { recursive: true, force: true });
-      logLine(" done");
-    } catch {
-      logLine(` WARN: could not remove ${tmpDir}`);
-    }
+    rmSync(staging, { recursive: true, force: true });
   }
-
-  // Print summary
-  logLine("\n====================================");
-  logLine("Summary:\n");
-
-  const downloaded = results.filter((r) => r.status === "downloaded");
-  const skipped = results.filter((r) => r.status === "skipped");
-  const failed = results.filter((r) => r.status === "failed");
-
-  if (downloaded.length > 0) {
-    logLine(`  Downloaded (${downloaded.length}):`);
-    for (const r of downloaded) {
-      logLine(`    ${r.name}`);
-    }
-  }
-
-  if (skipped.length > 0) {
-    logLine(`  Skipped (${skipped.length}):`);
-    for (const r of skipped) {
-      logLine(`    ${r.name}`);
-    }
-  }
-
-  if (failed.length > 0) {
-    logLine(`  Failed (${failed.length}):`);
-    for (const r of failed) {
-      logLine(`    ${r.name}: ${r.error}`);
-    }
-  }
-
-  logLine(`\nTarget: ${targetDir}`);
-
-  if (failed.length > 0) {
-    logLine("\nSome grammars failed to download. You may need to build them manually.");
-    logLine("See: https://github.com/nicolo-ribaudo/tree-sitter-wasm-pack");
-    process.exit(1);
-  }
-
-  logLine("\nAll grammars ready.");
 }
 
-main().catch((err: unknown) => {
-  console.error("Fatal error:", err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+function install(prefix: string, packages: string[]): void {
+  // The npm packages ship prebuilt WASM. Their native build scripts and peer
+  // requirements for the Node binding are unrelated to these files.
+  const args = [
+    "install", "--prefix", prefix, "--ignore-scripts", "--legacy-peer-deps", "--no-audit", "--no-fund", ...packages,
+  ];
+  const npm = process.env["npm_execpath"];
+  if (npm) {
+    execFileSync(process.execPath, [npm, ...args], { timeout: 120_000, stdio: "inherit" });
+  } else {
+    execFileSync("npm", args, { timeout: 120_000, stdio: "inherit", shell: process.platform === "win32" });
+  }
+}
+
+export function ensureGrammars(
+  target: string,
+  grammars: Grammar[],
+  fetchPackages = install,
+  force = false,
+): void {
+  const needed = grammars.filter(({ files }) =>
+    force || Object.entries(files).some(([name, hash]) => !matches(join(target, name), hash)),
+  );
+  if (needed.length === 0) return;
+
+  const prefix = mkdtempSync(join(tmpdir(), "tree-sitter-wasm-"));
+  try {
+    fetchPackages(prefix, needed.map(({ pkg }) => pkg));
+    const verified = new Map<string, string>();
+    for (const { pkg, files } of needed) {
+      // npm installs @scope/name@version under @scope/name.
+      const dir = join(prefix, "node_modules", pkg.slice(0, pkg.lastIndexOf("@")));
+      for (const [name, hash] of Object.entries(files)) {
+        const source = join(dir, name);
+        if (!matches(source, hash)) throw new Error(`Missing or incorrect ${name} from ${pkg}`);
+        verified.set(name, source);
+      }
+    }
+    // A bad download must not replace any known-good file on --force.
+    replaceGrammars(target, verified);
+  } finally {
+    rmSync(prefix, { recursive: true, force: true });
+  }
+}
+
+const script = fileURLToPath(import.meta.url);
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === script) {
+  const manifest = JSON.parse(readFileSync(join(dirname(script), "wasm-grammars.json"), "utf8")) as Grammar[];
+  const target = join(dirname(script), "..", "src", "parser", "languages");
+  ensureGrammars(target, manifest, install, process.argv.includes("--force"));
+  console.log(`Verified ${manifest.reduce((total, grammar) => total + Object.keys(grammar.files).length, 0)} WASM grammars`);
+}

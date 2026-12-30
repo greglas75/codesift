@@ -143,16 +143,12 @@ H19 fires once per repo per session, only when a BARE name or an absolute path r
 
 ### Building and publishing a new version
 
-Release from a clean worktree off `origin/main`: `npm version` refuses while another session has uncommitted files
-in the shared checkout, and a release commit must never include them.
-```bash
-npm version patch --no-git-tag-version              # or minor / major; no commit, no tag
-git add package.json package-lock.json CHANGELOG.md # explicit paths only, never -A
-# commit → PR → merge, then tag the merge commit:
-git tag v<version> <merge-sha> && git push origin v<version>   # release.yml builds, tests and publishes to npm
-```
-Another session may take the number: check `git tag` and open PRs first. Deploying to our machines:
-`docs/engineering/daemon-operations.md`.
+Use [the release runbook](docs/release-native.md) from a clean worktree off `origin/main`.
+Check tags and open PRs for a conflicting version before you bump it.
+Commit the package version, lockfile and changelog together in a PR. After merging, wait for
+`ci-ok` on the exact `main` commit. Push only the matching version tag after owner confirmation.
+The release workflow verifies the main push and npm packages before promoting `candidate` to `latest`.
+For deployments to our machines, see [daemon operations](docs/engineering/daemon-operations.md).
 
 ### Installing (for users)
 ```bash
@@ -216,14 +212,8 @@ that imported `detectStack`, never called it, and grepped the source for a strin
 
 ## Tests run on the test farm — use `rt`, not a local runner
 
-This repo is wired to the shared test farm: primary host **waw-tf**
-(`100.88.49.119`, EPYC 9455, 96 threads, 125 GB), overflow shield-tf /
-staging-tf / translation-tf. **`burst-i9` and `burst-epyc` were switched off on
-2026-09-02 — do not probe `100.69.215.9`, never set `TF_HOST=i9-tf` (`rt` refuses
-it by name), and an "offline" i9 in `tailscale status` is not an outage.** The
-Mac runs 20-30 agent worktrees at once, so a local suite fights every other
-agent for the same cores. `rt` wraps whatever you were going to run and executes
-it on the farm, streaming the log back; the broker picks the host.
+Use the shared test farm for this repo. The `rt` broker selects the host.
+The Mac runs multiple worktrees, so a local suite competes with other sessions.
 
 ```sh
 rt                     # this repo's test command (from .tf.json), on the farm

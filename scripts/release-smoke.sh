@@ -1,57 +1,75 @@
 #!/usr/bin/env bash
-# Post-release smoke test: install a PUBLISHED codesift-mcp version the way a user does, then prove
-# the native core loads on this platform and a real index + search works with it REQUIRED.
-#
-# Why: 0.26.5–0.26.10 shipped with no darwin binary (the macOS runner label was retired and both
-# macOS jobs were cancelled in 1 s), publish went ahead by design, and nothing checked the installed
-# package. A daemon pinned to CODESIFT_NATIVE_STORE=1 then failed every tool call.
-#
-# Usage: scripts/release-smoke.sh <version>     (installs into a temp prefix, never globally)
+# Exercise an installed package in an isolated prefix. A release tarball must work
+# without the CodeSift addon. A registry candidate must load its native core.
+# Usage: scripts/release-smoke.sh <version> [local-package.tgz]
 set -euo pipefail
 
-VERSION="${1:?usage: release-smoke.sh <version>}"
+VERSION="${1:?usage: release-smoke.sh <version> [local-package.tgz]}"
+TARBALL="${2:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The registry can take a few minutes to serve a version it just accepted, and npm caches the
-# "no such version" packument for ~5 min — without --prefer-online every retry hit that cache
-# (0.26.11: ten retries over 5 min, all ETARGET, while the version was live).
-for attempt in $(seq 1 20); do
-  if npm install --prefer-online --prefix "$WORK/prefix" --ignore-scripts --no-audit --no-fund \
-       "codesift-mcp@$VERSION" >"$WORK/npm.log" 2>&1; then
-    break
-  fi
-  if [ "$attempt" -eq 20 ]; then
-    tail -20 "$WORK/npm.log" >&2
-    echo "FAIL: codesift-mcp@$VERSION did not install" >&2
-    exit 1
-  fi
-  sleep 30
-done
+export CODESIFT_DATA_DIR="$WORK/data" CODESIFT_DISABLE_LOCAL_EMBEDDINGS=1 CODESIFT_INDEX_EMBEDDINGS=0
+install_package() {
+  npm install --prefer-online --prefix "$WORK/prefix" --include=optional --ignore-scripts --no-audit --no-fund "$@"
+}
+
+if [ -n "$TARBALL" ]; then
+  export CODESIFT_NATIVE=0
+  # @parcel/watcher needs its own platform-specific optional dependency.
+  install_package "$(node -p 'require("node:path").resolve(process.argv[1])' -- "$TARBALL")"
+else
+  # Registry visibility can lag a successful upload. --prefer-online avoids
+  # repeating a cached "version not found" response (0.26.11).
+  export CODESIFT_NATIVE=1
+  for attempt in $(seq 1 20); do
+    if install_package "codesift-mcp@$VERSION" --json >"$WORK/npm.json" 2>"$WORK/npm.log"; then
+      break
+    else
+      code=$?
+    fi
+    if [ "$attempt" -eq 20 ]; then
+      reason="$(node -e '
+        try {
+          const { error } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+          if (/^E[A-Z0-9_]{2,30}$/.test(error?.code)) process.stdout.write(error.code);
+        } catch { process.exitCode = 0; }
+      ' "$WORK/npm.json")"
+      echo "FAIL: codesift-mcp@$VERSION did not install after $attempt attempts (npm exit $code ${reason:-unknown})" >&2
+      exit 1
+    fi
+    sleep 30
+  done
+fi
 
 PKG="$WORK/prefix/node_modules/codesift-mcp"
 BIN="$WORK/prefix/node_modules/.bin/codesift"
 
-# 1. The core loads from the installed package (not from a checkout's native/ dir).
-STATUS="$(node --input-type=module -e "
-  const { nativeStatus } = await import('$PKG/dist/native/index.js');
-  console.log(JSON.stringify(nativeStatus()));
-")"
-echo "native: $STATUS"
-node -e "const s = JSON.parse(process.argv[1]); if (!s.loaded) { console.error('FAIL: native core not loaded: ' + s.reason); process.exit(1); }" "$STATUS"
+# Check the actual installed manifest before invoking the CLI.
+node --input-type=module - "$PKG" "$VERSION" <<'NODE'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [, , dir, version] = process.argv;
+const pkg = JSON.parse(readFileSync(dir + "/package.json", "utf8"));
+if (pkg.name !== "codesift-mcp" || pkg.version !== version) throw new Error("Unexpected installed package");
+const { nativeStatus } = await import(pathToFileURL(dir + "/dist/native/index.js").href);
+const status = nativeStatus();
+if (status.loaded !== (process.env.CODESIFT_NATIVE === "1")) throw new Error("Unexpected native status: " + status.reason);
+NODE
 
-# No `timeout` here: macOS runners lack it; the CI job's timeout-minutes bounds a hang.
-# 2. A real index + search with the native core REQUIRED, so a fallback cannot hide a failure.
 REPO="$WORK/smoke-repo"
 mkdir -p "$REPO"
 printf 'export function releaseSmokeNeedle(): number {\n  return 42;\n}\n' >"$REPO/needle.ts"
-export CODESIFT_DATA_DIR="$WORK/data" CODESIFT_NATIVE=1 \
-  CODESIFT_DISABLE_LOCAL_EMBEDDINGS=1 CODESIFT_INDEX_EMBEDDINGS=0
-"$BIN" index "$REPO" --no-watch >"$WORK/index.log" 2>&1 || { tail -20 "$WORK/index.log" >&2; echo "FAIL: index" >&2; exit 1; }
-OUT="$("$BIN" search local/smoke-repo releaseSmokeNeedle 2>&1)" || { echo "$OUT" | tail -20 >&2; echo "FAIL: search" >&2; exit 1; }
-if ! printf '%s' "$OUT" | grep -q 'needle.ts'; then
-  echo "$OUT" | tail -20 >&2
-  echo "FAIL: search did not find the indexed symbol" >&2
-  exit 1
-fi
-echo "OK: codesift-mcp@$VERSION — native core loaded, index + search pass"
+"$BIN" index "$REPO" --no-watch >"$WORK/index.json"
+"$BIN" search local/smoke-repo releaseSmokeNeedle >"$WORK/search.json"
+node --input-type=module - "$WORK/search.json" <<'NODE'
+import { readFileSync } from "node:fs";
+const matches = JSON.parse(readFileSync(process.argv[2], "utf8"));
+if (!Array.isArray(matches) || !matches.some(hit =>
+  hit.file === "needle.ts" && hit.line === 1 && hit.content?.includes("function releaseSmokeNeedle(")
+)) {
+  console.error("FAIL: search did not find the indexed symbol");
+  process.exitCode = 1;
+}
+NODE
+echo "OK: codesift-mcp@$VERSION — CODESIFT_NATIVE=$CODESIFT_NATIVE, index + search pass"

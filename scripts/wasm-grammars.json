@@ -1,0 +1,70 @@
+[
+  {
+    "pkg": "tree-sitter-typescript@0.23.2",
+    "files": {
+      "tree-sitter-tsx.wasm": "79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8",
+      "tree-sitter-typescript.wasm": "778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d"
+    }
+  },
+  {
+    "pkg": "tree-sitter-javascript@0.23.1",
+    "files": {
+      "tree-sitter-javascript.wasm": "4a378293fe7853cbee2836023be072dafa0e53b3b5edb245920838ca834ed121"
+    }
+  },
+  {
+    "pkg": "tree-sitter-python@0.23.6",
+    "files": {
+      "tree-sitter-python.wasm": "8c93692fb368e288a5824cee55773c9b3602804f513bda48c97661e52e9c2da2"
+    }
+  },
+  {
+    "pkg": "tree-sitter-go@0.25.0",
+    "files": {
+      "tree-sitter-go.wasm": "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7"
+    }
+  },
+  {
+    "pkg": "tree-sitter-rust@0.24.0",
+    "files": {
+      "tree-sitter-rust.wasm": "f65f354215611fd94ad34134b3427eb3d58cbb745df7b6509ba722184db73d57"
+    }
+  },
+  {
+    "pkg": "tree-sitter-java@0.23.5",
+    "files": {
+      "tree-sitter-java.wasm": "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4"
+    }
+  },
+  {
+    "pkg": "tree-sitter-ruby@0.23.1",
+    "files": {
+      "tree-sitter-ruby.wasm": "09a96427d7c72f0613ed470cd9812223fc4a91d6a9c025c0235cc6bd59ff96f4"
+    }
+  },
+  {
+    "pkg": "tree-sitter-php@0.23.12",
+    "files": {
+      "tree-sitter-php_only.wasm": "83becd3933b9c35941a1d70f879b4282800e05b57a3802d6928d17f59b2fc537",
+      "tree-sitter-php.wasm": "8d8b317908c04064204afc1d3b0ff6e90be4360bb30dd421b2e5aa683da49684"
+    }
+  },
+  {
+    "pkg": "tree-sitter-css@0.25.0",
+    "files": {
+      "tree-sitter-css.wasm": "8a23977fe271357cce6f254ef88c9bebf3854602d8046605aef6a45c02135c59"
+    }
+  },
+  {
+    "pkg": "tree-sitter-json@0.24.8",
+    "files": {
+      "tree-sitter-json.wasm": "d2119fb98d5912719b13f9458574f8608d2d29dfbe45f6be1f860ea1fe2a2405"
+    }
+  },
+  {
+    "pkg": "@tree-sitter-grammars/tree-sitter-kotlin@1.1.0",
+    "files": {
+      "tree-sitter-kotlin.wasm": "7009d69453bc8735e438b2818a633efb21c88f99782769abba60dffedfab73f7"
+    }
+  }
+]

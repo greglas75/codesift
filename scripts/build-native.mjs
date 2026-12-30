@@ -73,7 +73,7 @@ function main() {
     process.exit(2);
   }
 
-  const args = ["build", "-p", "codesift-napi", ...(debug ? [] : ["--release"]), ...(target ? ["--target", target] : [])];
+  const args = ["build", "--locked", "-p", "codesift-napi", ...(debug ? [] : ["--release"]), ...(target ? ["--target", target] : [])];
   const r = spawnSync("cargo", args, { cwd: root, stdio: "inherit" });
   if (r.error) {
     console.error(`build-native: cannot run cargo (${r.error.message}) — install Rust 1.99.0, see rust-toolchain.toml`);
