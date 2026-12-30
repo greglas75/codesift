@@ -44,7 +44,7 @@ findings there; add a line here only when it changes what an agent must do.
 - Changed what an extractor emits → bump its `EXTRACTOR_VERSIONS` entry. Changed a cache format → bump its version.
 - A linked worktree has its own registry name (`local/<repo>@<worktree>`) and its index is an overlay on a shared
   read-only `base-<hash>.db`. Never write to a base. The overlay's triggers need SQLite 3.53+ (Node 24); test the
-  decline path on Node 22 when touching it.
+  decline path on Node 22.16 with `CODESIFT_NATIVE=0` when touching it (newer Node 22 skips that test).
 - The walker honours `.gitignore` (`CODESIFT_RESPECT_GITIGNORE=0` turns it off).
 - `index_folder` may return `status: "rejected_partial"`: the old index was kept. Read `reason` and `hint`.
 - Symbol ids are not unique. `getSymbol(s)` throw `AmbiguousSymbolIdError` (test with `isAmbiguousSymbolIdError`,
@@ -151,6 +151,8 @@ git add package.json package-lock.json CHANGELOG.md # explicit paths only, never
 # commit → PR → merge, then tag the merge commit:
 git tag v<version> <merge-sha> && git push origin v<version>   # release.yml builds, tests and publishes to npm
 ```
+Another session may take the number: check `git tag` and open PRs first. Deploying to our machines:
+`docs/engineering/daemon-operations.md`.
 
 ### Installing (for users)
 ```bash
