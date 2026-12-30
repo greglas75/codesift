@@ -29,7 +29,8 @@
     "test:coverage": "vitest run --coverage",
     "lint": "biome lint . && tsc --noEmit",
     "download-wasm": "tsx scripts/download-wasm.ts",
-    "prepublishOnly": "npm run build && npm test",
+    "check:package": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run build && npm test && npm run check:package",
     "postinstall": "node ./postinstall.mjs",
     "lint:fix": "biome lint --write . && tsc --noEmit"
   },

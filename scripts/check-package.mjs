@@ -1,0 +1,88 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const severities = new Set(["info", "low", "moderate", "high", "critical"]);
+
+// npm counts affected parents too. Compare the actual advisories, including
+// several on a single dependency, even when the total number has gone down.
+function advisories(report) {
+  const entries = report?.vulnerabilities;
+  if (report?.auditReportVersion !== 2 || report.error || !entries ||
+      typeof entries !== "object" || Array.isArray(entries) ||
+      Object.keys(entries).length !== report.metadata?.vulnerabilities?.total) {
+    throw new Error("Incomplete npm audit report");
+  }
+  const result = new Map();
+  for (const [name, entry] of Object.entries(entries)) {
+    if (!severities.has(entry?.severity) || !Array.isArray(entry.via) || !entry.via.length) {
+      throw new Error("Invalid npm audit entry");
+    }
+    for (const issue of entry.via) {
+      if (typeof issue === "string" && Object.hasOwn(entries, issue)) continue;
+      if (!Number.isSafeInteger(issue?.source) || !severities.has(issue.severity)) {
+        throw new Error("Invalid npm audit advisory");
+      }
+      result.set(`${name}#${issue.source}`, issue.severity);
+    }
+  }
+  if (Object.keys(entries).length && !result.size) throw new Error("No advisory in nonempty npm audit");
+  return result;
+}
+
+export function compareProductionAudits(repository, consumer) {
+  const current = advisories(repository);
+  const installed = advisories(consumer);
+  const blocked = [];
+  for (const [id, severity] of installed) {
+    if (!current.has(id) || severity === "high" || severity === "critical") blocked.push(id);
+  }
+  return { repository: current.size, consumer: installed.size, blocked: blocked.sort() };
+}
+
+function npm(cwd, command, ...args) {
+  const cli = process.env.npm_execpath;
+  if (!cli) throw new Error("Run via npm run check:package");
+  const result = spawnSync(process.execPath, [cli, command, ...args, "--json", "--ignore-scripts"], {
+    cwd, encoding: "utf8", timeout: 180_000, maxBuffer: 8 * 1024 * 1024,
+  });
+  // npm audit exits 1 for findings as well as some registry failures.
+  if (result.error || (result.status !== 0 && !(command === "audit" && result.status === 1))) {
+    throw new Error(`npm ${command} failed (${result.error?.code ?? result.signal ?? result.status})`);
+  }
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`npm ${command} did not return JSON`);
+  }
+}
+
+function audit(cwd) {
+  return npm(cwd, "audit", "--package-lock-only", "--omit=dev", "--include=optional");
+}
+
+function checkPackage() {
+  const dir = mkdtempSync(join(tmpdir(), "codesift-consumer-"));
+  try {
+    const [artifact] = npm(root, "pack", "--pack-destination", dir);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
+    npm(dir, "install", "--no-audit", "--no-fund", "--include=optional", join(dir, artifact.filename));
+    const result = compareProductionAudits(audit(root), audit(dir));
+    console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
+    if (result.blocked.length) throw new Error(`New or serious consumer advisories: ${result.blocked.join(", ")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    checkPackage();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
