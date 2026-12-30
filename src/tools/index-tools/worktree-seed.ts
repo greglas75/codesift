@@ -664,17 +664,32 @@ export async function catchUpSeededWorktree(
 
   for (const path of removed) changed.delete(path);
 
+  const { indexFile } = await import("./file-indexer.js");
+  const { loadIndexSummary, removeFileFromIndex } = await import("../../storage/index-store.js");
+  const { getRepo: readRepo } = await import("../../storage/registry.js");
+  const config = loadConfig();
+  const meta = await readRepo(config.registryPath, repoName);
+
+  // The ceiling weighs work, and dropping a path the seed does not hold is none: the copy already left
+  // out what this tree lacks (pruneFilesNotInWorktree). Counted, 7,224 untracked files of the rdesigner
+  // main checkout refused a finished copy at the SAME commit ("7357 files differ (> 3215)"), and the
+  // worktree paid a full index (2026-12-29).
+  if (meta && removed.size > 0) {
+    const summary = await loadIndexSummary(meta.index_path).catch((err: unknown) => {
+      console.error(`[codesift] ${repoName}: counting every removed path, the seeded file list could not be read (${err instanceof Error ? err.message : String(err)})`);
+      return null;
+    });
+    if (summary) {
+      const held = new Set(summary.files.map((f) => f.path));
+      for (const path of removed) if (!held.has(path)) removed.delete(path);
+    }
+  }
+
   const total = changed.size + removed.size;
   const ceiling = catchUpCeiling(seededFileCount);
   if (total > ceiling) {
     return { caught_up: false, reason: `${total} files differ (> ${ceiling})`, changed_total: total };
   }
-
-  const { indexFile } = await import("./file-indexer.js");
-  const { removeFileFromIndex } = await import("../../storage/index-store.js");
-  const { getRepo: readRepo } = await import("../../storage/registry.js");
-  const config = loadConfig();
-  const meta = await readRepo(config.registryPath, repoName);
 
   let updated = 0;
   const failed: string[] = [];
