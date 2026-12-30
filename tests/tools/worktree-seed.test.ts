@@ -511,12 +511,13 @@ describe("seedWorktreeIndexFromParent", () => {
     expect(existsSync(join(dataDir, "bbbbbbbbbbbb.index.db"))).toBe(false);
   });
 
-  itWithOverlay("drops the donor's untracked files from the seed during catch-up", async () => {
-    // The donor's index holds its working tree, not its commit: a file it has not committed was
-    // copied in, and no commit diff mentions it. Left alone it stays searchable here — a symbol for a
-    // file that does not exist in this tree.
-    writeFileSync(join(parentRoot, "src", "ghost.ts"), "export function ghost() {}\n");
-    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["src/ghost.ts", "ghost"]]);
+  // Bugs it catches: the donor's untracked files staying searchable here, since its index holds its
+  // working tree and no commit diff mentions them; and those files, already left out of the copy, still
+  // counting against the catch-up ceiling (100 for a tree this small), so the copy was thrown away.
+  itWithOverlay("drops the donor's untracked files, and keeps the copy however many there were", async () => {
+    const ghosts = Array.from({ length: 101 }, (_, i) => `src/ghost${i}.ts`);
+    for (const ghost of ghosts) writeFileSync(join(parentRoot, ghost), "export function ghost() {}\n");
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ...ghosts.map((g): [string, string] => [g, "ghost"])]);
     registry({
       [PARENT_NAME]: {
         name: PARENT_NAME, root: parentRoot,
@@ -531,11 +532,10 @@ describe("seedWorktreeIndexFromParent", () => {
 
     const { catchUpSeededWorktree } = await import("../../src/tools/index-tools/worktree-seed.js");
     const caught = await catchUpSeededWorktree(
-      worktreeRoot, WT_NAME, seed.seeded_at_commit ?? null, seed.files, seed.donor_root,
+      worktreeRoot, WT_NAME, seed.seeded_at_commit ?? null, seed.files, seed.donor_root, seed.revisit,
     );
 
-    expect(caught.caught_up).toBe(true);
-    expect(caught.removed).toBe(1);
+    expect(caught).toMatchObject({ caught_up: true, changed_total: 0 });
     const files = (await viewRows<{ file: string }>("SELECT DISTINCT file FROM symbols ORDER BY file")).map((r) => r.file);
     expect(files).toEqual(["src/a.ts"]);
   });
