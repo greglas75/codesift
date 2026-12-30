@@ -4,10 +4,16 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { checkLocalModel } from "./check-local-model.mjs";
 
 // Only the client runs from the checkout. The server must start even when
 // npm omitted every optional binary, including the file watcher.
 const dist = join(process.cwd(), "node_modules", "codesift-mcp", "dist");
+const mode = process.argv[2];
+if (mode === "cpu") {
+  await checkLocalModel(dist, mode);
+  process.exit(0);
+}
 const entry = join(dist, "server.js");
 const client = new Client({ name: "package-check", version: "1" });
 try {
@@ -46,3 +52,8 @@ assert.equal(schema.model_count, 2);
 assert.equal(schema.totals.fk_columns, 1);
 assert.equal(schema.totals.fk_with_index, 1);
 console.log("Packed Prisma parser found the indexed relation");
+// On Intel macOS the regular package has no native ONNX binary. The CPU
+// step checks the same installation after applying its compatibility lock.
+if (mode === "minimal" || process.platform !== "darwin" || process.arch !== "x64") {
+  await checkLocalModel(dist, mode);
+}

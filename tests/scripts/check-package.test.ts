@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkBundledDependencies, compareProductionAudits } from "../../scripts/check-package.mjs";
+import { checkBundledDependencies, compareProductionAudits, packedCli } from "../../scripts/check-package.mjs";
 
 function audit(name: string, sources: number[], severity = "moderate") {
   return {
@@ -17,6 +17,23 @@ const clean = {
   vulnerabilities: {},
   metadata: { vulnerabilities: { total: 0 } },
 };
+
+describe("npm pack receipts", () => {
+  const cli = { name: "codesift-mcp", filename: "codesift-mcp-1.0.0.tgz", files: [] };
+
+  it("identifies the same archive in the npm 11 array and npm 12 package map", () => {
+    expect(packedCli([cli]).filename).toBe(cli.filename);
+    expect(packedCli({ "codesift-mcp": cli }).filename).toBe(cli.filename);
+  });
+
+  it.each([
+    { receipt: [] },
+    { receipt: [cli, cli] },
+    { receipt: [{ ...cli, filename: "../codesift-mcp-1.0.0.tgz" }] },
+  ])("rejects an ambiguous or misplaced archive %j", ({ receipt }) => {
+    expect(() => packedCli(receipt)).toThrow(/tarball/);
+  });
+});
 
 describe("production advisories in a packed CLI", () => {
   it("blocks an advisory for code bundled from a build dependency", () => {

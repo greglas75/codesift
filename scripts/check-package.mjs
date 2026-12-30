@@ -76,36 +76,58 @@ function audit(cwd) {
   return npm(cwd, "audit", "--package-lock-only", "--omit=dev", "--include=optional");
 }
 
-function checkServer(cwd) {
-  const result = spawnSync(process.execPath, [join(root, "scripts/check-installed.mjs")], {
-    cwd, timeout: 90_000, stdio: "inherit",
+export function packedCli(report) {
+  // npm 11 returns an array. npm 12 keys the same records by package name.
+  const artifacts = Object.values(report ?? {});
+  const [artifact] = artifacts;
+  if (artifacts.length !== 1 || artifact?.name !== "codesift-mcp" ||
+      !/^codesift-mcp-[\w.+-]+\.tgz$/.test(artifact.filename) || !Array.isArray(artifact.files)) {
+    throw new Error("Expected one codesift-mcp tarball from npm pack");
+  }
+  return artifact;
+}
+
+function runIsolated(cwd, mode, entry = join(root, "scripts/check-installed.mjs")) {
+  const result = spawnSync(process.execPath, [entry, mode], {
+    cwd, timeout: mode === "repair" ? 350_000 : 90_000, stdio: "inherit",
     env: {
       PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, SystemRoot: process.env.SystemRoot,
+      npm_config_cache: process.env.npm_config_cache,
       DO_NOT_TRACK: "1", CODESIFT_DATA_DIR: join(cwd, ".data"), CODESIFT_NATIVE: "0",
       CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
     },
   });
-  if (result.status !== 0) throw new Error("Packed CLI failed the installation check");
+  if (result.status !== 0) throw new Error(`Packed CLI failed the ${mode} installation check`);
 }
 
 function checkPackage() {
   const dir = mkdtempSync(join(tmpdir(), "codesift-consumer-"));
   try {
-    const [artifact] = npm(root, "pack", "--pack-destination", dir);
+    const artifact = packedCli(npm(root, "pack", "--pack-destination", dir));
     writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
     npm(dir, "install", "--no-audit", "--no-fund", "--include=optional", join(dir, artifact.filename));
-    const inventory = join(dir, "node_modules/codesift-mcp/dist/tools/prisma-dependencies.json");
+    const dist = join(dir, "node_modules/codesift-mcp/dist");
+    const inventory = join(dist, "tools/prisma-dependencies.json");
     checkBundledDependencies(
       npm(root, "audit", "--package-lock-only", "--include=dev", "--include=optional"),
       JSON.parse(readFileSync(inventory, "utf8")),
     );
     const result = compareProductionAudits(audit(root), audit(dir));
     console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
-    checkServer(dir);
-    npm(dir, "ci", "--no-audit", "--no-fund", "--omit=optional");
-    checkServer(dir);
-    console.log("Packed server passed with and without optional dependencies");
     if (result.blocked.length) throw new Error(`New or serious consumer advisories: ${result.blocked.join(", ")}`);
+    if (advisories(audit(dist)).size) throw new Error("Advisories in the CPU repair lock");
+    runIsolated(dir, "full");
+    npm(dir, "ci", "--no-audit", "--no-fund", "--omit=optional");
+    runIsolated(dir, "minimal");
+    // Exercise the real postinstall repair on its supported targets. The other
+    // platforms still verify that the lock is complete and the model works.
+    if (process.arch === "x64" && ["linux", "darwin"].includes(process.platform)) {
+      runIsolated(dir, "repair", join(dist, "install-check.js"));
+    } else {
+      npm(dist, "ci", "--no-fund", "--no-audit", "--include=optional");
+    }
+    runIsolated(dir, "cpu");
+    console.log("Packed server passed with and without optional dependencies");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
