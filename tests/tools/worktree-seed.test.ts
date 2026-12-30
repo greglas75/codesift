@@ -540,6 +540,34 @@ describe("seedWorktreeIndexFromParent", () => {
     expect(files).toEqual(["src/a.ts"]);
   });
 
+  // Bug it catches: the catch-up skipping a removal it does have to make. The seed keeps a tracked file
+  // that is missing on disk, so only the catch-up can drop one deleted here and not committed.
+  itWithOverlay("drops a tracked file deleted in this tree", async () => {
+    writeFileSync(join(parentRoot, "src", "gone.ts"), "export function gone() {}\n");
+    git(["add", "-A"], parentRoot);
+    git(["commit", "-q", "-m", "gone"], parentRoot);
+    git(["merge", "-q", "--ff-only", "main"], worktreeRoot);
+    rmSync(join(worktreeRoot, "src", "gone.ts"));
+    makeParentIndex(join(dataDir, `${PARENT_HASH}.index.db`), [["src/a.ts", "a"], ["src/gone.ts", "gone"]]);
+    registry({
+      [PARENT_NAME]: {
+        name: PARENT_NAME, root: parentRoot,
+        index_path: join(dataDir, `${PARENT_HASH}.index.json`),
+        last_git_commit: git(["rev-parse", "HEAD"], parentRoot).trim(),
+      },
+    });
+
+    const seed = await seedWorktreeIndexFromParent(worktreeRoot, WT_NAME, WT_INDEX());
+    expect(seed.files).toBe(2);
+    const { catchUpSeededWorktree } = await import("../../src/tools/index-tools/worktree-seed.js");
+    const caught = await catchUpSeededWorktree(
+      worktreeRoot, WT_NAME, seed.seeded_at_commit ?? null, seed.files, seed.donor_root, seed.revisit,
+    );
+
+    expect(caught).toMatchObject({ caught_up: true, removed: 1 });
+    expect(await viewRows("SELECT file FROM symbols")).toEqual([{ file: "src/a.ts" }]);
+  });
+
   // Bug: without -z git QUOTES a path holding a space or a non-ASCII byte, so the donor's untracked
   // file matched nothing in this tree and its symbols stayed in the seeded index.
   itWithOverlay("drops a donor file whose name git would quote", async () => {

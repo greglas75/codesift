@@ -675,7 +675,10 @@ export async function catchUpSeededWorktree(
   // main checkout refused a finished copy at the SAME commit ("7357 files differ (> 3215)"), and the
   // worktree paid a full index (2026-12-29).
   if (meta && removed.size > 0) {
-    const summary = await loadIndexSummary(meta.index_path).catch(() => null);
+    const summary = await loadIndexSummary(meta.index_path).catch((err: unknown) => {
+      console.error(`[codesift] ${repoName}: counting every removed path, the seeded file list could not be read (${err instanceof Error ? err.message : String(err)})`);
+      return null;
+    });
     if (summary) {
       const held = new Set(summary.files.map((f) => f.path));
       for (const path of removed) if (!held.has(path)) removed.delete(path);
