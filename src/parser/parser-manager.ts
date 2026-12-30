@@ -42,7 +42,7 @@ const EXTENSION_MAP: Record<string, string> = {
   ".toml": "config",
   ".ini": "config",
   ".properties": "config",
-  // Kotlin is FULLY parsed: tree-sitter-kotlin.wasm ships in src/parser/languages/
+  // Kotlin is FULLY parsed: tree-sitter-kotlin.wasm ships in dist/parser/languages/
   // and extractors/kotlin.ts is a real extractor (classes incl. data/sealed/enum,
   // objects + companions, properties, extension + suspend functions, Kotest DSL,
   // KMP expect/actual, annotations). It sat under the "unparsed" heading below for

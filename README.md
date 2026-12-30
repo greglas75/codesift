@@ -657,7 +657,11 @@ Semantic search uses embeddings to answer concept queries like "how does authent
 
 ### Setup
 
-**Zero config** — semantic search works out of the box. CodeSift defaults to local on-device embeddings (`nomic-ai/nomic-embed-text-v1.5` via `@huggingface/transformers` v3, INT8 ONNX, ~140MB downloaded on first use, cached after). No API key, no internet after first run, no data leaves your machine. The provider applies the model's task-aware prefixes (`search_document:` / `search_query:`) automatically, so retrieval quality matches remote providers.
+CodeSift defaults to local embeddings with `nomic-ai/nomic-embed-text-v1.5` via `@huggingface/transformers` v4. The first run downloads and caches about 140 MB of INT8 ONNX weights. Inference runs on your machine and uses the model's `search_document:` and `search_query:` prefixes.
+
+Local models require optional dependencies. On Linux x64, `ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install -g codesift-mcp` skips the optional GPU download. On Intel Macs, the current upstream ONNX package lacks the Intel binary. CodeSift's postinstall can install a compatible CPU runtime from the lockfile under `dist/`. It also retries a missing runtime on Linux x64. The repair disables dependency scripts and respects `--omit=optional`.
+
+If you installed globally with lifecycle scripts disabled and need the CPU repair, run `node "$(npm root -g)/codesift-mcp/dist/install-check.js"`. Local project installs use `node node_modules/codesift-mcp/dist/install-check.js`.
 
 To opt into a remote provider for higher quality, set **one** of these:
 
@@ -872,47 +876,39 @@ Kotlin support includes full tree-sitter parsing with a dedicated extractor for 
 ```bash
 git clone https://github.com/greglas75/codesift.git
 cd codesift-mcp
-npm install
-npm run download-wasm   # Download tree-sitter WASM grammars
-npm run build           # TypeScript compilation
-npm test                # Run tests (Vitest, 2900+ tests)
+npm ci
+npm run download-wasm   # Verify or download the pinned tree-sitter grammars
+npm run build           # Compile and prepare the CLI distribution
+npm test                # Run the Vitest suite
 npm run test:coverage   # Coverage report
 npm run lint            # Type check (tsc --noEmit)
 ```
 
 ## Publishing a new version
 
-After making changes, follow these steps to publish to npm:
+Run the release checks from a clean checkout before preparing a version tag.
 
 ```bash
-# 1. Ensure clean working tree
-git status              # No uncommitted changes
-
-# 2. Build and verify
-npm run build           # Must succeed with 0 errors
-npm test                # Must pass (flaky ast-query tests may fail in full suite — OK if they pass individually)
-
-# 3. Bump version (choose one)
-npm version patch       # 0.2.0 → 0.2.1 (bug fixes)
-npm version minor       # 0.2.0 → 0.3.0 (new features)
-npm version major       # 0.2.0 → 1.0.0 (breaking changes)
-# This creates a git commit + tag automatically
-
-# 4. Publish to npm
-npm publish --ignore-scripts
-# npm will open browser for WebAuthn/Keychain authentication
-# Press Enter, confirm in browser, done
-
-# 5. Push to GitHub (commit + tag)
-git push && git push --tags
+git status
+npm ci
+npm run download-wasm
+npm run build
+npm test
+npm run check:package
 ```
+
+`check:package` uses the npm registry to install the local tarball in a temporary project and audit its dependencies. It starts the packed server with and without optional packages, parses fixtures, and runs an offline model. It does not publish anything.
+
+Use `npm version patch`, `minor` or `major` for the intended version bump. The [release workflow](.github/workflows/release.yml) runs on a `v*` tag. It publishes the platform packages first and repeats the checks through `prepublishOnly` for the main CLI. See [the release guide](docs/release-native.md) for trusted publishing and verification.
 
 ### What gets published
 
-The `files` field in `package.json` controls what ships:
-- `dist/` — compiled JavaScript
+The `files` field in `package.json` controls the distribution.
+
+- `dist/` — compiled JavaScript, the bundled Prisma parser and its dependency notices, and the CPU repair manifest and lock
+- `dist/parser/languages/` — the only published copy of the tree-sitter grammars. Source checkouts keep their build inputs in `src/parser/languages/`.
 - `rules/` — platform-specific agent rules (codesift.md, codesift.mdc, codex.md, gemini.md)
-- `src/parser/languages/` — tree-sitter WASM grammars
+- `hooks/` and `postinstall.mjs` — host integrations and installation entry point
 - `README.md`, `LICENSE`
 
 ### After publishing
@@ -929,7 +925,7 @@ current absolute `codesift-mcp` bin path.
 ### Checklist before publishing
 
 - [ ] `npm run build` — 0 TypeScript errors
-- [ ] `npm test` — 2900+ tests pass
+- [ ] `npm test` and `npm run check:package` pass
 - [ ] `rules/codesift.md` updated if hints or tools changed
 - [ ] `src/instructions.ts` updated if rules changed (compact version)
 - [ ] `README.md` updated if features added

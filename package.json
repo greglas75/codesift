@@ -15,7 +15,6 @@
     "postinstall.mjs",
     "rules",
     "hooks",
-    "src/parser/languages",
     "README.md",
     "LICENSE"
   ],

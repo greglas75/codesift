@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkGrammarPaths } from "./check-grammars.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const severities = new Set(["info", "low", "moderate", "high", "critical"]);
@@ -97,13 +98,17 @@ function runIsolated(cwd, mode, entry = join(root, "scripts/check-installed.mjs"
       CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
     },
   });
-  if (result.status !== 0) throw new Error(`Packed CLI failed the ${mode} installation check`);
+  if (result.status !== 0) {
+    const reason = result.error?.code ?? result.signal ?? result.status;
+    throw new Error(`Packed CLI failed the ${mode} installation check (${reason})`);
+  }
 }
 
 function checkPackage() {
   const dir = mkdtempSync(join(tmpdir(), "codesift-consumer-"));
   try {
     const artifact = packedCli(npm(root, "pack", "--pack-destination", dir));
+    checkGrammarPaths(artifact.files);
     writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
     npm(dir, "install", "--no-audit", "--no-fund", "--include=optional", join(dir, artifact.filename));
     const dist = join(dir, "node_modules/codesift-mcp/dist");
@@ -116,6 +121,10 @@ function checkPackage() {
     console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
     if (result.blocked.length) throw new Error(`New or serious consumer advisories: ${result.blocked.join(", ")}`);
     if (advisories(audit(dist)).size) throw new Error("Advisories in the CPU repair lock");
+    // Intel Macs need the postinstall repair even with all optional packages present.
+    if (process.platform === "darwin" && process.arch === "x64") {
+      runIsolated(dir, "repair", join(dist, "install-check.js"));
+    }
     runIsolated(dir, "full");
     npm(dir, "ci", "--no-audit", "--no-fund", "--omit=optional");
     runIsolated(dir, "minimal");
