@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+## [0.26.14] — 2026-12-30
+
+No extractor changed: indexes refreshed for 0.26.13 stay valid.
+
+### Fixed (data loss and wrong files)
+
+- **`generate_wiki` no longer deletes your own Markdown files.** With `output_dir: "docs"` it removed every `.md` in
+  the top level of that directory that it had not generated. It now removes only pages listed in its previous
+  manifest, and refuses a directory or page that a symlink takes outside the repository. A file with a page's
+  name, such as `index.md`, is still overwritten (#184).
+- `consolidate_memories` and `generate_claude_md` write only inside the project (#181).
+- `prune` keeps the index of a repository on a volume that is not mounted under `/Volumes`, `/mnt` or `/media`, and
+  keeps the newest of several databases for one repository (#180).
+
+### Fixed (shared daemon and stdio)
+
+- **Answers are kept apart by the caller's directory.** Two projects calling a tool at once without naming a
+  repository could get each other's answer (#179).
+- A `?cwd=` that no longer exists is never replaced by a guess: the daemon asks the client for its workspace root
+  or refuses with a reason. `setup claude --http` pins the main checkout, not a linked worktree (#177).
+- SIGTERM lets running calls finish for up to 5 seconds. A shutdown that is cut off is logged and exits 1 (#177, #181).
+- **A stdio server no longer runs out of heap because of its caches.** They were sized by RAM alone; caches kept in
+  the heap are now also limited by the heap size (#186).
+- A process that has run a local ONNX model no longer aborts with code 134 when its client disconnects (#186).
+
+### Fixed (search and analysis)
+
+- Conversation search no longer ranks vectors made by another embedding model. Run `index_conversations` to rebuild
+  them; text search works meanwhile (#185).
+- The opt-in static models `potion-code-16M` and `potion-base-8M` work. Their stored vectors are rebuilt at the next
+  index with embeddings on (#183).
+- `trace_route` follows prefixes given where a FastAPI router or Flask blueprint is mounted, across files (#175).
+- `trace_route` and the OpenAPI export read more NestJS and Spring forms: constant and array paths, `@All`,
+  `@Head`, `@Options`, `[Dto]` responses. A path that cannot be read is listed in `errors` (#174).
+- Cached git analyses notice a commit in a repository without reflogs (#178).
+
+### Added
+
+- `codesift doctor` lists client entries whose directory is gone or unusable (#177).
+- `match_group_contracts` finds `ky` calls (#182).
+- `HF_ENDPOINT` selects an HTTPS mirror for static model files (#182).
+
 ## [0.26.13] — 2026-12-28
 
 **Existing indexes must be refreshed once after this upgrade** (extractors `typescript` 3.1.0, `javascript` 1.1.0,
