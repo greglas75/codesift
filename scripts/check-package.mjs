@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,18 @@ export function compareProductionAudits(repository, consumer) {
   return { repository: current.size, consumer: installed.size, blocked: blocked.sort() };
 }
 
+// npm audit of a consumer cannot see packages compiled into a JS file.
+export function checkBundledDependencies(report, inventory) {
+  if (!Array.isArray(inventory) || !inventory.length ||
+      inventory.some((pkg) => !pkg?.name || !pkg.version)) {
+    throw new Error("Invalid bundle inventory");
+  }
+  const names = new Set(inventory.map(({ name }) => name));
+  for (const id of advisories(report).keys()) {
+    if (names.has(id.split("#")[0])) throw new Error(`Advisory in bundled dependency: ${id}`);
+  }
+}
+
 function npm(cwd, command, ...args) {
   const cli = process.env.npm_execpath;
   if (!cli) throw new Error("Run via npm run check:package");
@@ -73,7 +85,7 @@ function checkServer(cwd) {
       CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
     },
   });
-  if (result.status !== 0) throw new Error("Packed server failed to list tools over stdio");
+  if (result.status !== 0) throw new Error("Packed CLI failed the installation check");
 }
 
 function checkPackage() {
@@ -82,6 +94,11 @@ function checkPackage() {
     const [artifact] = npm(root, "pack", "--pack-destination", dir);
     writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
     npm(dir, "install", "--no-audit", "--no-fund", "--include=optional", join(dir, artifact.filename));
+    const inventory = join(dir, "node_modules/codesift-mcp/dist/tools/prisma-dependencies.json");
+    checkBundledDependencies(
+      npm(root, "audit", "--package-lock-only", "--include=dev", "--include=optional"),
+      JSON.parse(readFileSync(inventory, "utf8")),
+    );
     const result = compareProductionAudits(audit(root), audit(dir));
     console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
     checkServer(dir);

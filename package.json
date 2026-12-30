@@ -20,7 +20,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc && cp -r src/parser/languages dist/parser/ && chmod +x dist/cli.js dist/server.js && node scripts/restart-daemon-after-build.mjs",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node scripts/bundle-prisma.mjs && cp -r src/parser/languages dist/parser/ && chmod +x dist/cli.js dist/server.js && node scripts/restart-daemon-after-build.mjs",
     "build:native": "node scripts/build-native.mjs",
     "dev": "tsx src/server.ts",
     "start": "node dist/server.js",
@@ -38,7 +38,6 @@
     "@manypkg/get-packages": "^3.1.0",
     "@modelcontextprotocol/node": "^2.1.1",
     "@modelcontextprotocol/server": "^2.3.1",
-    "@mrleebo/prisma-ast": "^0.15.0",
     "@parcel/watcher": "^2.6.0",
     "@sanity-labs/secret-scan": "^1.1.0",
     "get-tsconfig": "^4.14.0",
@@ -58,10 +57,12 @@
   "devDependencies": {
     "@biomejs/biome": "^2.5.7",
     "@modelcontextprotocol/sdk": "^1.0.0",
+    "@mrleebo/prisma-ast": "^0.15.0",
     "@types/node": "^26.6.5",
     "@types/picomatch": "^4.0.2",
     "@vitest/coverage-v8": "^5.0.3",
     "ajv": "^8.20.0",
+    "esbuild": "0.28.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"

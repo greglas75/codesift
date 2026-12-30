@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareProductionAudits } from "../../scripts/check-package.mjs";
+import { checkBundledDependencies, compareProductionAudits } from "../../scripts/check-package.mjs";
 
 function audit(name: string, sources: number[], severity = "moderate") {
   return {
@@ -19,6 +19,16 @@ const clean = {
 };
 
 describe("production advisories in a packed CLI", () => {
+  it("blocks an advisory for code bundled from a build dependency", () => {
+    const bundled = [{ name: "lodash-es", version: "4.18.1" }];
+    expect(() => checkBundledDependencies(audit("lodash-es", [22]), bundled)).toThrow(/lodash-es#22/);
+    expect(() => checkBundledDependencies(audit("test-only", [23]), bundled)).not.toThrow();
+  });
+
+  it("refuses to treat a missing bundle inventory as a clean audit", () => {
+    expect(() => checkBundledDependencies(clean, [])).toThrow(/inventory/);
+  });
+
   it("catches a new advisory even when the consumer reports fewer issues than the checkout", () => {
     expect(compareProductionAudits(audit("tar", [1, 2, 3]), audit("tar", [1, 4]))).toEqual({
       repository: 3,
