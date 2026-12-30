@@ -9,6 +9,11 @@ export const LLM_TIMEOUT_MS = 30_000;
 export const LLM_MAX_RETRIES = 2;
 export const DEFAULT_MAX_COST_USD = 2.0;
 
+// npm may skip an optional SDK (e.g. openai on Node 20). A string-typed
+// specifier keeps tsc from requiring it before a provider is selected.
+const ANTHROPIC_SDK: string = "@anthropic-ai/sdk";
+const OPENAI_SDK: string = "openai";
+
 export const MODEL_PRICING: Record<string, { input: number; output: number }> =
   {
     "claude-opus-4-7": { input: 15.0, output: 75.0 },
@@ -121,7 +126,7 @@ async function withJsonRetry(
 export class AnthropicJournalProvider implements JournalLlmProvider {
   constructor(private readonly apiKey?: string) {}
   async generate(prompt: string, opts: GenerateOptions): Promise<LlmResult> {
-    const mod = (await import("@anthropic-ai/sdk")) as {
+    const mod = (await import(ANTHROPIC_SDK)) as {
       default: new (cfg: { apiKey?: string | undefined }) => {
         messages: { create: (req: unknown) => Promise<{
           content: Array<{ type: string; text: string }>;
@@ -153,7 +158,7 @@ export class AnthropicJournalProvider implements JournalLlmProvider {
 export class OpenAiJournalProvider implements JournalLlmProvider {
   constructor(private readonly apiKey?: string) {}
   async generate(prompt: string, opts: GenerateOptions): Promise<LlmResult> {
-    const mod = (await import("openai")) as {
+    const mod = (await import(OPENAI_SDK)) as {
       default: new (cfg: { apiKey?: string | undefined }) => {
         chat: { completions: { create: (req: unknown) => Promise<{
           choices: Array<{ message: { content: string | null } }>;
