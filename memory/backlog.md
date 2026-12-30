@@ -166,3 +166,115 @@ lifecycle id pairing, a cross-root cap on concurrent index children. What follow
 - Source: tgm-survey-platform architecture review 2026-11-21 (Codex lanes).
 
 <!-- 2026-12-08 tgm-survey-platform session: stale ?cwd= in ~/.claude.json -->
+
+# Handover 2026-12-30: indeksowanie nowych worktree (0.26.13, 0.26.15, 0.26.16) i demon na ryzen-dev
+
+Pochodzenie każdego wpisu: niedokończone / niesprawdzone / pominięte świadomie / przeoczone / poza tematem / pomysł.
+
+## B-20261230-DAEMON-MEM-GUARD-LOOP [P1] demon na ryzen-dev jest restartowany co ok. 20 minut
+- **Status:** otwarte. Pochodzenie: poza tematem (zauważone przy wdrożeniu 0.26.16). Czeka na: decyzję właściciela o limicie strażnika.
+- **Co:** `codesift-restart.timer` (co 10 min) restartuje demona, gdy w dwóch kolejnych kontrolach zajmuje ponad 8 GB. Restartów: 59 (28.12), 63 (29.12), 42 (30.12 do 14:24), potem jeszcze 14 do 19:20 na 0.26.16. Szczyty 21–70 GB. Przed restartem wersji `/health` nie odpowiedział przez 30 s, a 30 wywołań było w toku.
+- **Dlaczego ważne:** każdy restart przerywa trwające wywołania. Agenci widzą to jako limit czasu lub zerwane połączenie.
+- **Co już wiadomo:** domyślne budżety cache są na tym hoście większe niż limit strażnika: graf wywołań i wektory mają po RAM/32, czyli ok. 6 GB (`src/config.ts`, `callGraphCacheBudgetBytes`, `vectorCacheBudgetBytes`). Próbka 30.12 19:43: RSS 19,6 GB, `native_call_graph` 4 wpisy = 6,1 GB, sterta 5–6 GB. Reszta (ok. 8 GB) niewyjaśniona. Demon z samym indeksem tekstowym rdesignera zajmuje 2,1 GB.
+- **Następny krok:** (1) uzgodnić limit strażnika z sumą budżetów: na próbę `CODESIFT_MAX_CALL_GRAPH_CACHE_MB` w środowisku demona albo wyższy limit; (2) znaleźć niewyjaśnioną część, próbkując `/health` → `caches` i RSS podczas `search_patterns`, `analyze_complexity` i `impact_analysis` na kopii indeksu.
+
+## B-20261230-SEARCH-PATTERNS-WHOLE-REPO [P2] `search_patterns` na dużym repo trwa do 9,5 minuty
+- **Status:** otwarte, przyczyna niezbadana. Pochodzenie: poza tematem.
+- **Co:** ryzen-dev, 30.12 19:15–19:45: 19 wywołań, łącznie 4000 s, najdłuższe 570 s, 5 błędów. Wcześniej tego dnia do 573 s. `audit_scan` do 570 s, `analyze_complexity` do 662 s.
+- **Dlaczego ważne:** wywołania kończą się tuż przed limitem 600 s i często giną przy restarcie z B-20261230-DAEMON-MEM-GUARD-LOOP.
+- **Następny krok:** odczytać z `usage.jsonl` zakres tych wywołań (`file_pattern` czy całe repo) i zmierzyć jedno na kopii indeksu, bez obciążenia.
+
+## B-20261230-DAEMON-KEY-ROTATION [P1] wymiana klucza dostawcy embeddingów w konfiguracji demonów
+- **Status:** odłożone przez właściciela 30.12 („potem"). Pochodzenie: niedokończone. Czeka na: właściciela (nowy klucz).
+- **Następny krok:** gdy właściciel potwierdzi, że nowy klucz jest zapisany na obu maszynach: wpisać go do konfiguracji demona na Macu bez wypisywania, zrestartować oba demony, sprawdzić embeddingi, dopiero wtedy usunąć stary. Szczegóły są w lokalnej pamięci projektu (`openrouter-key-rotation-pending`), nie tutaj, bo repo jest publiczne.
+
+## B-20261230-KEY-FROM-FILE [P2] demon powinien czytać klucz API z pliku, nie z definicji usługi
+- **Status:** otwarte. Pochodzenie: pomysł.
+- **Co:** `src/config.ts` przyjmuje klucze tylko ze zmiennych środowiskowych, więc na macOS klucz leży jawnie w plist usługi i w każdej jej kopii zapasowej. Wypisanie konfiguracji demona wypisuje też klucz.
+- **Następny krok:** obsłużyć `CODESIFT_OPENAI_API_KEY_FILE` i `CODESIFT_VOYAGE_API_KEY_FILE` (ścieżka do pliku 0600) i używać ich w `codesift setup`.
+
+## B-20261230-STALE-WORKTREE-INDEXES [P2] istniejące worktree mają indeksy sprzed 0.26.13
+- **Status:** częściowo. Główne checkouty odświeżone 29.12 (91 na Macu, 37 na ryzen-dev), worktree nie. Pochodzenie: niedokończone.
+- **Co:** stan z 30.12: 169 worktree na Macu i 56 na ryzen-dev ma ekstraktor TypeScriptu 3.0.0 zamiast 3.1.0. Narzędzia odpowiadają tam „not found. Run index_folder first". 11 indeksów rdesignera na Macu ma nadal ponad 100 tys. plików (pliki ignorowane przez gita, przyczyna zgłoszenia z 24.12) i trzyma bazę 4,1 GB (`base-b4526ffdc5d08d2c.db`).
+- **Dlaczego ważne:** agent wznowiony w takim worktree wraca do `rg`, a stare bazy zajmują dysk (`~/.codesift` na Macu: 193 GB).
+- **Następny krok:** `index_folder(path=<worktree>)` dla używanych; pozostałe usunąć razem z worktree, wtedy `prune` zwolni bazę. Nie puszczać wszystkich naraz, Mac bywa przeciążony.
+
+## B-20261230-SEED-DECLINE-AFTER-COPY [P2] kopia indeksu jest odrzucana dopiero po jej wykonaniu
+- **Status:** otwarte. Pochodzenie: pominięte świadomie (recenzja 0.26.15), skala zmierzona teraz.
+- **Co:** `catchUpSeededWorktree` w `src/tools/index-tools/worktree-seed.ts` porównuje liczbę różnic z limitem (`catchUpCeiling`, max(100, 10%)) po skopiowaniu indeksu i po wczytaniu listy plików. W bieżącym logu Maca odrzucono 47 z 92 kopii: 295 s kopiowania na marne (najdłużej 62 s), a po każdej i tak pełny indeks.
+- **Dlaczego ważne:** poprawki z 0.26.15 i 0.26.16 pomagają tylko kopiom, które zostają.
+- **Następny krok:** policzyć `git diff --name-only` między commitem dawcy a HEAD przed kopiowaniem i od razu wybrać pełny indeks lub innego dawcę; w samym catch-upie sprawdzić `changed.size` przed `loadIndexSummary`. Osobno wyjaśnić ryzen-dev: `tgm-pulse` i `translation-qa` różnią się o 5,3–5,7 tys. plików od indeksu głównego checkoutu.
+
+## B-20261230-SEED-DURING-WORKTREE-ADD [P2] indeksowanie w trakcie `git worktree add` może zgubić śledzone pliki
+- **Status:** otwarte, z analizy kodu, nieodtworzone. Pochodzenie: pominięte świadomie (błąd starszy niż ta praca). Ledger: F-5e5ea93d7f2f.
+- **Co:** `catchUpSeededWorktree`: zanim git zapisze indeks, `git status` zgłasza każdy plik jako usunięty. W repo do ok. 100 plików mieści się to w limicie, więc wiersze znikają z indeksu.
+- **Następny krok:** nie robić catch-upu, gdy `git ls-files` jest puste, a HEAD nie; test na małym repo.
+
+## B-20261230-SEED-SUBMODULE [P3] kopia indeksu przed `git submodule update` gubi pliki submodułu
+- **Status:** otwarte, z analizy kodu, nieodtworzone. Pochodzenie: pominięte świadomie. Ledger: F-87591e86e671.
+- **Co:** `pruneFilesNotInWorktree` (`worktree-overlay.ts`): git zna tylko wpis submodułu, nie jego pliki, więc brakujące uznaje za nieśledzone. Późniejszy `submodule update` nie pojawia się w diffie.
+- **Następny krok:** zachować brakującą ścieżkę, gdy któryś jej katalog nadrzędny jest wpisem submodułu.
+
+## B-20261230-SEED-DONOR-EDGE-CASES [P3] dwa rzadkie przypadki wyboru dawcy
+- **Status:** otwarte. Pochodzenie: pominięte świadomie (recenzja 0.26.13).
+- **Co:** `pickSeedDonor` w `worktree-seed.ts`: (1) gdy `git ls-files` zawiedzie, próg „indeks częściowy" liczy się od największego zarejestrowanego indeksu; (2) proces starszej wersji CodeSift może zapisać indeks dawcy między sprawdzeniem stempla a kopią.
+- **Dlaczego ważne:** pierwszy kosztuje najwyżej pełny indeks, drugi może dać indeks odrzucany przez narzędzia. Oba mało prawdopodobne.
+- **Następny krok:** sprawdzić stempel jeszcze raz w gotowej kopii.
+
+## B-20261230-BM25-REUSE-ACROSS-VERSIONS [P3] po każdym wydaniu wszystkie indeksy tekstowe są budowane od nowa
+- **Status:** otwarte. Pochodzenie: pomysł.
+- **Co:** nagłówek `<hash>.bm25n.bin` zawiera wersję paczki (`PKG_VERSION` w `src/search/bm25-native-store.ts`), więc wydanie bez zmian w tokenizacji też go unieważnia. Pierwsze wyszukiwanie w rdesignerze po 0.26.16: 29 s na ryzen-dev, 11,8 s na Macu; na obciążonym Macu nie skończyło się w 6 minut.
+- **Następny krok:** osobna wersja tokenizacji i punktacji, podbijana tylko przy ich zmianie, z testem pilnującym podbicia.
+
+## B-20261230-SEED-CENTRALITY [P3] nowy worktree dziedziczy ważność plików z indeksu dawcy
+- **Status:** otwarte. Pochodzenie: pominięte świadomie (recenzja 0.26.16).
+- **Co:** `worktree-seed-bm25.ts` nie przelicza centralności z importów, tak jak każda aktualizacja pojedynczego pliku. Gałąź zmieniająca importy może dostać inną kolejność wyników niż przy indeksie zbudowanym od zera.
+- **Następny krok:** zmierzyć różnicę w kolejności na gałęzi z dużą zmianą importów; przeliczać tylko, jeśli jest istotna.
+
+## B-20261230-SEED-BUILD-E2E [P3] brak testu budowania indeksu tekstowego w procesie potomnym
+- **Status:** otwarte. Pochodzenie: niesprawdzone (uwaga z recenzji 0.26.16).
+- **Co:** testy wywołują `seedTextIndex` wprost. Nic nie sprawdza całej drogi: `indexFolder` z `report`, dawca bez aktualnego pliku, plik zapisany dla worktree. Na demonie ta droga też nie została zaobserwowana: oba pomiary 30.12 poszły ścieżką „reused".
+- **Następny krok:** test w `tests/tools/worktree-seed.test.ts` bez wcześniejszego zapisu indeksu dawcy.
+
+## B-20261230-UNREVIEWED-FOLLOWUPS [P3] ostatnie poprawki po recenzjach sprawdziły tylko testy
+- **Status:** otwarte. Pochodzenie: niesprawdzone.
+- **Co:** drugi model nie widział końcowego kodu trzech wydań: ostatniej zmiany w PR #172 (próg częściowego dawcy), 1f167a2e (PR #188) i 206a2ad3 (PR #189: `update_files` w Ruście i budowanie po nieudanym przejęciu). Recenzja `4b6c684c..b25e37d1` ma werdykt warunkowy, bo narzędzia CodeSift były wtedy niedostępne.
+- **Sprawdzone 30.12:** `scripts/native-bm25-parity.ts` na indeksie tego repo: 28 714 wyników, 0 różnic. Skrypt nie używa zbiorczego `update_files`, ten sprawdzają tylko testy.
+- **Następny krok:** jedna recenzja zakresu `v0.26.12..v0.26.16` ograniczona do `worktree-*.ts`, `bm25-native-store.ts` i `bm25.rs`.
+
+## B-20261230-RDESIGNER-UNTRACKED [P3] 7149 nieśledzonych plików w głównym checkoucie rdesignera
+- **Status:** otwarte. Pochodzenie: poza tematem. Czeka na: właściciela repo rdesigner.
+- **Co:** pliki robocze w `memory/` na Macu nie są ani w gicie, ani w `.gitignore`, więc CodeSift je indeksuje i odrzuca przy każdej kopii.
+- **Następny krok:** dodać katalog do `.gitignore` lub `.codesiftignore` albo przenieść go poza repo.
+
+## B-20261230-STARVED-HOST-HINT [P3] `index_folder` nie mówi, że to maszyna jest przeciążona
+- **Status:** otwarte. Pochodzenie: pomysł.
+- **Co:** 30.12 indeksowanie na Macu dostało 27 s procesora w 7,5 minuty (swap prawie pełny). Agent widzi tylko trwające zadanie, więc je ponawia i dokłada obciążenia.
+- **Następny krok:** w odpowiedzi `running` podać czas procesora procesu potomnego i podpowiedź „host przeciążony, nie ponawiaj".
+
+## B-20261230-SHARED-CHECKOUT-BEHIND [P3] wspólny checkout codesift-mcp na Macu jest 187 commitów za `main`
+- **Status:** otwarte. Pochodzenie: poza tematem. Czeka na: sesje, do których należą niezapisane pliki (`memory/last-ship.json`, `knowledge/*.jsonl`, dwie recenzje v0.19.0, `scripts/zuvo-mutation-nest-ext.mjs`, `untrunc/`).
+- **Dlaczego ważne:** agenci czytają tam stare `CLAUDE.md`, stary backlog i indeks starego kodu.
+- **Następny krok:** ustalić, co z tymi plikami, potem `git merge --ff-only origin/main`.
+
+## B-20261230-NPMRC-CUDA [P3] ustawienie pomijające pobieranie CUDA przestanie działać w następnym npm
+- **Status:** otwarte, opisane dotąd tylko w komentarzu `.npmrc`. Pochodzenie: przeoczone (ostrzeżenie przy każdym wydaniu).
+- **Dlaczego ważne:** bez niego instalacja na Linuksie po cichu gubi `@huggingface/transformers`.
+- **Następny krok:** ustawić `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` w `test.yml`, `release.yml` i `.tf.json`.
+
+## B-20261230-SEED-DECLINE-TEST-CI [P3] test odmowy kopiowania na starym SQLite nie uruchamia się w CI
+- **Status:** otwarte. Pochodzenie: przeoczone (wyszło przy sprawdzaniu 30.12).
+- **Co:** test „declines on a SQLite that cannot write through an overlay" (`tests/tools/worktree-seed.test.ts`) rusza tylko z SQLite starszym niż 3.53 i bez dodatku w Ruście. CI idzie tylko na Node 24 (`test.yml`), a najnowszy Node 22 (22.24) ma 3.54 i też go pomija. Ręcznie na farmie, Node 22.16.0 + `CODESIFT_NATIVE=0`: przechodzi.
+- **Dlaczego ważne:** użytkownicy starszego Node 22 idą tą ścieżką, a regresji nikt nie zobaczy.
+- **Następny krok:** dodać w `test.yml` jeden krótki krok: ten plik testów na Node 22.16.0 z `CODESIFT_NATIVE=0`.
+
+## B-20261230-SEED-GHOST-TEST-TIMEOUT [P3] test nieśledzonych plików dawcy raz przekroczył 15 s
+- **Status:** otwarte, przyczyna nieznana. Pochodzenie: niesprawdzone.
+- **Co:** „drops the donor's untracked files, and keeps the copy however many there were" (`tests/tools/worktree-seed.test.ts`): 15,8 s w jednym przebiegu na farmie (Node 22.24, run red z 19:49), potem 0,4–1,6 s w siedmiu kolejnych. Zwykłe przebiegi na Node 24 przechodzą.
+- **Następny krok:** jeśli wróci, sprawdzić obciążenie hosta w tym czasie; nie podnosić limitu bez przyczyny.
+
+## B-20261230-DAEMON-LOG-NOISE [P3] log demona zaśmiecają błędy gita
+- **Status:** otwarte, przyczyna niezbadana. Pochodzenie: poza tematem.
+- **Co:** w bieżącym `daemon.err.log` na Macu 782 linie `fatal: path … exists on disk, but not in …` i 33 linie `[hotspot] git log failed …` bez podanej przyczyny (`src/tools/hotspot-tools.ts:84`).
+- **Dlaczego ważne:** utrudniają znalezienie prawdziwych błędów; przy nieudanym `git log` ranking hotspotów jest pusty.
+- **Następny krok:** wyciszyć stderr gita tam, gdzie brak pliku w commicie jest oczekiwany, a w hotspocie logować kod wyjścia lub limit czasu.
