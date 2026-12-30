@@ -112,12 +112,19 @@ export function packedCli(report) {
   return artifact;
 }
 
-function runIsolated(cwd, mode, entry = join(root, "scripts/check-installed.mjs")) {
+function runIsolated(cwd, mode) {
+  const repair = mode === "repair";
+  const installed = join(cwd, "node_modules/codesift-mcp");
+  const entry = repair ? join(installed, "postinstall.mjs") : join(root, "scripts/check-installed.mjs");
   const result = spawnSync(process.execPath, [entry, mode], {
-    cwd, timeout: mode === "repair" ? 350_000 : 90_000, stdio: "inherit",
+    cwd: repair ? installed : cwd, timeout: repair ? 420_000 : 90_000, stdio: "inherit",
     env: {
+      // The actual postinstall also configures editors and Git. Keep every write
+      // in the disposable consumer, even for a global npm lifecycle.
       PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, SystemRoot: process.env.SystemRoot,
       TEMP: cwd, TMP: cwd, TMPDIR: cwd,
+      GIT_CONFIG_GLOBAL: join(cwd, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
+      ...(repair && { npm_config_global: "true", npm_config_omit: "dev\n\noptional", npm_config_include: "optional" }),
       npm_config_cache: process.env.npm_config_cache,
       DO_NOT_TRACK: "1", CODESIFT_DATA_DIR: join(cwd, ".data"), CODESIFT_NATIVE: "0",
       CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
@@ -149,7 +156,7 @@ function checkPackage() {
     checkRepairAudit(audit(dist));
     // Intel Macs need the postinstall repair even with all optional packages present.
     if (process.platform === "darwin" && process.arch === "x64") {
-      runIsolated(dir, "repair", join(dist, "install-check.js"));
+      runIsolated(dir, "repair");
     }
     runIsolated(dir, "full");
     npm(dir, "ci", "--no-audit", "--no-fund", "--omit=optional");
@@ -157,7 +164,7 @@ function checkPackage() {
     // Exercise the real postinstall repair on its supported targets. The other
     // platforms still verify that the lock is complete and the model works.
     if (process.arch === "x64" && ["linux", "darwin"].includes(process.platform)) {
-      runIsolated(dir, "repair", join(dist, "install-check.js"));
+      runIsolated(dir, "repair");
     } else {
       npm(dist, "ci", "--no-fund", "--no-audit", "--include=optional");
     }

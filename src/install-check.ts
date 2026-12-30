@@ -1,21 +1,23 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  importTransformers,
-  localEmbeddingRemedy,
-  TRANSFORMERS_SPECIFIER,
-} from "./search/optional-transformers.js";
+import { localEmbeddingRemedy, TRANSFORMERS_SPECIFIER } from "./search/optional-transformers.js";
+
+const runtimeRoot = dirname(fileURLToPath(import.meta.url));
 
 export interface InstallCheckEnv {
   platform: string;
   arch: string;
   transformersResolved: boolean;
   omit?: string;
+  include?: string;
 }
 
 export function embeddingInstallNotice(env: InstallCheckEnv): string | null {
-  if (env.transformersResolved || env.omit?.split(/[\s,]+/).includes("optional")) return null;
+  if (env.transformersResolved) return null;
+  // npm exposes both lists to lifecycle scripts even when --include wins.
+  const omitted = env.omit?.split(/[\s,]+/).includes("optional");
+  if (omitted && !env.include?.split(/[\s,]+/).includes("optional")) return null;
   if (env.arch !== "x64" || (env.platform !== "linux" && env.platform !== "darwin")) return null;
 
   return [
@@ -32,8 +34,10 @@ export function embeddingInstallNotice(env: InstallCheckEnv): string | null {
 
 export async function transformersResolvable(): Promise<boolean> {
   try {
-    await importTransformers();
-    return true;
+    // Bound native initialization and avoid reusing a cached ESM failure after repair.
+    return await run(process.execPath, [
+      "--input-type=module", "-e", "await import(process.argv[1])", TRANSFORMERS_SPECIFIER,
+    ], runtimeRoot, 30_000) === 0;
   } catch {
     return false;
   }
@@ -74,20 +78,16 @@ export async function runInstallCheck(): Promise<void> {
     platform: process.platform,
     arch: process.arch,
     omit: process.env["npm_config_omit"] ?? "",
+    include: process.env["npm_config_include"] ?? "",
     transformersResolved: false,
   });
   if (!notice || await transformersResolvable()) return;
 
-  const runtimeRoot = dirname(fileURLToPath(import.meta.url));
   console.error("CodeSift: retrying local embeddings with the locked CPU runtime.");
   const repaired = await repairLocalEmbeddings({
     runtimeRoot,
     run: (args, cwd) => run("npm", args, cwd, 300_000),
-    // The ESM loader caches the first failed import. Only a fresh process can
-    // distinguish a repaired installation from npm silently dropping an optional.
-    resolved: async () => (await run(process.execPath, [
-      "--input-type=module", "-e", "await import(process.argv[1])", TRANSFORMERS_SPECIFIER,
-    ], runtimeRoot, 30_000)) === 0,
+    resolved: transformersResolvable,
   });
   console.error(repaired ? "CodeSift: local embeddings restored." : notice);
 }

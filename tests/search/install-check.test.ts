@@ -33,8 +33,15 @@ describe("embeddingInstallNotice", () => {
     expect(localEmbeddingRemedy("darwin", "x64")).toContain("install-check.js");
   });
 
-  it.each(["optional", "dev optional", "dev\noptional"])("respects an explicit npm omit list %s", (omit) => {
+  it.each(["optional", "dev optional", "dev\n\noptional"])("respects an explicit npm omit list %s", (omit) => {
     expect(embeddingInstallNotice({ platform: "linux", arch: "x64", transformersResolved: false, omit })).toBeNull();
+  });
+
+  it("still offers CPU repair when npm includes optional packages despite an omit setting", () => {
+    expect(embeddingInstallNotice({
+      platform: "darwin", arch: "x64", transformersResolved: false,
+      omit: "dev\n\noptional", include: "peer\n\noptional",
+    })).toContain("install-check.js");
   });
 
   it.each([
@@ -73,8 +80,13 @@ describe("repairLocalEmbeddings", () => {
   const runtimeRoot = "/tmp/example/dist";
 
   it("confines the install to the CPU project and skips package scripts", async () => {
-    const run = vi.fn<RepairDeps["run"]>().mockResolvedValue(0);
-    const repaired = await repairLocalEmbeddings({ runtimeRoot, run, resolved: async () => true });
+    let installed = false;
+    const run = vi.fn<RepairDeps["run"]>(async () => {
+      await Promise.resolve();
+      installed = true;
+      return 0;
+    });
+    const repaired = await repairLocalEmbeddings({ runtimeRoot, run, resolved: async () => installed });
     expect(repaired).toBe(true);
     expect(run).toHaveBeenCalledExactlyOnceWith([
       "ci", "--prefix", runtimeRoot, "--global=false", "--include=optional",
