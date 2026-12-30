@@ -441,6 +441,18 @@ async function pruneFilesNotInWorktree(db: DatabaseSyncType, root: string, missi
   return gone.length;
 }
 
+/** Files whose symbols are not the base's: replaced, removed or added in the overlay itself. */
+export async function overlayOwnFiles(dbPath: string): Promise<string[]> {
+  const Db = await sqlite();
+  const db = new Db(readOnlyUri(dbPath), { open: true });
+  try {
+    const rows = db.prepare("SELECT path FROM main.overlay_masked UNION SELECT file FROM main.symbols").all();
+    return (rows as Array<{ path: string }>).map((r) => r.path);
+  } finally {
+    db.close();
+  }
+}
+
 /** The id prefix of an overlay's base rows, or null for a plain index (or no database). */
 export async function overlayIdPrefixOf(dbPath: string): Promise<string | null> {
   if (!existsSync(dbPath)) return null;

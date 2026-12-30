@@ -19,6 +19,7 @@ import { EXTRACTOR_VERSIONS } from "../../src/tools/index-shared.js";
 import { resetConfigCache } from "../../src/config.js";
 import { getRepoName } from "../../src/storage/registry.js";
 import { canonicalPath } from "../../src/utils/worktree.js";
+import { getNativeCore } from "../../src/native/index.js";
 import { HAS_NODE_SQLITE } from "../helpers/node-sqlite.js";
 import { HAS_OVERLAY_WRITES } from "../helpers/overlay-sqlite.js";
 
@@ -744,5 +745,51 @@ describe("parsePorcelainZ", () => {
     ["no output", "", []],
   ])("parses %s", (_case, output, expected) => {
     expect(parsePorcelainZ(output)).toEqual(expected);
+  });
+});
+
+describe("the text index of a seeded worktree", () => {
+  const WEIGHTS = { name: 3, signature: 1, docstring: 1.5, body: 1, comments: 0.5 };
+  const itWithNative = HAS_OVERLAY_WRITES && getNativeCore("bm25") ? it : it.skip;
+
+  // Bugs it catches: the first search in every new worktree building the text index from all symbols
+  // (174 s on rdesigner), and a reused one that still answers with the donor's files or misses this tree's.
+  itWithNative("comes from the donor and answers like one built here", async () => {
+    const { indexFolder } = await import("../../src/tools/index-tools/folder-indexer.js");
+    const { getBM25Index, openStoreBackedBM25 } = await import("../../src/tools/index-tools/registry.js");
+    const { searchBM25Async, isNativeBM25 } = await import("../../src/search/bm25.js");
+    const { nativeBm25PathFor, saveNativeBM25 } = await import("../../src/search/bm25-native-store.js");
+    const { loadIndexSummary, getIndexPath } = await import("../../src/storage/index-store.js");
+    const write = (root: string, name: string, fn: string) =>
+      writeFileSync(join(root, "src", `${name}.ts`), `export function ${fn}() { return shared; }\n`);
+
+    for (const name of ["edited", "deleted", "kept", "other"]) write(parentRoot, name, `${name}Original`);
+    git(["add", "-A"], parentRoot);
+    git(["commit", "-q", "-m", "files"], parentRoot);
+    write(parentRoot, "untracked", "untrackedInDonor");
+    await indexFolder(parentRoot, { watch: false });
+    const donor = await getBM25Index(PARENT_NAME);
+    if (!donor || !isNativeBM25(donor)) throw new Error("expected a native index");
+    const donorPath = getIndexPath(dataDir, canonicalPath(parentRoot));
+    await saveNativeBM25(donor, donorPath, (await loadIndexSummary(donorPath))!);
+
+    git(["merge", "-q", "--ff-only", "main"], worktreeRoot);
+    write(worktreeRoot, "edited", "editedHere");
+    write(worktreeRoot, "added", "addedHere");
+    rmSync(join(worktreeRoot, "src", "deleted.ts"));
+    const result = await indexFolder(worktreeRoot, { watch: false });
+    expect(result.seeded_from).toBe(PARENT_NAME);
+
+    const indexPath = getIndexPath(dataDir, canonicalPath(worktreeRoot));
+    const answers = async () => {
+      const index = (await openStoreBackedBM25(getNativeCore("bm25")!, WT_NAME, indexPath))!;
+      const hits = await searchBM25Async(index, "shared original here donor", 50, WEIGHTS);
+      return hits.map((h) => `${h.symbol.name} ${h.score.toFixed(9)}`).sort();
+    };
+    expect(existsSync(nativeBm25PathFor(indexPath))).toBe(true);
+    const reused = await answers();
+    rmSync(nativeBm25PathFor(indexPath));
+    expect(reused).toEqual(await answers());
+    expect(reused.map((r) => r.split(" ")[0])).toEqual(["addedHere", "editedHere", "keptOriginal", "otherOriginal"]);
   });
 });

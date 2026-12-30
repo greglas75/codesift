@@ -402,6 +402,13 @@ impl NativeBm25 {
         Ok(())
     }
 
+    /// Drop every symbol of `files` in one pass; `updateFile` with no symbols, for many files at once.
+    #[napi]
+    pub fn remove_files(&self, files: Vec<String>) -> napi::Result<()> {
+        write(&self.inner)?.remove_files(&files);
+        Ok(())
+    }
+
     /// `[file, score]` for every file with a non-zero import centrality.
     #[napi]
     pub fn centrality(&self) -> napi::Result<Vec<(String, f64)>> {

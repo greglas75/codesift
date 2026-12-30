@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Must equal `codesift_core::ABI_VERSION`. See the comment there for why a mismatch refuses. */
-export const NATIVE_ABI = 27;
+export const NATIVE_ABI = 28;
 
 /** `SymbolQuery` from storage/sqlite/queries.ts, as the binding receives it. */
 export interface NativeSymbolQuery {
@@ -86,6 +86,8 @@ export interface NativeBm25Handle {
   /** `weights` in field order: name, signature, docstring, body, comments. */
   search(query: string, topK: number, weights: number[]): NativeBm25Hit[];
   updateFile(file: string, symbols: readonly NativeBm25Symbol[]): void;
+  /** Drop every symbol of `files` in one pass: `updateFile(file, [])` for many files at once. */
+  removeFiles(files: readonly string[]): void;
   /** `[file, score]` for every file with a non-zero import centrality. */
   centrality(): Array<[string, number]>;
   readonly docCount: number;

@@ -59,6 +59,8 @@ export interface SeedResult {
   worktree_mtimes?: Map<string, number>;
   /** Donor files dropped because this tree neither has nor tracks them. */
   pruned?: number;
+  /** The donor's index path, when its saved text index can serve this copy (worktree-seed-bm25.ts). */
+  bm25_donor?: string;
   /** Symbol vectors cloned from the donor, or why none were. */
   embeddings?: { vectors: number } | { skipped: string };
   elapsed_ms?: number;
@@ -430,8 +432,11 @@ export async function seedWorktreeIndexFromParent(
       embeddings = vectors.seeded ? { vectors: vectors.vectors ?? 0 } : { skipped: vectors.reason ?? "unknown" };
     }
 
+    // Only while the donor's ids are the copy's: a base taken from a sibling has them renamed.
+    const sharesIds = picked.donorIsOverlay || picked.base.prefix === `${donor.name}:`;
     return {
       seeded: true,
+      ...(sharesIds ? { bm25_donor: donor.index_path } : {}),
       parent_repo: donor.name,
       files,
       symbols,
