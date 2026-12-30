@@ -62,10 +62,11 @@ export async function setupWatcher(
   rootPath: string,
   repoName: string,
   indexPath: string,
-): Promise<void> {
+): Promise<string | undefined> {
   const existingWatcher = activeWatchers.get(repoName);
   if (existingWatcher) {
     await stopWatcher(existingWatcher);
+    if (activeWatchers.get(repoName) !== existingWatcher) return;
     activeWatchers.delete(repoName);
     watcherInsertionOrder.delete(repoName);
   }
@@ -126,10 +127,15 @@ export async function setupWatcher(
     // No watcher came up: its token must not stand in for one.
     if (stillCurrent()) currentWatcherTokens.delete(repoName);
     if (isMissingWatcherBinding(err)) {
-      console.warn("[codesift] Indexed without live updates. Install optional dependencies for file watching or use watch: false.");
-      return;
+      const hint = "Indexed without live updates. Install optional dependencies for file watching or use watch: false.";
+      console.warn(`[codesift] ${hint}`);
+      return hint;
     }
     throw err;
+  }
+  if (!stillCurrent()) {
+    await stopWatcher(watcher);
+    return;
   }
   activeWatchers.set(repoName, watcher);
   watcherInsertionOrder.add(repoName);

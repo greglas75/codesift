@@ -26,6 +26,13 @@ async function checkStdio() {
     const { tools } = await client.listTools();
     assert.ok(tools.some(({ name }) => name === "index_folder"));
     assert.ok(tools.some(({ name }) => name === "search_text"));
+    if (mode === "minimal") {
+      const path = mkdtempSync(join(process.cwd(), "watchless-"));
+      writeFileSync(join(path, "item.ts"), "export const value = 1;\n");
+      const indexed = await client.callTool({ name: "index_folder", arguments: { path } });
+      assert.ok(!indexed.isError);
+      assert.match(JSON.stringify(indexed.content), /Indexed without live updates/);
+    }
   } finally {
     await client.close();
   }
@@ -56,15 +63,12 @@ model Post {
   try {
     // The default call must return a usable index even when npm omitted the
     // native watcher. A full install must still subscribe to changes.
-    const { repo } = await indexFolder(project);
+    // Stdio exercised in-process indexing above. Also verify the daemon's
+    // adoption of an index produced by a child without the watcher binary.
+    if (mode === "minimal") process.env.CODESIFT_INDEX_OUT_OF_PROCESS = "1";
+    const { repo, hint } = await indexFolder(project);
     assert.equal(activeWatchers.has(repo), mode === "full");
-    if (mode === "minimal") {
-      const explicit = spawnSync(process.execPath, [join(dist, "cli.js"), "index", project, "--watch"], {
-        encoding: "utf8", timeout: 30_000,
-      });
-      assert.equal(explicit.status, 1);
-      assert.match(explicit.stderr, /Cannot run --watch without an active file watcher/);
-    }
+    if (mode === "minimal") assert.match(hint, /Indexed without live updates/);
     const result = await astQuery(repo, "(function_declaration name: (identifier) @name)", { language: "typescript" });
     assert.ok(result.matches.some(({ captures }) => captures.name === "packedNeedle"));
     const schema = await analyzePrismaSchema(repo);
@@ -76,6 +80,13 @@ model Post {
     await stopAllWatchersForTesting();
     await shutdownPool();
     closeAllIndexDbs();
+  }
+  if (mode === "minimal") {
+    const explicit = spawnSync(process.execPath, [join(dist, "cli.js"), "index", project, "--watch"], {
+      env: { ...process.env, CODESIFT_INDEX_OUT_OF_PROCESS: "0" }, encoding: "utf8", timeout: 30_000,
+    });
+    assert.equal(explicit.status, 1);
+    assert.match(explicit.stderr, /Cannot run --watch without an active file watcher/);
   }
 }
 

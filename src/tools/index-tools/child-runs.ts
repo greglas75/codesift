@@ -175,13 +175,14 @@ async function adoptChildIndex(
 
   // Before the wait below, so an edit made during it is seen.
   const watched = wants.watch;
-  if (watched) await setupWatcher(rootPath, repoName, indexPath);
+  let watchHint = watched ? await setupWatcher(rootPath, repoName, indexPath) : undefined;
   try {
     await enableReportedFrameworks(report.frameworks ?? [], repoName);
   } catch {
     // Non-fatal, as in-process.
   }
   // Read again: a caller may have joined and asked for a watcher during that wait.
-  if (wants.watch && !watched) await setupWatcher(rootPath, repoName, indexPath);
+  if (wants.watch && !watched) watchHint = await setupWatcher(rootPath, repoName, indexPath);
+  if (watchHint && !result.hint) result.hint = watchHint;
   lastFullIndexAt.set(rootPath, Date.now());
 }

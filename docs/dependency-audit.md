@@ -1457,7 +1457,7 @@ Wspólny powód pozostawienia to przytoczony wymóg po stronie odbiorcy. Bibliot
 Uruchomić z katalogu wersji bazowej, z npm 11.19.1. Pierwsza część czyta tylko dane lokalne. Drugie polecenie pobiera publiczne metadane i oblicza drzewo dla wersji wydanej, więc przy innym stanie rejestru wynik może być inny. Zakładam, że `command -v npm` wskazuje na `npm-cli.js` albo dowiązanie do niego. Przy menedżerze wersji z własnym programem uruchamiającym należy podać w `NPM_BIN` bezpośrednią ścieżkę do `npm-cli.js`.
 
 ```sh
-NPM_BIN="$(command -v npm)" node --input-type=commonjs <<'JS'
+NPM_BIN="${NPM_BIN:-$(command -v npm)}" node --input-type=commonjs <<'JS'
 const fromNpm = require('node:module').createRequire(require('node:fs').realpathSync(process.env.NPM_BIN))
 const Arb = fromNpm('@npmcli/arborist')
 const tree = new Arb({ path: process.cwd(), ignoreScripts: true })
@@ -1498,7 +1498,7 @@ JS
 Wynik dwóch ostatnich kolumn w kolejności „teraz, po redukcji” to `pełny 379 376 → 372 369`, `prod 247 244 → 154 153` i `wymagany 135 133 → 44 44`.
 
 ```sh
-NPM_BIN="$(command -v npm)"
+NPM_BIN="${NPM_BIN:-$(command -v npm)}"
 export NPM_BIN
 (
   tmp="$(mktemp -d)" || exit 1

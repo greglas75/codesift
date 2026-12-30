@@ -119,8 +119,7 @@ function runIsolated(cwd, mode) {
   const result = spawnSync(process.execPath, [entry, mode], {
     cwd: repair ? installed : cwd, timeout: repair ? 420_000 : 90_000, stdio: "inherit",
     env: {
-      // The actual postinstall also configures editors and Git. Keep every write
-      // in the disposable consumer, even for a global npm lifecycle.
+      // Keep the postinstall's editor and Git settings in the disposable consumer.
       PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, SystemRoot: process.env.SystemRoot,
       TEMP: cwd, TMP: cwd, TMPDIR: cwd,
       GIT_CONFIG_GLOBAL: join(cwd, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
