@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { copyVerifiedGrammars } from "../../scripts/download-wasm.js";
 
 const languages = resolve("src/parser/languages");
 const file = "tree-sitter-json.wasm";
@@ -87,4 +88,20 @@ it("refuses to include an unpinned cached grammar without deleting it", () => {
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("tree-sitter-extra.wasm");
   expect(readFileSync(extra, "utf8")).toBe("local");
+});
+
+it("blocks a cache replacement between download and build before writing any grammar", () => {
+  const out = join(root, "dist/parser/languages");
+  writeFileSync(cache, "changed after download");
+  expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), out)).toThrow(/SHA-256.*tree-sitter-json/);
+  expect(existsSync(join(out, "tree-sitter-typescript.wasm"))).toBe(false);
+});
+
+it("keeps unrelated files out of the npm artifact even when the cache is restored wholesale", () => {
+  const source = join(root, "src/parser/languages");
+  const out = join(root, "dist/parser/languages");
+  writeFileSync(join(source, "extra.js"), "unrelated");
+  copyVerifiedGrammars(source, out);
+  expect(readFileSync(join(out, file)).equals(readFileSync(cache))).toBe(true);
+  expect(existsSync(join(out, "extra.js"))).toBe(false);
 });

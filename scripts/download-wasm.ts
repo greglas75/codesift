@@ -129,22 +129,35 @@ function installGrammars(workDir: string, packages: readonly Grammar[]): void {
   ], { cwd: workDir, stdio: "ignore", timeout: 120_000, shell: process.platform === "win32" });
 }
 
-function stageGrammars(workDir: string, packages: readonly Grammar[]): void {
-  const stage = mkdtempSync(join(dirname(targetDir), ".wasm-stage-"));
+function stageGrammars(
+  packages: readonly Grammar[],
+  locate: (pkg: string) => string,
+  destination: string,
+): void {
+  mkdirSync(destination, { recursive: true });
+  if (!lstatSync(destination).isDirectory()) throw new Error(`Invalid grammar directory: ${destination}`);
+  const stage = mkdtempSync(join(dirname(destination), ".wasm-stage-"));
   try {
     for (const { pkg, files } of packages) {
-      const packageDir = join(workDir, "node_modules", pkg.slice(0, pkg.lastIndexOf("@")));
       for (const [name, expected] of Object.entries(files)) {
-        const bytes = readFileSync(join(packageDir, name));
+        const path = join(locate(pkg), name);
+        if (!lstatSync(path).isFile()) throw new Error(`Expected a regular grammar file: ${name}`);
+        const bytes = readFileSync(path);
         if (sha256(bytes) !== expected) throw new Error(`SHA-256 mismatch for ${pkg}/${name}`);
         writeFileSync(join(stage, name), bytes);
       }
     }
     // Validate the entire batch before replacing any known-good cache entry.
-    for (const name of readdirSync(stage)) renameSync(join(stage, name), join(targetDir, name));
+    for (const name of readdirSync(stage)) renameSync(join(stage, name), join(destination, name));
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
+}
+
+// A build may run separately from the download, including with a restored cache.
+export function copyVerifiedGrammars(source: string, destination: string): void {
+  if (!lstatSync(source).isDirectory()) throw new Error(`Invalid grammar source: ${source}`);
+  stageGrammars(GRAMMARS, () => source, destination);
 }
 
 function main(): void {
@@ -167,16 +180,18 @@ function main(): void {
   try {
     console.log(`Downloading ${packages.map(({ pkg }) => pkg).join(", ")}`);
     installGrammars(workDir, packages);
-    stageGrammars(workDir, packages);
+    stageGrammars(packages, (pkg) => join(workDir, "node_modules", pkg.slice(0, pkg.lastIndexOf("@"))), targetDir);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
   console.log("All grammars ready.");
 }
 
-try {
-  main();
-} catch (err: unknown) {
-  console.error("WASM download failed:", err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    main();
+  } catch (err: unknown) {
+    console.error("WASM download failed:", err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  }
 }
