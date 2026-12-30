@@ -18,7 +18,7 @@
  * same shape callers already use — only `startWatcher` is now async because
  * `parcelWatcher.subscribe()` returns a Promise.
  */
-import * as parcelWatcher from "@parcel/watcher";
+import type { AsyncSubscription } from "@parcel/watcher";
 import { relative, join } from "node:path";
 import { IGNORE_DIRS } from "../utils/walk.js";
 import { loadGitIgnored, type GitIgnored } from "../utils/walk/gitignore.js";
@@ -27,10 +27,10 @@ import { loadGitIgnored, type GitIgnored } from "../utils/walk/gitignore.js";
  * Re-exported under the historical name so call sites keep working unchanged.
  * Underneath this is a `parcelWatcher.AsyncSubscription`.
  */
-export type FSWatcher = parcelWatcher.AsyncSubscription;
+export type FSWatcher = AsyncSubscription;
 
 const watcherTimers = new WeakMap<
-  parcelWatcher.AsyncSubscription,
+  AsyncSubscription,
   Map<string, ReturnType<typeof setTimeout>>
 >();
 
@@ -88,7 +88,9 @@ export async function startWatcher(
     debounceTimers.set(relativePath, timer);
   };
 
-  const subscription = await parcelWatcher.subscribe(
+  // The native binding is optional at install time. Only watching needs it.
+  const { subscribe } = await import("@parcel/watcher");
+  const subscription = await subscribe(
     repoRoot,
     (err, events) => {
       if (err) {

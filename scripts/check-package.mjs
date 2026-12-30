@@ -64,6 +64,18 @@ function audit(cwd) {
   return npm(cwd, "audit", "--package-lock-only", "--omit=dev", "--include=optional");
 }
 
+function checkServer(cwd) {
+  const result = spawnSync(process.execPath, [join(root, "scripts/check-installed.mjs")], {
+    cwd, timeout: 90_000, stdio: "inherit",
+    env: {
+      PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, SystemRoot: process.env.SystemRoot,
+      DO_NOT_TRACK: "1", CODESIFT_DATA_DIR: join(cwd, ".data"), CODESIFT_NATIVE: "0",
+      CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
+    },
+  });
+  if (result.status !== 0) throw new Error("Packed server failed to list tools over stdio");
+}
+
 function checkPackage() {
   const dir = mkdtempSync(join(tmpdir(), "codesift-consumer-"));
   try {
@@ -72,6 +84,10 @@ function checkPackage() {
     npm(dir, "install", "--no-audit", "--no-fund", "--include=optional", join(dir, artifact.filename));
     const result = compareProductionAudits(audit(root), audit(dir));
     console.log(`Production advisories: checkout=${result.repository} consumer=${result.consumer}`);
+    checkServer(dir);
+    npm(dir, "ci", "--no-audit", "--no-fund", "--omit=optional");
+    checkServer(dir);
+    console.log("Packed server passed with and without optional dependencies");
     if (result.blocked.length) throw new Error(`New or serious consumer advisories: ${result.blocked.join(", ")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
