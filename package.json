@@ -36,7 +36,6 @@
   },
   "dependencies": {
     "@manypkg/get-packages": "^3.1.0",
-    "@modelcontextprotocol/core": "^2.3.1",
     "@modelcontextprotocol/node": "^2.1.1",
     "@modelcontextprotocol/server": "^2.3.1",
     "@mrleebo/prisma-ast": "^0.15.0",
@@ -45,7 +44,6 @@
     "get-tsconfig": "^4.14.0",
     "graphology": "^0.26.0",
     "graphology-metrics": "^2.4.2",
-    "ignore": "^7.0.6",
     "picomatch": "^4.0.4",
     "web-tree-sitter": "^0.26.11",
     "zod": "^4.3.6"
@@ -61,7 +59,6 @@
     "@biomejs/biome": "^2.5.7",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "@types/node": "^26.6.5",
-    "@types/pg": "^8.11.0",
     "@types/picomatch": "^4.0.2",
     "@vitest/coverage-v8": "^5.0.3",
     "ajv": "^8.20.0",
