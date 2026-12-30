@@ -467,7 +467,7 @@ impl Bm25 {
     /// Drop every live symbol whose STORED file is one of `files`, in one pass over the keys and one over
     /// each posting list they occur in. Per file, the key scan and the long lists of common tokens were
     /// walked again every time: 7,247 files of a 987k-symbol index took 32 s.
-    pub fn remove_files<S: AsRef<str>>(&mut self, files: &[S]) {
+    fn remove_files<S: AsRef<str>>(&mut self, files: &[S]) {
         let gone: HashSet<u32> = files
             .iter()
             .filter_map(|f| self.file_ids.get(f.as_ref()).copied())
@@ -506,7 +506,12 @@ impl Bm25 {
     /// `updateBM25ForFile`: drop every live symbol whose STORED file is `file`, ingest the new ones.
     /// Centrality is deliberately left as it was, as bm25.ts leaves it.
     pub fn update_file(&mut self, file: &str, symbols: &[SymbolInput]) {
-        self.remove_files(&[file]);
+        self.update_files(&[file], symbols);
+    }
+
+    /// `update_file` for many files at once; `symbols` are the new symbols of all of them.
+    pub fn update_files<S: AsRef<str>>(&mut self, files: &[S], symbols: &[SymbolInput]) {
+        self.remove_files(files);
         for sym in symbols {
             self.ingest_prepared(&prepare(sym, false));
             self.doc_count += 1;
@@ -1228,25 +1233,28 @@ mod tests {
         assert_eq!(answers(&again), answers(&ix));
     }
 
-    // Bug it catches: a batch that leaves a removed file's postings, or takes a kept file's with them,
+    // Bug it catches: a batch that leaves a replaced file's postings, or takes a kept file's with them,
     // in a list both share.
     #[test]
-    fn removing_files_together_equals_removing_them_one_by_one() {
+    fn updating_files_together_equals_updating_them_one_by_one() {
+        let replacement = [sym("r:b.ts:Account:1", "b.ts", "Account", "user account")];
         let mut together = build(&corpus());
         let mut one_by_one = build(&corpus());
-        together.remove_files(&["a.ts", "b.ts", "not-indexed.ts"]);
+        together.update_files(&["a.ts", "b.ts", "not-indexed.ts"], &replacement);
         one_by_one.update_file("a.ts", &[]);
-        one_by_one.update_file("b.ts", &[]);
+        one_by_one.update_file("b.ts", &replacement);
         assert_eq!(together.to_bytes(""), one_by_one.to_bytes(""));
-        let found: Vec<String> = together
+        let found: HashSet<String> = together
             .search("user", 10, &W)
             .into_iter()
             .map(|h| h.id)
             .collect();
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found
-            .iter()
-            .all(|id| !id.contains("a.ts") && !id.contains("b.ts")));
+        let expected = [
+            "r:b.ts:Account:1",
+            "r:c.test.ts:spec:1",
+            "synthetic-user-id",
+        ];
+        assert_eq!(found, expected.map(String::from).into());
     }
 
     #[test]

@@ -792,4 +792,26 @@ describe("the text index of a seeded worktree", () => {
     expect(reused).toEqual(await answers());
     expect(reused.map((r) => r.split(" ")[0])).toEqual(["addedHere", "editedHere", "keptOriginal", "otherOriginal"]);
   });
+
+  // Bug it catches: a failed reuse ending the preparation, so the first search builds the index after all.
+  itWithNative("is built when reusing the donor's fails", async () => {
+    const { indexFolder } = await import("../../src/tools/index-tools/folder-indexer.js");
+    const { getBM25Index } = await import("../../src/tools/index-tools/registry.js");
+    const { isNativeBM25 } = await import("../../src/search/bm25.js");
+    const { saveNativeBM25 } = await import("../../src/search/bm25-native-store.js");
+    const { loadIndexSummary, getIndexPath } = await import("../../src/storage/index-store.js");
+    const { seedTextIndex } = await import("../../src/tools/index-tools/worktree-seed-bm25.js");
+    await indexFolder(parentRoot, { watch: false });
+    const indexPath = getIndexPath(dataDir, canonicalPath(parentRoot));
+    const seeded = (await loadIndexSummary(indexPath))!;
+    const donor = await getBM25Index(PARENT_NAME);
+    if (!donor || !isNativeBM25(donor)) throw new Error("expected a native index");
+    await saveNativeBM25(donor, indexPath, seeded);
+
+    // A plain index has no overlay tables, so asking for its own files throws.
+    const prepare = (buildIfMissing: boolean) =>
+      seedTextIndex({ repo: PARENT_NAME, indexPath, donorIndexPath: indexPath, seeded, buildIfMissing });
+    expect(await prepare(false)).toBe("none");
+    expect(await prepare(true)).toBe("built");
+  });
 });

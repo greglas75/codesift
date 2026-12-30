@@ -29,11 +29,17 @@ export async function seedTextIndex(opts: {
 }): Promise<"reused" | "built" | "none"> {
   const core = getNativeCore("bm25");
   if (!core) return "none";
-  try {
-    if (opts.donorIndexPath && opts.seeded && (await reuseDonorIndex(core, opts.donorIndexPath, opts.seeded, opts))) {
-      return "reused";
+  const failed = (step: string, err: unknown) =>
+    console.error(`[codesift] ${opts.repo}: text index not ${step} (${err instanceof Error ? err.message : String(err)})`);
+  if (opts.donorIndexPath && opts.seeded) {
+    try {
+      if (await reuseDonorIndex(core, opts.donorIndexPath, opts.seeded, opts)) return "reused";
+    } catch (err) {
+      failed("reused", err);
     }
-    if (!opts.buildIfMissing) return "none";
+  }
+  if (!opts.buildIfMissing) return "none";
+  try {
     // registry.ts imports the indexer; loaded at call time, never at module evaluation.
     const { openStoreBackedBM25 } = await import("./registry.js");
     const built = await openStoreBackedBM25(core, opts.repo, opts.indexPath, { awaitSave: true });
@@ -41,7 +47,7 @@ export async function seedTextIndex(opts: {
     return built ? "built" : "none";
   } catch (err) {
     // The first search builds it instead: slower, never wrong.
-    console.error(`[codesift] ${opts.repo}: no text index prepared (${err instanceof Error ? err.message : String(err)})`);
+    failed("built", err);
     return "none";
   }
 }

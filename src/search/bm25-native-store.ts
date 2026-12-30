@@ -133,15 +133,8 @@ export async function loadPersistedNativeBM25(
   const changed = [...new Set([...differing, ...alsoChanged])];
   if (changed.length > 0) {
     try {
-      // Grouped once; updateBM25ForFile would walk every symbol per file.
-      const byFile = new Map<string, CodeSymbol[]>();
-      for (const symbol of await symbolsInFiles(changed)) {
-        const list = byFile.get(symbol.file);
-        if (list) list.push(symbol);
-        else byFile.set(symbol.file, [symbol]);
-      }
-      native.removeFiles(changed);
-      for (const [file, symbols] of byFile) native.updateFile(file, symbols);
+      // In one pass: file by file, each update walks every symbol of the index.
+      native.updateFiles(changed, await symbolsInFiles(changed));
     } catch (err) {
       // A read that failed must not leave a half-updated index, nor its memory: rebuild instead.
       const message = err instanceof Error ? err.message : String(err);

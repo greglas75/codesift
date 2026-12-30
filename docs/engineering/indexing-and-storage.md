@@ -80,7 +80,8 @@ The text index is seeded too (`worktree-seed-bm25.ts`): the donor's `<hash>.bm25
 differ are re-applied, and it is saved under the worktree. "Differ" is judged against the copy BEFORE the catch-up,
 whose rows still carry the donor's mtimes, plus the overlay's own rows after it. A donor file saved by another codesift
 version cannot be used, so after every release the index child builds one until the donor is searched or indexed
-again. A donor whose ids the base renamed gives none. Without this the first search paid the build (174 s on
+again. A donor whose ids the base renamed gives none. Import
+centrality stays the donor's, as after any `update_file`. Without this the first search paid the build (174 s on
 2026-12-30, 0.26.15).
 
 Vectors cloned into a seeded worktree are rebased to the BASE prefix (most rows carry it). The Rust

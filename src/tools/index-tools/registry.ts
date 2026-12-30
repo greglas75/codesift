@@ -241,9 +241,10 @@ export async function openStoreBackedBM25(
   }
   const index = storeBackedBM25(native, repo);
   if (Date.now() - started >= BM25_PERSIST_MIN_BUILD_MS) {
-    const saved = saveNativeBM25(index, indexPath, summary).catch(() => {});
+    const saved = saveNativeBM25(index, indexPath, summary);
     // Otherwise not awaited, as above: the first search must not wait on the write.
     if (options?.awaitSave) await saved;
+    else void saved.catch(() => {});
   }
   return index;
 }

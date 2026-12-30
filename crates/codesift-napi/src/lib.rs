@@ -402,10 +402,11 @@ impl NativeBm25 {
         Ok(())
     }
 
-    /// Drop every symbol of `files` in one pass; `updateFile` with no symbols, for many files at once.
+    /// `updateFile` for many files in one pass; `symbols` are the new symbols of all of them.
     #[napi]
-    pub fn remove_files(&self, files: Vec<String>) -> napi::Result<()> {
-        write(&self.inner)?.remove_files(&files);
+    pub fn update_files(&self, files: Vec<String>, symbols: Vec<Bm25SymbolJs>) -> napi::Result<()> {
+        let batch: Vec<bm25::SymbolInput> = symbols.into_iter().map(Into::into).collect();
+        write(&self.inner)?.update_files(&files, &batch);
         Ok(())
     }
 
