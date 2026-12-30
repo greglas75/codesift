@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first search in a new worktree no longer builds its text index from every symbol.** The copied index came
+  without one, so that search took 69 s on the Mac and 174 s on the sessions host, more than the seed had saved. The
+  worktree now takes the source checkout's text index and applies only the files that differ; when the source has no
+  current one, the indexing run builds it. On a copy of the rdesigner index: 27 s to index, 2 s for the first search.
+- Bringing a saved text index up to date after many files disappeared takes one pass instead of one per file (32 s for
+  7,247 files before).
+
 ## [0.26.15] — 2026-12-30
 
 No extractor changed: indexes refreshed for 0.26.13 stay valid.

@@ -185,6 +185,7 @@ export async function indexFolder(
         );
         const { catchUpSeededWorktree } = await import("./worktree-seed.js");
         progress("Catching up seeded worktree");
+        const seededFiles = await loadIndexSummary(indexPath);
         const caught = await catchUpSeededWorktree(
           rootPath,
           repoName,
@@ -195,10 +196,17 @@ export async function indexFolder(
           seed.worktree_mtimes,
         );
         if (caught.caught_up) {
+          progress("Preparing the text index");
+          const { seedTextIndex } = await import("./worktree-seed-bm25.js");
+          const textStarted = Date.now();
+          const textIndex = await seedTextIndex({
+            repo: repoName, indexPath, donorIndexPath: seed.bm25_donor, seeded: seededFiles, buildIfMissing: options?.report !== undefined,
+          });
           const summary = await loadIndexSummary(indexPath);
           console.error(
             `[codesift] ${repoName}: caught up ${caught.updated} changed + ${caught.removed} removed ` +
-            `file(s) — ${Date.now() - startTime} ms total instead of a full parse`,
+            `file(s), text index ${textIndex} in ${Date.now() - textStarted} ms — ` +
+            `${Date.now() - startTime} ms total instead of a full parse`,
           );
           return {
             repo: repoName,

@@ -108,6 +108,8 @@ export async function loadPersistedNativeBM25(
   indexPath: string,
   shape: IndexShape,
   symbolsInFiles: (files: string[]) => Promise<CodeSymbol[]>,
+  /** Files to re-apply although their fingerprint matches (worktree-seed-bm25.ts). */
+  alsoChanged: readonly string[] = [],
 ): Promise<NativeBm25Handle | null> {
   const path = nativeBm25PathFor(indexPath);
   try {
@@ -122,22 +124,17 @@ export async function loadPersistedNativeBM25(
     return null;
   }
   const saved = parseHeader(native.loadedHeader);
-  const changed = saved ? filesToReapply(saved, shape) : null;
-  if (!changed) {
+  const differing = saved ? filesToReapply(saved, shape) : null;
+  if (!differing) {
     // Its Rust memory is invisible to V8; leaving it to a GC could hold gigabytes for nothing.
     native.release();
     return null;
   }
+  const changed = [...new Set([...differing, ...alsoChanged])];
   if (changed.length > 0) {
     try {
-      // Grouped once; updateBM25ForFile would walk every symbol per file.
-      const byFile = new Map<string, CodeSymbol[]>();
-      for (const symbol of await symbolsInFiles(changed)) {
-        const list = byFile.get(symbol.file);
-        if (list) list.push(symbol);
-        else byFile.set(symbol.file, [symbol]);
-      }
-      for (const file of changed) native.updateFile(file, byFile.get(file) ?? []);
+      // In one pass: file by file, each update walks every symbol of the index.
+      native.updateFiles(changed, await symbolsInFiles(changed));
     } catch (err) {
       // A read that failed must not leave a half-updated index, nor its memory: rebuild instead.
       const message = err instanceof Error ? err.message : String(err);
@@ -166,7 +163,7 @@ export async function loadNativeBM25(
 }
 
 /** Write `index` beside `indexPath` in the background. Failure leaves the next start to rebuild. */
-export async function saveNativeBM25(index: NativeBM25Index, indexPath: string, code: IndexShape): Promise<void> {
+export async function saveNativeBM25(index: Pick<NativeBM25Index, "native">, indexPath: string, code: IndexShape): Promise<void> {
   const path = nativeBm25PathFor(indexPath);
   // Halves of a save killed mid-write (`<path>.tmp.<pid>`) are reclaimed like every other artifact's.
   await cleanupOrphanTempFiles(path);

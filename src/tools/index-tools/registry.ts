@@ -198,10 +198,12 @@ const STREAM_BUILD_BATCH = 5_000;
  * symbols are streamed from the store into the builder in index order, and nothing stays resident.
  * Search hits are looked up by id (`resolve`).
  */
-async function openStoreBackedBM25(
+export async function openStoreBackedBM25(
   core: NonNullable<ReturnType<typeof getNativeCore>>,
   repo: string,
   indexPath: string,
+  /** For an index child, which exits right after: a write nobody waits for would be lost. */
+  options?: { awaitSave?: boolean },
 ): Promise<NativeBM25Index | null> {
   // Freshness already ran in getBM25Index.
   const summary = await getIndexSummary(repo, { skipFreshness: true });
@@ -239,8 +241,10 @@ async function openStoreBackedBM25(
   }
   const index = storeBackedBM25(native, repo);
   if (Date.now() - started >= BM25_PERSIST_MIN_BUILD_MS) {
-    // Not awaited, as above: the first search must not wait on the write.
-    void saveNativeBM25(index, indexPath, summary).catch(() => {});
+    const saved = saveNativeBM25(index, indexPath, summary);
+    // Otherwise not awaited, as above: the first search must not wait on the write.
+    if (options?.awaitSave) await saved;
+    else void saved.catch(() => {});
   }
   return index;
 }

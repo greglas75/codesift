@@ -402,6 +402,14 @@ impl NativeBm25 {
         Ok(())
     }
 
+    /// `updateFile` for many files in one pass; `symbols` are the new symbols of all of them.
+    #[napi]
+    pub fn update_files(&self, files: Vec<String>, symbols: Vec<Bm25SymbolJs>) -> napi::Result<()> {
+        let batch: Vec<bm25::SymbolInput> = symbols.into_iter().map(Into::into).collect();
+        write(&self.inner)?.update_files(&files, &batch);
+        Ok(())
+    }
+
     /// `[file, score]` for every file with a non-zero import centrality.
     #[napi]
     pub fn centrality(&self) -> napi::Result<Vec<(String, f64)>> {

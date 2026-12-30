@@ -20,7 +20,7 @@
 //! operation is IEEE-exact and done in the same order, so scores agree to ~1e-15 relative and the
 //! parity tests compare order exactly wherever scores differ by more than that.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use memchr::memmem;
@@ -464,42 +464,54 @@ impl Bm25 {
         }
     }
 
-    fn remove_key(&mut self, key: u32) {
-        let k = &self.keys[key as usize];
-        let lengths = k.lengths;
-        let tokens = k.tokens.clone();
-        for (f, total) in self.total_field_lengths.iter_mut().enumerate() {
-            *total -= lengths[f] as i64;
+    /// Drop every live symbol whose STORED file is one of `files`, in one pass over the keys and one over
+    /// each posting list they occur in. Per file, the key scan and the long lists of common tokens were
+    /// walked again every time: 7,247 files of a 987k-symbol index took 32 s.
+    fn remove_files<S: AsRef<str>>(&mut self, files: &[S]) {
+        let gone: HashSet<u32> = files
+            .iter()
+            .filter_map(|f| self.file_ids.get(f.as_ref()).copied())
+            .collect();
+        if gone.is_empty() {
+            return;
         }
-        for packed in tokens {
-            let f = (packed >> FIELD_SHIFT) as usize;
-            let tid = packed & TOKEN_MASK;
+        // `(field << 29 | token, key)` of every posting to delete.
+        let mut doomed: Vec<(u32, u32)> = Vec::new();
+        for (key, k) in self.keys.iter_mut().enumerate() {
+            if !k.alive || !gone.contains(&k.file) {
+                continue;
+            }
+            for (f, total) in self.total_field_lengths.iter_mut().enumerate() {
+                *total -= k.lengths[f] as i64;
+            }
+            doomed.extend(k.tokens.iter().map(|&packed| (packed, key as u32)));
+            k.tokens = Vec::new();
+            k.alive = false;
+            self.doc_count -= 1;
+        }
+        doomed.sort_unstable();
+        for group in doomed.chunk_by(|a, b| a.0 == b.0) {
+            let f = (group[0].0 >> FIELD_SHIFT) as usize;
+            let tid = group[0].0 & TOKEN_MASK;
             if let Some(list) = self.postings[f].get_mut(&tid) {
-                list.retain(|(k, _)| *k != key);
+                list.retain(|(key, _)| group.binary_search_by_key(key, |p| p.1).is_err());
                 // A token nobody carries any more goes, as `postings.delete(token)` does.
                 if list.is_empty() {
                     self.postings[f].remove(&tid);
                 }
             }
         }
-        let k = &mut self.keys[key as usize];
-        k.alive = false;
-        k.tokens = Vec::new();
-        self.doc_count -= 1;
     }
 
     /// `updateBM25ForFile`: drop every live symbol whose STORED file is `file`, ingest the new ones.
     /// Centrality is deliberately left as it was, as bm25.ts leaves it.
     pub fn update_file(&mut self, file: &str, symbols: &[SymbolInput]) {
-        let stale: Vec<u32> = match self.file_ids.get(file) {
-            Some(&fid) => (0..self.keys.len() as u32)
-                .filter(|&k| self.keys[k as usize].alive && self.keys[k as usize].file == fid)
-                .collect(),
-            None => Vec::new(),
-        };
-        for key in stale {
-            self.remove_key(key);
-        }
+        self.update_files(&[file], symbols);
+    }
+
+    /// `update_file` for many files at once; `symbols` are the new symbols of all of them.
+    pub fn update_files<S: AsRef<str>>(&mut self, files: &[S], symbols: &[SymbolInput]) {
+        self.remove_files(files);
         for sym in symbols {
             self.ingest_prepared(&prepare(sym, false));
             self.doc_count += 1;
@@ -1219,6 +1231,30 @@ mod tests {
         // A second round trip of the updated index still answers the same.
         let (again, _) = Bm25::from_bytes(&loaded.to_bytes("")).unwrap();
         assert_eq!(answers(&again), answers(&ix));
+    }
+
+    // Bug it catches: a batch that leaves a replaced file's postings, or takes a kept file's with them,
+    // in a list both share.
+    #[test]
+    fn updating_files_together_equals_updating_them_one_by_one() {
+        let replacement = [sym("r:b.ts:Account:1", "b.ts", "Account", "user account")];
+        let mut together = build(&corpus());
+        let mut one_by_one = build(&corpus());
+        together.update_files(&["a.ts", "b.ts", "not-indexed.ts"], &replacement);
+        one_by_one.update_file("a.ts", &[]);
+        one_by_one.update_file("b.ts", &replacement);
+        assert_eq!(together.to_bytes(""), one_by_one.to_bytes(""));
+        let found: HashSet<String> = together
+            .search("user", 10, &W)
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        let expected = [
+            "r:b.ts:Account:1",
+            "r:c.test.ts:spec:1",
+            "synthetic-user-id",
+        ];
+        assert_eq!(found, expected.map(String::from).into());
     }
 
     #[test]
