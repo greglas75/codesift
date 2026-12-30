@@ -38,7 +38,6 @@
     "@manypkg/get-packages": "^3.1.0",
     "@modelcontextprotocol/core": "^2.3.1",
     "@modelcontextprotocol/node": "^2.1.1",
-    "@modelcontextprotocol/sdk": "^1.0.0",
     "@modelcontextprotocol/server": "^2.3.1",
     "@mrleebo/prisma-ast": "^0.15.0",
     "@parcel/watcher": "^2.6.0",
@@ -61,6 +60,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.7",
+    "@modelcontextprotocol/sdk": "^1.0.0",
     "@types/node": "^26.6.5",
     "@types/pg": "^8.11.0",
     "@types/picomatch": "^4.0.2",
