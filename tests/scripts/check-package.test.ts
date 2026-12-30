@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   checkBundledDependencies, checkRepairAudit, compareProductionAudits, packedCli,
@@ -19,6 +23,20 @@ const clean = {
   vulnerabilities: {},
   metadata: { vulnerabilities: { total: 0 } },
 };
+
+it("does not report a successful package check when invoked through a directory link without npm", () => {
+  const dir = mkdtempSync(join(tmpdir(), "codesift-linked-check-"));
+  try {
+    symlinkSync(resolve("scripts"), join(dir, "scripts"), "junction");
+    const result = spawnSync(process.execPath, [join(dir, "scripts/check-package.mjs")], {
+      env: { ...process.env, npm_execpath: "" }, encoding: "utf8", timeout: 10_000,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Run via npm run check:package");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("npm pack receipts", () => {
   const cli = { name: "codesift-mcp", filename: "codesift-mcp-1.0.0.tgz", files: [] };

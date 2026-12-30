@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +117,7 @@ function runIsolated(cwd, mode, entry = join(root, "scripts/check-installed.mjs"
     cwd, timeout: mode === "repair" ? 350_000 : 90_000, stdio: "inherit",
     env: {
       PATH: process.env.PATH, HOME: cwd, USERPROFILE: cwd, SystemRoot: process.env.SystemRoot,
+      TEMP: cwd, TMP: cwd, TMPDIR: cwd,
       npm_config_cache: process.env.npm_config_cache,
       DO_NOT_TRACK: "1", CODESIFT_DATA_DIR: join(cwd, ".data"), CODESIFT_NATIVE: "0",
       CODESIFT_DISABLE_LOCAL_EMBEDDINGS: "1", CODESIFT_INDEX_EMBEDDINGS: "0",
@@ -167,7 +168,8 @@ function checkPackage() {
   }
 }
 
-if (fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node 20 lacks import.meta.main. argv may name a link to this script.
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     checkPackage();
   } catch (error) {

@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -112,7 +113,8 @@ function needsDownload(grammar: Grammar): boolean {
   for (const [name, expected] of Object.entries(grammar.files)) {
     const path = join(targetDir, name);
     const entry = lstatSync(path, { throwIfNoEntry: false });
-    if (entry?.isFile() && sha256(readFileSync(path)) === expected) continue;
+    if (entry && !entry.isFile()) throw new Error(`Expected a regular grammar file: ${name}`);
+    if (entry && sha256(readFileSync(path)) === expected) continue;
     // A failed refresh must not leave a corrupt file for a later build to copy.
     if (entry) unlinkSync(path);
     missing = true;
@@ -187,7 +189,8 @@ function main(): void {
   console.log("All grammars ready.");
 }
 
-if (fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node 20 lacks import.meta.main. argv may name a link to this script.
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     main();
   } catch (err: unknown) {

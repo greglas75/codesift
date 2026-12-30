@@ -56,6 +56,16 @@ it("repairs a tampered cache hit from the pinned package even when every file ex
   expect(readFileSync(cache).equals(readFileSync(download))).toBe(true);
 });
 
+it("still verifies stale bytes when the download script is invoked through a directory link", () => {
+  renameSync(join(root, "scripts"), join(root, "real-scripts"));
+  symlinkSync(join(root, "real-scripts"), join(root, "scripts"), "junction");
+  writeFileSync(cache, "stale");
+  copyFileSync(join(languages, file), download);
+  const result = run();
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(cache).equals(readFileSync(download))).toBe(true);
+});
+
 it("fails closed without retaining corrupt bytes from either the cache or the download", () => {
   writeFileSync(cache, "stale");
   writeFileSync(download, "damaged");
@@ -133,6 +143,7 @@ it("never writes the compiled grammars through an output directory link", () => 
 it("rejects a non-file cache entry before staging any output", () => {
   rmSync(cache);
   mkdirSync(cache);
+  expect(run().stderr).toContain(`Expected a regular grammar file: ${file}`);
   expect(() => copyVerifiedGrammars(join(root, "src/parser/languages"), join(root, "out")))
     .toThrow(new Error(`Expected a regular grammar file: ${file}`));
 });
