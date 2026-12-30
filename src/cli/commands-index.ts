@@ -56,6 +56,13 @@ async function handleIndex(args: string[], flags: Flags): Promise<void> {
     // did not know about --no-watch. `--no-watch` is still accepted and is now the default.
     watch: watching,
   });
+  // Unlike a one-shot index, an explicit --watch must keep watching.
+  if (watching) {
+    const { activeWatchers } = await import("../tools/index-tools/state.js");
+    if (!activeWatchers.has(result.repo)) {
+      throw new Error("Cannot run --watch without an active file watcher. Check optional dependencies and CODESIFT_MAX_WATCHERS.");
+    }
+  }
 
   // Any in-process embedding scheduled before the opt-out (or by another code
   // path) still has to finish before we exit, or the command reports success

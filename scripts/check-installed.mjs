@@ -47,13 +47,24 @@ model Post {
   @@index([authorId])
 }
 `);
-  const { indexFolder } = await import(pathToFileURL(join(dist, "tools/index-tools.js")));
+  const { indexFolder, stopAllWatchersForTesting } = await import(pathToFileURL(join(dist, "tools/index-tools.js")));
+  const { activeWatchers } = await import(pathToFileURL(join(dist, "tools/index-tools/state.js")));
   const { astQuery } = await import(pathToFileURL(join(dist, "tools/ast-query-tools.js")));
   const { analyzePrismaSchema } = await import(pathToFileURL(join(dist, "tools/prisma-schema-tools.js")));
   const { shutdownPool } = await import(pathToFileURL(join(dist, "parser/parser-pool.js")));
   const { closeAllIndexDbs } = await import(pathToFileURL(join(dist, "storage/sqlite-index-store.js")));
   try {
-    const { repo } = await indexFolder(project, { watch: false });
+    // The default call must return a usable index even when npm omitted the
+    // native watcher. A full install must still subscribe to changes.
+    const { repo } = await indexFolder(project);
+    assert.equal(activeWatchers.has(repo), mode === "full");
+    if (mode === "minimal") {
+      const explicit = spawnSync(process.execPath, [join(dist, "cli.js"), "index", project, "--watch"], {
+        encoding: "utf8", timeout: 30_000,
+      });
+      assert.equal(explicit.status, 1);
+      assert.match(explicit.stderr, /Cannot run --watch without an active file watcher/);
+    }
     const result = await astQuery(repo, "(function_declaration name: (identifier) @name)", { language: "typescript" });
     assert.ok(result.matches.some(({ captures }) => captures.name === "packedNeedle"));
     const schema = await analyzePrismaSchema(repo);
@@ -62,6 +73,7 @@ model Post {
     assert.equal(schema.totals.fk_with_index, 1);
     console.log("Packed Prisma parser found the indexed relation");
   } finally {
+    await stopAllWatchersForTesting();
     await shutdownPool();
     closeAllIndexDbs();
   }

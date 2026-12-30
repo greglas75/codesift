@@ -784,7 +784,7 @@ codesift telemetry off             # persists in ~/.codesift/config.json
 
 4. **Hybrid search** -- Combines semantic embedding similarity with BM25 text matches via RRF, getting the best of both keyword and concept search.
 
-5. **File watcher** — `@parcel/watcher` reports changes so CodeSift can update the index incrementally. Its platform binary is an optional npm package. If you installed with `--omit=optional`, use `watch: false` with `index_folder` or set `CODESIFT_MAX_WATCHERS=0`. The CLI command `codesift index` only watches when you pass `--watch`.
+5. **File watcher** — `@parcel/watcher` reports changes so CodeSift can update the index incrementally. With `--omit=optional`, npm skips its platform binary. In that case `index_folder` warns and builds a one-time index. Call `index_file` or `index_folder` again after edits. Set `watch: false` or `CODESIFT_MAX_WATCHERS=0` to skip watching explicitly. The CLI command `codesift index --watch` requires a working watcher.
 
 6. **Response guards** -- Multiple layers prevent token waste: progressive cascade (>15K tok → compact, >25K → counts, >30K → truncate), response dedup cache (30s), in-flight request coalescing, H1-H9 sequential hints, and source truncation.
 

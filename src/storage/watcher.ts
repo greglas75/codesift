@@ -29,6 +29,13 @@ import { loadGitIgnored, type GitIgnored } from "../utils/walk/gitignore.js";
  */
 export type FSWatcher = AsyncSubscription;
 
+// Parcel 2.6 throws a plain Error after trying its optional platform package
+// and both local builds. Subscription failures must still reach the caller.
+export function isMissingWatcherBinding(error: unknown): boolean {
+  return error instanceof Error &&
+    error.message.startsWith("No prebuild or local build of @parcel/watcher found.");
+}
+
 const watcherTimers = new WeakMap<
   AsyncSubscription,
   Map<string, ReturnType<typeof setTimeout>>
