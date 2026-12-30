@@ -1,10 +1,13 @@
-# Running codesift-mcp tests on the i9 farm, and CI off `ubuntu-latest`
+# Testing CodeSift on the farm and GitHub Actions
 
-Handoff brief. Everything below was measured on 2026-08-06/07 from this checkout, not inferred.
-Each item says who owns it, what the evidence is, and what "done" looks like.
+Use `rt` for the full Vitest run, `rt rust` for Cargo checks and `rt npm run lint` for Biome and
+TypeScript. The project manifest selects Node 24, full Git history and the debug native addon.
+The `test` workflow also runs the TypeScript fallback in a clean checkout and tests release builds
+of the addon on Linux, macOS and Windows. See [the release runbook](../release-native.md) for the
+required status and npm distribution.
 
-**Current state in one line:** `rt` works and the suite is *not* farm-clean — the mirror is not a git
-repository, and at least 20 test files shell out to `git`. CI has never been migrated.
+The measurements below are historical notes from August 2026. Sections 2.4 and 3 reflect the
+current configuration. Check the current `.tf.json` and `rt --help` before using older commands.
 
 ---
 
@@ -150,40 +153,23 @@ regression it exists to catch. **12/12** after the change.
 Worth copying elsewhere: `rt --repeat N <cmd>` runs N times in ONE job and reports the failure RATE.
 It turns "is this a flake?" into a measurement instead of an argument.
 
-### 2.4 Git-dependent tests skip in a linked worktree
+### 2.4 Git-dependent tests
 
-`tests/scripts/journal-citation-check.test.ts` checks cited SHAs against this repo's real history. Since
-2026-12-29 `.tf.json` has `"git": "full"`, so the farm gets `.git` (33 MB) from a normal checkout and the
-test runs there. `rt` does not send `.git` from a linked worktree: there the test still skips, visibly.
-GitHub CI checks out the full history and always runs it.
+`tests/scripts/journal-citation-check.test.ts` checks cited SHAs against real history.
+With `"git": "full"` in `.tf.json`, the current farm client sends the shared Git history plus
+a linked worktree's HEAD and index. The test skips if any required commit is absent.
+The TypeScript job and release package job use `fetch-depth: 0` for the same reason.
 
-Tests that create their own temporary repositories do not depend on this.
+## 3. GitHub-hosted CI
 
----
+Keep this public repository on standard GitHub-hosted runners. Pull requests can include code
+from forks, and [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) uses GitHub-hosted
+runners. Standard machines in public repositories have [no per-minute charge](https://docs.github.com/en/actions/concepts/billing-and-usage).
+The test farm is for local verification.
 
-## 3. CI — never migrated
-
-```
-.github/workflows/test.yml:20:    runs-on: ubuntu-latest
-.github/workflows/release.yml:26:  runs-on: ubuntu-latest
-```
-
-Both jobs are on paid GitHub minutes while sibling repos use self-hosted runners. The migration
-procedure exists as a skill: **`migrate-repo-to-selfhosted-ci`**, and the worked example is uptime's
-`docs/runbook/ci-self-hosted.md`. Concrete runner names belong in the private host/port registry.
-
-Three things that specifically apply here, from the cross-repo rules:
-
-- **Drop the remote cache when you change `runs-on`.** A self-hosted runner already has the files on
-  local NVMe; leaving `setup-node`'s `cache: npm` on uploads a cache from a machine that does not
-  need it. Measured elsewhere: 423 s of cache export on a job whose real build was 4 s.
-- **This repo needs no CI ports** — no compose, no services. So no entry in the port registry.
-- **It must stay private-or-trusted.** A self-hosted runner executes PR code. `greglas75/codesift` is
-  public, so a fork-PR trigger on a self-hosted runner is a remote-code-execution path. Either keep
-  `pull_request` from forks on `ubuntu-latest` and move only `push`/tag jobs, or gate on
-  `github.event.pull_request.head.repo.full_name == github.repository`. **Do not skip this.**
-
----
+The shared setup action caches npm downloads and the verified WASM grammars. The cache key includes
+the downloader and manifest. Update `scripts/wasm-grammars.json` alongside any related Rust dependencies
+and run the native extractor parity suite before merging a grammar change.
 
 ## 4. Acceptance criteria
 
@@ -197,8 +183,8 @@ Done when all of these hold:
    job that is producing lines.
 4. `.tf.json` no longer triggers the `NODE_ENV` warning.
 5. The farm's node version for this repo is stated in `.tf.json`, not inherited by accident.
-6. CI runs on a self-hosted runner for `push`/tags, with fork PRs demonstrably not able to execute on
-   it.
+6. The `ci-ok` check fails when TypeScript or any native platform fails. A tag cannot publish
+   without the matching successful push run on `main`.
 
 ## 5. The full suite did not finish on the farm — SOLVED 2026-08-10
 

@@ -1,0 +1,28 @@
+name: Install CodeSift dependencies
+description: Restore the locked npm dependencies and verify the pinned parser grammars
+inputs:
+  node-version:
+    description: Node.js version for this job
+    default: '24'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+    # The postinstall wrapper exits before setup in an unbuilt checkout.
+    - name: Install dependencies
+      shell: bash
+      run: npm ci --prefer-offline --no-audit --no-fund
+
+    - name: Cache tree-sitter WASM grammars
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: src/parser/languages
+        key: wasm-${{ runner.os }}-${{ hashFiles('scripts/download-wasm.ts', 'scripts/wasm-grammars.json') }}
+
+    # Always verify the bytes, including cache hits.
+    - name: Prepare WASM grammars
+      shell: bash
+      run: npm run download-wasm

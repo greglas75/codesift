@@ -1,201 +1,210 @@
-# Publish codesift-mcp to npm via OIDC Trusted Publishing — no tokens, no OTP.
-#
-# npm killed bypass-2FA write tokens (May 2026) and classic tokens (Dec 2025),
-# so interactive `npm publish` + 2FA or THIS workflow are the only paths.
-# Trusted publishing exchanges a short-lived OIDC credential between GitHub
-# Actions and npm — nothing long-lived to leak, provenance attached for free.
-#
-# One-time setup on npmjs.com (package codesift-mcp → Settings → Trusted
-# Publisher): GitHub Actions / owner `greglas75` / repository `codesift` /
-# workflow `release.yml` (environment: leave empty).
-#
-# Release flow afterwards:
-#   npm version patch   (bumps package.json + creates the vX.Y.Z tag)
-#   git push --follow-tags
-# → this workflow builds, tests (prepublishOnly), and publishes.
-
+# See docs/release-native.md for the OIDC setup, required checks and recovery.
 name: release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
-# Serialize publishes. Two tag pushes a few hours apart produced two publish
-# jobs for the same package running CONCURRENTLY for 2h47m (runs 30764086526
-# and 30771240657, 2026-08-02) because each was stuck for its full 6h. Never
-# cancel-in-progress here: killing a publish mid-upload is worse than queuing.
+# Serialise the entire candidate -> smoke -> latest sequence. Preserve queued tags.
 concurrency:
   group: release-${{ github.workflow }}
-  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+env:
+  PUBLISH_NPM_VERSION: '11.21.3'
 
 jobs:
-  # The native core (ADR-006), built once per platform package under npm/. A failed or missing build
-  # does NOT stop the release: publish-native-packages.mjs only lists the platforms that published,
-  # and users elsewhere get the TypeScript path, as before the core existed.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Require the tagged main commit to have passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-gate.mjs
+
+  # The prepublish hook runs here without OIDC, before any platform can be published.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - name: Build and test the TypeScript fallback
+        run: timeout -k 30s 20m npm run prepublishOnly
+      - name: Pack the tested distribution
+        run: npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-package
+          path: ${{ runner.temp }}/codesift-mcp-*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  compatibility:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Vitest runs on 24. Test older Node releases as consumers of the tarball.
+        node: ['20.19.0', '22']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-package
+          path: ${{ runner.temp }}
+      - name: Install and search with the TypeScript fallback
+        run: bash scripts/release-smoke.sh "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/codesift-mcp-${GITHUB_REF_NAME#v}.tgz"
+
   native:
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-15, not macos-14: GitHub stopped serving the macos-14 label ("The configuration
-          # 'macos-14-arm64-us-default' is not supported"), both jobs were cancelled in 1 s, and
-          # 0.26.5–0.26.10 shipped with no macOS binary.
           - { tag: darwin-arm64, os: macos-15 }
-          # Cross-compiled on Apple silicon: Intel macOS runners are being retired.
+          # Intel macOS is cross-compiled on Apple silicon.
           - { tag: darwin-x64, os: macos-15, target: x86_64-apple-darwin }
-          # 22.04 rather than latest: the binary links the runner's glibc, and an older one keeps it
-          # loadable on more distributions.
+          # Build on an older glibc to support more Linux distributions.
           - { tag: linux-x64-gnu, os: ubuntu-22.04 }
           - { tag: linux-arm64-gnu, os: ubuntu-22.04-arm }
           - { tag: win32-x64-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    permissions:
-      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      # rustup is preinstalled and honours rust-toolchain.toml (1.99.0).
+          package-manager-cache: false
       - name: Add the cross target
         if: matrix.target
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.tag }}
       - name: Build the addon
         shell: bash
         run: node scripts/build-native.mjs ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.tag }}
           path: native/codesift-core.${{ matrix.tag }}.node
           if-no-files-found: error
+          retention-days: 14
 
   publish:
-    needs: native
-    # Runs even if some native builds failed — see the comment on the `native` job.
-    if: ${{ !cancelled() }}
+    needs: [verify, package, compatibility, native]
+    # Optional builds may fail. The publisher checks every mandatory file and
+    # verifies its registry integrity before it writes the main manifest.
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      needs.package.result == 'success' && needs.compatibility.result == 'success' &&
+      (needs.native.result == 'success' || needs.native.result == 'failure')
     runs-on: ubuntu-latest
-    # Backstop ABOVE the in-step ceiling below. Without any timeout this job
-    # inherits GitHub's hard 6h cap: five consecutive runs (30588161669,
-    # 30669964374, 30764086526, 30771240657, 30833981938) each burned exactly
-    # 21615s — 30 hours of runner wall-clock — before being killed.
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write   # OIDC credential for npm trusted publishing
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: prepublishOnly runs `npm test`, and
-          # scripts/journal-citation-check.ts grounds citations against
-          # `git log --all`. A shallow clone (the default) only has HEAD, so
-          # every historical SHA reads as ungrounded and the journal-citation
-          # test fails — exactly what blocked the v0.9.10 publish. Same fix as
-          # test.yml.
-          fetch-depth: 0
-
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
-
-      # Trusted publishing needs a recent npm CLI (OIDC support landed in 11.5+).
-      - run: npm install -g npm@latest
-
-      - run: npm ci
-
-      # The tree-sitter WASM grammars are NOT committed (see scripts/download-wasm.ts),
-      # but `npm run build` — invoked by the prepublishOnly hook below — copies
-      # src/parser/languages into dist. Without this step the build fails with
-      # `cp: cannot stat 'src/parser/languages'` and the publish never happens
-      # (this is exactly why v0.9.6–v0.9.9 never reached npm).
-      - name: Download WASM grammars
-        run: npm run download-wasm
-
-      # Guard: the pushed tag must match package.json — a mismatched tag
-      # publishing the wrong version is worse than a failed run.
-      - name: Verify tag matches package.json version
-        run: |
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION" >&2
-            exit 1
-          fi
-
-      # Platform packages first, so the main package's optionalDependencies (written by this step,
-      # only for the ones that published) never point at a version that does not exist. Trusted
-      # publishing needs each @codesift/core-* package to exist and trust this workflow — the one-time
-      # bootstrap is in docs/release-native.md.
-      - uses: actions/download-artifact@v8
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Install the trusted publishing CLI
+        run: npm install --global --ignore-scripts "npm@$PUBLISH_NPM_VERSION"
+      - name: Check for an existing candidate before any write
+        id: inspect
+        run: node scripts/release-channel.mjs inspect
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inspect.outputs.published == 'false'
+        with:
+          name: cli-package
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inspect.outputs.published == 'false'
         with:
           pattern: native-*
           path: native-artifacts
-      # The platforms the owner's machines run on (the Mac, ryzen-dev and the farm) are NOT optional:
-      # a release without them silently degrades every daemon there, and one pinned to
-      # CODESIFT_NATIVE_STORE=1 fails every tool call. Other platforms still degrade to TypeScript.
-      - name: Require native builds for the core platforms
+      - name: Restore tested code and publish native dependencies
+        if: steps.inspect.outputs.published == 'false'
         run: |
-          missing=0
-          for tag in darwin-arm64 linux-x64-gnu; do
-            if [ ! -f "native-artifacts/native-$tag/codesift-core.$tag.node" ]; then
-              echo "::error::native build for $tag is missing — refusing to publish"
-              missing=1
-            fi
-          done
-          exit "$missing"
-      - name: Publish native platform packages
-        run: node scripts/publish-native-packages.mjs --artifacts native-artifacts
+          tar -xzf "$RUNNER_TEMP/codesift-mcp-${GITHUB_REF_NAME#v}.tgz" --strip-components=1 package/dist
+          test -x dist/cli.js
+          test -x dist/server.js
+          node scripts/publish-native-packages.mjs --artifacts native-artifacts
+      - name: Publish the candidate without moving latest
+        run: node scripts/release-channel.mjs publish
 
-      # prepublishOnly runs `npm run build && npm test` — the same gate as a
-      # local publish, so CI cannot ship an untested build. That also means
-      # this single step inherits the test suite's hang: all five recent
-      # releases wedged HERE, not in the registry upload (step 8 of runs
-      # 30588161669 / 30669964374 / 30764086526 / 30771240657 / 30833981938
-      # each ran ~6h before the platform killed it).
-      #
-      # Bound it IN the step so a wedge reports conclusion=failure with a
-      # reason, instead of conclusion=cancelled with none. Killing here is
-      # safe: the wedge is in prepublishOnly (build+test), long before any
-      # bytes reach the registry, and the registry PUT itself is atomic —
-      # there is no partial-publish state to land in.
-      #
-      # 20m in-step < 30m job backstop, so the in-step guard always wins and
-      # the job-level ceiling only covers a wedged runner/agent.
-      - name: Publish to npm
-        run: |
-          set +e
-          timeout -k 30s 20m npm publish
-          rc=$?
-          set -e
-          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-            echo "### Publish timed out" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "\`npm publish\` did not finish within 20m and was killed." >> "$GITHUB_STEP_SUMMARY"
-            echo "prepublishOnly (\`npm run build && npm test\`) is the usual culprit — check the \`test\` workflow first." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          exit "$rc"
-
-  # Install the version just published, the way a user does, and prove the native core loads and a
-  # real index + search works with it required. Publish cannot be undone, but this turns a broken
-  # release into a red run within minutes instead of six silent ones (0.26.5–0.26.10).
   smoke:
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    permissions:
-      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Smoke-test the published package
+          package-manager-cache: false
+      - name: Test the exact candidate with the native core required
         run: bash scripts/release-smoke.sh "${GITHUB_REF_NAME#v}"
+
+  promote:
+    needs: [publish, smoke]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.smoke.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Install the trusted publishing CLI
+        run: npm install --global --ignore-scripts "npm@$PUBLISH_NPM_VERSION"
+      - name: Advance latest only after both smoke jobs succeed
+        run: node scripts/release-channel.mjs promote

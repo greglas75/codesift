@@ -1,129 +1,118 @@
 #!/usr/bin/env node
-// Release step for the native core's platform packages (ADR-006). Run by .github/workflows/release.yml
-// after the build matrix, BEFORE the main package is published:
-//
-//   node scripts/publish-native-packages.mjs --artifacts <dir> [--dry-run]
-//
-// For each platform under npm/: copy codesift-core.<tag>.node out of <dir> (download-artifact puts each
-// build in <dir>/native-<tag>/), stamp the main package's version, `npm publish` it. Then write
-// `optionalDependencies` into the main package.json — ONLY for the platforms that actually published.
-//
-// Why injected here and never committed: an optionalDependency pinned to a version that does not
-// exist yet makes `npm ci` resolve against the registry for every developer and every CI run before
-// the release. And why only the successes: a platform package that failed to publish (no binary built,
-// trusted publisher not configured yet) must leave the main package installable — users of that
-// platform get the TypeScript path, exactly as before the core existed.
-//
-// Exit 0 when the main package can be published (even if some platforms were skipped); non-zero only on
-// a usage error.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+// Usage: node scripts/publish-native-packages.mjs --artifacts <dir> [--dry-run]
+// Inject native pins at release time only. A pin in the checkout would make npm ci
+// resolve a version that does not exist yet.
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { npm, readPackage, requiredPlatforms, waitForPackage } from "./release-registry.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 
-function arg(name) {
-  const i = process.argv.indexOf(name);
-  return i > 0 ? process.argv[i + 1] : undefined;
+function platform(tag, artifacts, version) {
+  const dir = join(root, "npm", tag);
+  const pkg = { ...readJson(join(dir, "package.json")), version };
+  const file = `codesift-core.${tag}.node`;
+  if (pkg.name !== `@codesift/core-${tag}` || pkg.main !== file) throw new Error(`Invalid template for ${tag}`);
+  const built = [join(artifacts, `native-${tag}`, file), join(artifacts, file)].find(existsSync);
+  if (!built || !statSync(built).isFile() || statSync(built).size === 0) return null;
+  return { dir, pkg, file, built, spec: `${pkg.name}@${version}` };
 }
 
-function readJson(path) {
-  return JSON.parse(readFileSync(path, "utf8"));
+function verify(record, manifest, integrity) {
+  const { pkg, spec } = record;
+  if (manifest?.name !== pkg.name || manifest.version !== pkg.version || manifest.dist?.integrity !== integrity) {
+    throw new Error(`${spec} is missing or differs from the built package`);
+  }
 }
 
-function writeJson(path, value) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+// Pack once, so a retry can distinguish our upload from an unrelated package at
+// the same immutable version. The temporary directory never changes the template.
+function publish(record, dryRun) {
+  const { dir, pkg, file, built, spec } = record;
+  const cwd = mkdtempSync(join(tmpdir(), "codesift-native-"));
+  try {
+    writeJson(join(cwd, "package.json"), pkg);
+    copyFileSync(join(dir, "README.md"), join(cwd, "README.md"));
+    copyFileSync(built, join(cwd, file));
+    const pack = npm(["pack", "--ignore-scripts", "--json"], { cwd, capture: true });
+    if (pack.status !== 0) throw new Error(`Cannot pack ${spec}`);
+    const [{ filename, integrity }] = JSON.parse(pack.stdout);
+    if (!integrity || !filename) throw new Error(`Missing archive metadata for ${spec}`);
+    const existing = dryRun ? null : readPackage(spec);
+    if (existing) {
+      verify(record, existing, integrity);
+      return;
+    }
+
+    const args = ["publish", filename, "--access", "public", "--ignore-scripts"];
+    if (dryRun) args.push("--dry-run");
+    const result = npm(args, { cwd });
+    if (result.status !== 0) {
+      // The registry may have accepted the write before the client lost the response.
+      if (dryRun) throw new Error(`Cannot dry-run ${spec}`);
+      verify(record, readPackage(spec), integrity);
+      return;
+    }
+    return integrity;
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
-/** True when `name@version` is already on the registry — a re-run of a release that got that far. */
-function alreadyPublished(name, version) {
-  const r = spawnSync("npm", ["view", `${name}@${version}`, "version"], {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-  });
-  return r.status === 0 && (r.stdout ?? "").trim() === version;
-}
-
-function main() {
-  const artifacts = arg("--artifacts");
+async function main() {
+  const index = process.argv.indexOf("--artifacts");
+  const artifacts = index > 0 && process.argv[index + 1];
+  if (!artifacts) throw new Error("Expected --artifacts <directory>");
   const dryRun = process.argv.includes("--dry-run");
-  if (!artifacts) {
-    console.error("usage: publish-native-packages.mjs --artifacts <dir> [--dry-run]");
-    process.exit(2);
-  }
-  const mainPkgPath = join(root, "package.json");
-  const mainPkg = readJson(mainPkgPath);
-  const version = mainPkg.version;
-
-  const published = [];
-  const skipped = [];
-  for (const tag of readdirSync(join(root, "npm")).sort()) {
-    const dir = join(root, "npm", tag);
-    const pkgPath = join(dir, "package.json");
-    if (!existsSync(pkgPath)) continue;
-    const name = readJson(pkgPath).name;
-    // npm refuses to publish over an existing version, so on a re-run (the main publish failed after
-    // the platforms went out) every platform would land in `skipped` and the main package would ship
-    // with NO native dependencies. What is on the registry counts as published.
-    if (!dryRun && alreadyPublished(name, version)) {
-      published.push(name);
-      continue;
-    }
-    const file = `codesift-core.${tag}.node`;
-    const built = [join(artifacts, `native-${tag}`, file), join(artifacts, file)].find(existsSync);
-    if (!built) {
-      skipped.push(`${tag}: no binary in ${artifacts}`);
-      continue;
-    }
-    // Assembled in a scratch directory, so the templates under npm/ are never modified — not even by a
-    // local --dry-run.
-    const work = mkdtempSync(join(tmpdir(), `codesift-native-${tag}-`));
-    try {
-      const pkg = readJson(pkgPath);
-      pkg.version = version;
-      writeJson(join(work, "package.json"), pkg);
-      copyFileSync(join(dir, "README.md"), join(work, "README.md"));
-      copyFileSync(built, join(work, file));
-      const args = ["publish", "--access", "public", "--ignore-scripts", ...(dryRun ? ["--dry-run"] : [])];
-      const r = spawnSync("npm", args, { cwd: work, stdio: "inherit", shell: process.platform === "win32" });
-      // A failed publish is re-checked against the registry: the first `alreadyPublished` can have
-      // missed it on a transient `npm view` error, and then the publish fails with "cannot publish over
-      // an existing version" for a package that IS there.
-      if (r.status === 0 || alreadyPublished(pkg.name, version)) {
-        published.push(pkg.name);
-      } else {
-        skipped.push(`${tag}: npm publish exited ${r.status ?? r.error?.message}`);
-      }
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
+  const mainPath = join(root, "package.json");
+  const mainPkg = readJson(mainPath);
+  const tags = readdirSync(join(root, "npm"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  const builds = new Map(tags.map((tag) => [tag, platform(tag, artifacts, mainPkg.version)]));
+  // Check all mandatory inputs before the first registry write.
+  for (const tag of requiredPlatforms) {
+    if (!builds.get(tag)) throw new Error(`Missing required native build for ${tag}`);
   }
 
-  // Recomputed, not merged: a platform that did not make it this time must not keep a pin from an
-  // earlier write. Other optional dependencies are left as they are.
   const optional = Object.fromEntries(
-    Object.entries(mainPkg.optionalDependencies ?? {}).filter(([n]) => !n.startsWith("@codesift/core-")),
+    Object.entries(mainPkg.optionalDependencies ?? {}).filter(([name]) => !name.startsWith("@codesift/core-")),
   );
-  for (const name of published) optional[name] = version;
-  if (Object.keys(optional).length > 0) mainPkg.optionalDependencies = optional;
-  else delete mainPkg.optionalDependencies;
-  if (!dryRun) writeJson(mainPkgPath, mainPkg);
-
-  console.log(`native packages published: ${published.length ? published.join(", ") : "none"}`);
-  for (const s of skipped) console.log(`native package skipped — ${s}`);
-  const summary = process.env.GITHUB_STEP_SUMMARY;
-  if (summary) {
-    const lines = [
-      "### Native platform packages",
-      "",
-      ...published.map((n) => `- published \`${n}@${version}\``),
-      ...skipped.map((s) => `- **skipped** ${s} — users on that platform get the TypeScript path`),
-      "",
-    ];
-    writeFileSync(summary, `${lines.join("\n")}\n`, { flag: "a" });
+  const summary = ["### Native platform packages", ""];
+  // Upload serially. Wait for registry propagation in parallel across platforms.
+  const pending = [];
+  for (const [tag, record] of builds) {
+    try {
+      if (!record) throw new Error("no binary");
+      const integrity = publish(record, dryRun);
+      pending.push({ tag, record, integrity });
+    } catch (error) {
+      if (requiredPlatforms.includes(tag)) throw new Error(`Required ${tag}: ${error.message}`);
+      summary.push(`- Skipped ${tag}: ${error.message}`);
+    }
   }
+  const results = await Promise.allSettled(pending.map(async ({ record, integrity }) => {
+    if (integrity && !dryRun) verify(record, await waitForPackage(record.spec), integrity);
+  }));
+  for (const [i, result] of results.entries()) {
+    const { tag, record } = pending[i];
+    if (result.status === "rejected") {
+      if (requiredPlatforms.includes(tag)) throw result.reason;
+      summary.push(`- Skipped ${tag}: ${result.reason.message}`);
+    } else {
+      optional[record.pkg.name] = mainPkg.version;
+      summary.push(`- ${dryRun ? "Would publish" : "Verified"} ${record.spec}`);
+    }
+  }
+  if (!dryRun) writeJson(mainPath, { ...mainPkg, optionalDependencies: optional });
+  console.log(summary.join("\n"));
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join("\n") + "\n");
 }
 
-main();
+main().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

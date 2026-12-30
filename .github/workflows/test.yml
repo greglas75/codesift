@@ -9,8 +9,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A tag may be waiting for a particular main commit. Only supersede PR runs.
+  group: test-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,76 +23,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Node 24, the version every deployment of this server runs (the Mac,
-        # ryzen-dev). The suite exercises node:sqlite directly, and Node 22's
-        # SQLite (3.51) lacks what the worktree overlay needs, so on 22 those
-        # suites skip and the fallback runs instead — testing the fallback
-        # here meant the main path went untested in CI. Node 20/22 keep
-        # working through runtime fallbacks (engines >=20).
+        # Preserve the "test (24)" check used by existing branch protections.
         node: [24]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history (not the default shallow fetch-depth: 1). scripts/
-          # journal-citation-check.ts grounds citations against `git log --all`
-          # — a shallow clone only has HEAD, so every historical SHA/date in
-          # tests/fixtures/journal/citation-golden.md reads as "ungrounded"
-          # (Grounded: 0/20 instead of 15/20). This repo is small (~60MB .git),
-          # so a full clone costs negligible extra CI time.
+          # Citation tests check historical commits.
           fetch-depth: 0
-
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
 
-      # Plain `npm ci` (matches release.yml). The package's own postinstall runs
-      # `node ./dist/cli.js setup all`, but dist/ does not exist yet at install
-      # time, so its `2>/dev/null || echo` fallback makes it a harmless no-op —
-      # while dependency install scripts (native binaries) still run.
-      - name: Install dependencies
-        run: npm ci
+      - name: Check GitHub workflows and the package smoke test
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -config-file .github/actionlint.yaml .github/workflows/*.yml
+          shellcheck scripts/release-smoke.sh
 
-      # tree-sitter WASM grammars are NOT committed (see scripts/download-wasm.ts);
-      # cache them so we don't re-npm-install every run. Keyed on the script so a
-      # grammar-set change busts the cache.
-      - name: Cache tree-sitter WASM grammars
-        uses: actions/cache@v6
-        with:
-          path: src/parser/languages
-          key: wasm-${{ runner.os }}-${{ hashFiles('scripts/download-wasm.ts') }}
-
-      - name: Download WASM grammars
-        run: npm run download-wasm
-
-      # `npm run build` = rm dist + tsc (full typecheck + emit) + copy the WASM
-      # grammars into dist + chmod the bins. Validates the exact artifact the
-      # release publishes, and the tsc pass is the typecheck (npm run lint).
+      # The build already runs tsc. Lint the source, scripts and tests separately.
+      - name: Lint
+        run: npx --no-install biome lint .
       - name: Build
         run: npm run build
 
-      # vitest forces CODESIFT_DISABLE_LOCAL_EMBEDDINGS=true in vitest.config.ts
-      # (onnxruntime crashes in vitest's VM), so no ~100MB embedding model is
-      # fetched — BM25 + tree-sitter symbol paths are exercised.
-      # Bound the suite IN the step, not only via job-level `timeout-minutes`.
-      # A job-level timeout CANCELS the job, and a cancelled run reports
-      # conclusion=cancelled — visually identical to the concurrency
-      # cancel-in-progress above. That made a hard, reproducible hang look like
-      # routine cancellation noise: every `test` run from 2026-08-02 to
-      # 2026-08-04 sat on this 20-minute ceiling (measured job wall-clock
-      # 20m15s / 20m16s / 20m21s on runs 30952083762 / 30931994622 /
-      # 30917683856) and every one of them is filed as "cancelled", so nothing
-      # ever went red. Last genuinely green run was 30527580133 (2026-07-30),
-      # where the same step finished in 2m54s and 3m21s.
-      #
-      # `testTimeout: 15000` in vitest.config.ts does NOT cover this — the stall
-      # is at the pool/teardown level (output goes silent after the last file
-      # completes and no test is ever reported as failing), which per-test
-      # timeouts cannot bound. Only a wall-clock guard catches it.
-      #
-      # Exit 1 on 124/137: a hanging test suite is a real failure, not an
-      # advisory finding. Every other status is passed through unchanged so
-      # ordinary test failures keep their existing meaning.
+      # A step timeout reports a failure. A job timeout looks like an ordinary cancellation.
       - name: Test
         run: |
           set +e
@@ -99,20 +57,16 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-            echo "### Test suite timed out" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "\`npm test\` did not finish within 15m and was killed." >> "$GITHUB_STEP_SUMMARY"
-            echo "This is a hang, not a slow suite — the job-level ceiling is 20m." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Test suite timed out"
+              echo
+              echo "Vitest exceeded the 15 minute limit or was killed (exit $rc)."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           exit "$rc"
 
-  # The Rust core (ADR-006) on every platform a prebuilt binary will ship for. The
-  # `test` job above deliberately runs WITHOUT it — the TypeScript fallback is the
-  # default install — so this job is what proves the crate builds, passes its own
-  # tests, and is accepted by the loader (ABI check) on each OS.
-  # CODESIFT_NATIVE=1 makes a binary that fails to load fail the tests instead of
-  # quietly falling back to TypeScript.
+  # Build independently of the TypeScript fallback job and require the addon.
   native:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -121,46 +75,44 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
-
-      # Node 24, not 22: the native store's DatabaseSync is a port of Node 24's node:sqlite, and
-      # node:sqlite itself differs between releases (22 truncates text at a NUL and orders run()'s
-      # keys differently) — the parity transcript compares against the node it runs on. 24 is what
-      # the farm (.tf.json) and the daemon run.
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      # The TypeScript side of the extractor parity needs the .wasm grammars (not committed).
-      - name: Download WASM grammars
-        run: npm run download-wasm
-
-      # rustup is preinstalled on every hosted runner and honours rust-toolchain.toml,
-      # so the first cargo call installs the pinned 1.99.0 — the farm's version.
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format and lints
         if: runner.os == 'Linux'
         run: |
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build the addon
         run: npm run build:native
 
-      # CODESIFT_NATIVE=1 makes the BM25 and parser components required. It does NOT turn on the native
-      # store, which is opt-in only (CODESIFT_NATIVE_STORE=1): the store/write parity suites opt in
-      # themselves, on their own database copies; tests/storage runs on the TypeScript store.
+      # The global switch also covers the native store unless a test overrides it.
       - name: Native tests and the storage suite against the built addon
         env:
           CODESIFT_NATIVE: "1"
         # tests/storage is not Windows-clean (POSIX separators and permission semantics in its
         # fixtures, independent of the core) — Windows runs the native suites only.
         run: npx vitest run tests/native ${{ runner.os != 'Windows' && 'tests/storage' || '' }}
+
+  ci-ok:
+    # A skipped or cancelled dependency must not leave a green required check.
+    needs: [test, native]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require the TypeScript job and every native job
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          echo "TypeScript=$TEST_RESULT native=$NATIVE_RESULT"
+          [[ "$TEST_RESULT" == success && "$NATIVE_RESULT" == success ]]

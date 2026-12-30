@@ -65,12 +65,12 @@ component keeps its TS implementation; the binary is OPTIONAL.
   path + mtime + size. Files are re-attached on in-process invalidation and on a `data_version` move.
   Parity: `scripts/native-vectors-parity.ts <.vec|.ndjson> <index.db copy>` (0 diffs on rdesigner,
   463k vectors; query 650 → 50 ms, load 51.8 → 1.2 s).
-- **Distribution:** `@codesift/core-<tag>` per platform, templates in `npm/`, built by the `native`
-  matrix in `release.yml`, published by `scripts/publish-native-packages.mjs` BEFORE the main package,
-  which then gets `optionalDependencies` for the platforms that made it (never committed). One-time
-  owner bootstrap (npm org + 0.0.0 placeholders + trusted publishers): `docs/release-native.md`.
+- **Distribution:** The release matrix builds `@codesift/core-<tag>` from templates in `npm/`.
+  `scripts/publish-native-packages.mjs` requires darwin-arm64 and linux-x64-gnu, checks package
+  integrity in the registry, then pins the verified packages in the candidate's `optionalDependencies`.
+  The pins exist only in the release checkout. See [the release runbook](../release-native.md).
   A build from a git checkout never has the core (the dependency exists only in the published
   package): install `@codesift/core-<tag>@<version>` beside it, as ryzen-dev's `cc-update` does, or
   `/health` says `no binary for this platform` and everything runs on the TypeScript fallback.
-- Rust checks run on the farm, not the Mac: `rt rust` (profile in `.tf.json`), or `rt --light bash -c 'export PATH=/home/tf/runtimes/rust-1.99.0/bin:$PATH && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace'`.
+- Rust checks run on the farm, not the Mac: `rt rust` (profile in `.tf.json`), or `rt --light bash -c 'export PATH=/home/tf/runtimes/rust-1.99.0/bin:$PATH && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace'`.
   The darwin addon can only be built on a Mac (`TF_ALLOW_LOCAL=1 npm run build:native`).
