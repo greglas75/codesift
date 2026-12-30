@@ -99,10 +99,11 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-            echo "### Test suite timed out" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "\`npm test\` did not finish within 15m and was killed." >> "$GITHUB_STEP_SUMMARY"
-            echo "This is a hang, not a slow suite — the job-level ceiling is 20m." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Test suite timed out"
+              echo
+              echo "Vitest exceeded the 15 minute limit or was killed (exit $rc)."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           exit "$rc"
@@ -116,10 +117,12 @@ jobs:
   native:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-26-intel, windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -151,6 +154,12 @@ jobs:
 
       - name: Rust tests
         run: cargo test --workspace
+
+      # The Intel Mac needs the CPU repair even on a full npm install.
+      - name: Check the packed CLI and local model
+        run: |
+          npm run build
+          npm run check:package
 
       - name: Build the addon
         run: npm run build:native

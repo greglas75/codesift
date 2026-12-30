@@ -32,6 +32,12 @@ component keeps its TS implementation; the binary is OPTIONAL.
   which nothing else opens). The store follows `auto` like every component since stage 5 (a 24 h
   monitored daemon run: 0 crashes, 0 SQLite errors); `CODESIFT_NATIVE_STORE=0` turns it off for a process.
   Parity of the port is `tests/native/sqlite-compat-parity.test.ts` (ADR-006).
+- **SQLite build features.** The native addon uses `rusqlite` with `bundled` for the shared engine
+  and `cache` for `prepare_cached` in `store.rs`. The default `ffi-sqlite-wasm-rs` feature pulled
+  12 additional packages into `Cargo.lock` for WebAssembly. Disabling it on rusqlite 0.41.1 left
+  `cargo tree --locked -p codesift-napi --target <triple> --edges normal,build` unchanged in package
+  names and versions on all five release targets. Revisit the SQLite backend if a WebAssembly
+  build is added. The parser's separate WASM grammars are unaffected.
 - **Stage 1 (store, default since stage 5):** `findSymbolsSqlite`/`getIndexMetaSqlite` go native when enabled — query off the
   main thread, results as ≤4 MB JSON chunks parsed with yields. Parity: `node --max-old-space-size=12288
   --import tsx scripts/native-parity.ts <copy of an index.db>` (0 diffs on 5 real indexes);

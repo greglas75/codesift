@@ -525,8 +525,9 @@ export async function indexFolder(
   }
 
   // Start file watcher for incremental updates (unless disabled)
+  let watchHint: string | undefined;
   if (options?.watch !== false) {
-    await setupWatcher(rootPath, repoName, indexPath);
+    watchHint = await setupWatcher(rootPath, repoName, indexPath);
   } else {
     await retireWatcherOfOtherRoot(repoName, rootPath);
   }
@@ -576,6 +577,7 @@ export async function indexFolder(
     file_count: mergedEntries.length,
     symbol_count: mergedSymbols.length,
     duration_ms: Date.now() - startTime,
+    ...(watchHint ? { hint: watchHint } : {}),
     ...(options?.include_paths?.length && files.length === 0
       ? { hint: `No indexable files matched include_paths=[${options.include_paths.join(", ")}].` }
       : {}),

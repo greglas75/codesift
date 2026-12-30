@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { saveIncremental, removeFileFromIndex } from "../../storage/index-store.js";
-import { startWatcher, stopWatcher } from "../../storage/watcher.js";
+import { isMissingWatcherBinding, startWatcher, stopWatcher } from "../../storage/watcher.js";
 import { loadConfig } from "../../config.js";
 import { onFileChanged as scanOnChanged, onFileDeleted as scanOnDeleted, scanFileForSecrets } from "../secret-scan-shared.js";
 import { parseOneFile } from "./parse.js";
@@ -62,10 +62,12 @@ export async function setupWatcher(
   rootPath: string,
   repoName: string,
   indexPath: string,
-): Promise<void> {
+): Promise<string | undefined> {
   const existingWatcher = activeWatchers.get(repoName);
   if (existingWatcher) {
     await stopWatcher(existingWatcher);
+    if (activeWatchers.get(repoName) !== existingWatcher) return;
+    activeWatchers.delete(repoName);
     watcherInsertionOrder.delete(repoName);
   }
 
@@ -124,7 +126,16 @@ export async function setupWatcher(
   } catch (err) {
     // No watcher came up: its token must not stand in for one.
     if (stillCurrent()) currentWatcherTokens.delete(repoName);
+    if (isMissingWatcherBinding(err)) {
+      const hint = "Indexed without live updates. Install optional dependencies for file watching or use watch: false.";
+      console.warn(`[codesift] ${hint}`);
+      return hint;
+    }
     throw err;
+  }
+  if (!stillCurrent()) {
+    await stopWatcher(watcher);
+    return;
   }
   activeWatchers.set(repoName, watcher);
   watcherInsertionOrder.add(repoName);

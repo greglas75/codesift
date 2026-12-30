@@ -3,12 +3,8 @@
 // unrelated. onnxruntime-node's install step downloads a CUDA/GPU build on linux/x64 even with no
 // GPU; when it fails npm drops it AND @huggingface/transformers, then exits 0 (measured on
 // burst-i9 2026-08-12: 238 packages -> 207, `Error: socket hang up`).
-//
-// These tests pin the two things that make the message worth printing: it fires only where the
-// download is actually attempted, and it names the flag — because on linux/x64 the obvious advice
-// ("install the package") is advice to repeat the step that just failed.
-import { describe, it, expect } from "vitest";
-import { embeddingInstallNotice, repairArgs, repairLocalEmbeddings } from "../../src/install-check.js";
+import { describe, it, expect, vi } from "vitest";
+import { embeddingInstallNotice, type RepairDeps, repairLocalEmbeddings } from "../../src/install-check.js";
 import { localEmbeddingRemedy } from "../../src/search/optional-transformers.js";
 
 describe("embeddingInstallNotice", () => {
@@ -19,10 +15,8 @@ describe("embeddingInstallNotice", () => {
       transformersResolved: false,
     });
     expect(notice).toBeTruthy();
-    // The flag IS the fix; a notice without it sends the user back into the same failure.
-    expect(notice).toContain("--onnxruntime-node-install-cuda=skip");
-    // Name the blast radius, or the reader assumes CodeSift is broken rather than one feature.
-    expect(notice).toMatch(/only semantic search/i);
+    expect(notice).toContain("ONNXRUNTIME_NODE_INSTALL_CUDA=skip");
+    expect(notice).toMatch(/semantic search and local reranking/i);
   });
 
   it("stays silent when the package is present", () => {
@@ -31,9 +25,27 @@ describe("embeddingInstallNotice", () => {
     ).toBeNull();
   });
 
+  it("points Intel Macs with a missing binary to the CPU repair, never to CUDA", () => {
+    const notice = embeddingInstallNotice({ platform: "darwin", arch: "x64", transformersResolved: false });
+    expect(notice).toContain("Intel");
+    expect(notice).toContain("install-check.js");
+    expect(notice).not.toContain("CUDA");
+    expect(localEmbeddingRemedy("darwin", "x64")).toContain("install-check.js");
+  });
+
+  it.each(["optional", "dev optional", "dev\n\noptional"])("respects an explicit npm omit list %s", (omit) => {
+    expect(embeddingInstallNotice({ platform: "linux", arch: "x64", transformersResolved: false, omit })).toBeNull();
+  });
+
+  it("still offers CPU repair when npm includes optional packages despite an omit setting", () => {
+    expect(embeddingInstallNotice({
+      platform: "darwin", arch: "x64", transformersResolved: false,
+      omit: "dev\n\noptional", include: "peer\n\noptional",
+    })).toContain("install-check.js");
+  });
+
   it.each([
     ["darwin", "arm64"],
-    ["darwin", "x64"],
     ["win32", "x64"],
     ["linux", "arm64"],
   ])("stays silent on %s/%s, where the CUDA download is never attempted", (platform, arch) => {
@@ -46,7 +58,7 @@ describe("embeddingInstallNotice", () => {
 describe("localEmbeddingRemedy", () => {
   it("tells linux/x64 to skip the CUDA download rather than to retry the install", () => {
     const remedy = localEmbeddingRemedy("linux", "x64");
-    expect(remedy).toContain("--onnxruntime-node-install-cuda=skip");
+    expect(remedy).toContain("ONNXRUNTIME_NODE_INSTALL_CUDA=skip");
     // The old message said "Install @huggingface/transformers" on every platform. On linux/x64 a
     // plain install re-runs the same postinstall and drops the package again, so that sentence was
     // instructions to reproduce the bug.
@@ -65,44 +77,40 @@ describe("localEmbeddingRemedy", () => {
 });
 
 describe("repairLocalEmbeddings", () => {
-  it("asks npm for the package with the flag that changes the outcome", () => {
-    const args = repairArgs("^3.0.0");
-    expect(args).toContain("--onnxruntime-node-install-cuda=skip");
-    expect(args).toContain("@huggingface/transformers@^3.0.0");
-    expect(args).toContain("--no-save");
+  const runtimeRoot = "/tmp/example/dist";
+
+  it("confines the install to the CPU project and skips package scripts", async () => {
+    let installed = false;
+    const run = vi.fn<RepairDeps["run"]>(async () => {
+      await Promise.resolve();
+      installed = true;
+      return 0;
+    });
+    const repaired = await repairLocalEmbeddings({ runtimeRoot, run, resolved: async () => installed });
+    expect(repaired).toBe(true);
+    expect(run).toHaveBeenCalledExactlyOnceWith([
+      "ci", "--prefix", runtimeRoot, "--global=false", "--include=optional",
+      "--ignore-scripts", "--no-audit", "--no-fund",
+    ], runtimeRoot);
   });
 
-  it("reports success only when the package is importable afterwards", async () => {
-    // npm exits 0 when it DROPS a failed optional package — that is the very behaviour that put us
-    // here. Trusting the exit code would let the repair claim success on the exact failure it
-    // exists to undo, so the verdict comes from resolving the module, not from npm.
+  it.each([
+    { failure: "npm silently omitted the package", status: 0, importable: false },
+    { failure: "npm failed but a stale package imports", status: 1, importable: true },
+  ])("reports no repair when $failure", async ({ status, importable }) => {
     const repaired = await repairLocalEmbeddings({
-      run: async () => 0,
-      resolved: async () => false,
-      packageRoot: "/tmp",
-      version: "*",
+      runtimeRoot,
+      run: async () => status,
+      resolved: async () => importable,
     });
     expect(repaired).toBe(false);
   });
 
-  it("reports success when the package resolves after the retry", async () => {
+  it("keeps a missing npm executable from aborting the outer installation", async () => {
     const repaired = await repairLocalEmbeddings({
-      run: async () => 0,
-      resolved: async () => true,
-      packageRoot: "/tmp",
-      version: "*",
-    });
-    expect(repaired).toBe(true);
-  });
-
-  it("treats a spawn failure as unrepaired rather than throwing into the install", async () => {
-    // Anything thrown here would surface as a failed `npm install -g codesift-mcp`. A diagnostic
-    // that can break the install is worse than the problem it reports.
-    const repaired = await repairLocalEmbeddings({
+      runtimeRoot,
       run: async () => { throw new Error("npm not on PATH"); },
-      resolved: async () => true,   // even so: no claim of success without a real attempt
-      packageRoot: "/tmp",
-      version: "*",
+      resolved: async () => true,
     });
     expect(repaired).toBe(false);
   });

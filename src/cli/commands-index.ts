@@ -63,6 +63,14 @@ async function handleIndex(args: string[], flags: Flags): Promise<void> {
   const { awaitPendingEmbeddings } = await import("../tools/index-tools/folder-indexer.js");
   await awaitPendingEmbeddings();
 
+  // Drain any pending work before reporting an unavailable explicit --watch.
+  if (watching) {
+    const { activeWatchers } = await import("../tools/index-tools/state.js");
+    if (!activeWatchers.has(result.repo)) {
+      throw new Error("Cannot run --watch without an active file watcher. Check optional dependencies and CODESIFT_MAX_WATCHERS.");
+    }
+  }
+
   const repo = (result as { repo?: string } | null)?.repo;
   const root = (result as { root?: string } | null)?.root;
   if (repo && root) await runEmbeddingChild(repo, root);
