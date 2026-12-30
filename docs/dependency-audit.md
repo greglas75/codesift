@@ -1,5 +1,7 @@
 # Audyt zależności CodeSift MCP 0.26.16
 
+> **[Wynik wdrożenia po akceptacji planu](#wdrozenie)** — 27 bezpośrednich zależności npm, 373 wpisy w głównym lockfile, 146 w grafie produkcyjnym i 87 zewnętrznych pakietów Cargo. Sekcje 1–12 zachowują punkt odniesienia z `origin/develop`.
+
 **Rekomendacja.** Z głównego `package.json` można usunąć `ignore`, `voyageai`, `@types/pg` i bezpośrednią deklarację `@modelcontextprotocol/core`. Zostałoby **26 z 30** zależności bezpośrednich. Przeniesienie `@modelcontextprotocol/sdk` do `devDependencies` razem z tymi czterema zmianami zmniejszyłoby graf produkcyjny z **247 do 154 wpisów** (−93, ok. 38%). W całym `package-lock.json` pozostałyby **372 z 379**. Różnica bierze się z zachowania testów zgodności z klientami v1. Obliczenia dotyczą grafu z badanego commita, przed aktualizacjami bezpieczeństwa. Kod, manifesty i pliki blokad pozostały bez zmian.
 
 **Przed kolejnym wydaniem warto zabezpieczyć instalację u odbiorcy.** Instalacja `codesift-mcp@0.26.16` w pustym projekcie rozwiązuje inne wersje niż `npm ci` w repozytorium. W tej symulacji npm i OSV zgodnie wskazują **38 ostrzeżeń w trzech paczkach**, w tym 25 wysokich. Cztery proponowane usunięcia i przeniesienie SDK **nie rozwiązują** tych ostrzeżeń. W Rust znaleziono 6 wpisów RustSec dotyczących 4 pakietów. Rozdzielam te trzy zestawy wyników.
@@ -1670,4 +1672,84 @@ Założenie do obalenia było następujące — brak importu może skrywać ład
 
 **NATYWNE — brak nowych zamian.** Usługę Voyage i ignorowanie ścieżek realizuje już istniejący kod. Pozostałe pozornie proste zamiany mają zmierzoną różnicę zachowania, ograniczenie wersji Node albo wymagają trwałego utrzymania. Scalenie kopii WASM jest zmianą sposobu pakowania, niezależną od liczby zależności.
 
-**Granica prac.** Raport kończy analizę. Żadna rekomendacja nie została wdrożona.
+**Granica analizy.** Na etapie raportu `b677c733` nie zmieniono kodu, manifestów ani plików blokad. Następna sekcja opisuje osobno zaakceptowane później prace.
+
+<a id="wdrozenie"></a>
+
+## 13. Wynik wdrożenia po akceptacji planu
+
+**30 grudnia 2026 r.** Porównanie obejmuje zmiany od `a8bd4a1b` do `78a724a3`. Sekcje 1–12 opisują pierwotną analizę zapisaną w `b677c733`. Poniższe numery linii odnoszą się do `78a724a3`. Polecenia `git ls-remote origin refs/heads/develop` i `git rev-parse origin/develop` wciąż zwróciły `a8bd4a1b1ae77af660aa0adb13856707677953cd`. Nie opublikowano nowej wersji.
+
+### Stan po wszystkich etapach
+
+| Miara | Baza | Po samych redukcjach (`3d962656`) | Po wdrożeniu | Zmiana względem bazy |
+|---|---:|---:|---:|---:|
+| Deklaracje w głównym manifeście npm | 30 | 26 | **27** | −3 |
+| Zwykłe + opcjonalne + dev | 15 + 6 + 9 | 12 + 5 + 9 | 11 + 5 + 11 | −4, −1, +2 |
+| Bezpośrednie poza dev | 21 | 17 | **16** | −5 |
+| Pełny lock npm poza korzeniem, wpisy / nazwy | 379 / 376 | 372 / 369 | **373 / 370** | −6 / −6 |
+| Produkcja z opcjonalnymi, wpisy / nazwy | 247 / 244 | 154 / 153 | **146 / 145** | −101 / −99 |
+| Wymagane również bez opcjonalnych, wpisy / nazwy | 135 / 133 | 44 / 44 | **35 / 35** | −100 / −98 |
+| Wszystkie zewnętrzne deklaracje w 21 manifestach npm / nazwy | 50 / 38 | 46 / 34 | **47 / 35** | −3 / −3 |
+| Reguły końcowe `overrides` / `resolutions` | 7 / 0 | 7 / 0 | 6 / 0 | −1 / 0 |
+| Cargo, bezpośrednie / wpisy zewnętrzne | 23 / 99 | 23 / 99 | **23 / 87** | 0 / −12 |
+| Razem główny npm i Cargo, bezpośrednie / wpisy | 53 / 478 | 49 / 471 | **50 / 460** | −3 / −18 |
+
+**Jak sprawdzono liczby.** Odczyt `git ls-files -- package.json '*/package.json'` i `git show <SHA>:<ścieżka>` dla każdego pola z sekcji 1 potwierdził zgodność głównego manifestu z `packages[""]` w lockfile. Wszystkie 20 pozostałych manifestów pozostało identyczne. Po włączeniu czterech lokalnych deklaracji jest 51 wpisów. Dla npm policzono niepuste ścieżki `packages`, następnie wykluczono `dev`, a w ostatnim wariancie również `optional` i `devOptional`. `Arborist.loadVirtual()` wskazał `invalid=0` i `extraneous=0`. W `Cargo.lock` odczyt TOML wykazał 89 pozycji, z czego dwie lokalne, 86 z rejestru i jedną z Git. Wpisy w lockfile obejmują też binaria dla innych systemów.
+
+**Co zmieniło prognozę.** Różnica kluczy lockfile to siedem usuniętych wpisów z sekcji 1 i jeden nowy. [`@huggingface/tokenizers`](https://registry.npmjs.org/@huggingface%2ftokenizers) w wersji 0.3.0 to zależność Transformers 4.4.0. Rejestr npm wskazał tę wersję jako najnowszą stabilną, wydaną 22.12.2026 na licencji Apache-2.0. Nie ma własnych zależności wykonawczych ani skryptów instalacji. Wydanie Node Transformers zawiera jego kod w `dist/transformers.node.mjs:486`. **ZOSTAW** dla tokenizacji lokalnej, jeden rodzic w `package-lock.json:875–894`. Druga zmiana to jawna deklaracja dev `esbuild` 0.28.1 (`package.json:64,71`), już obecnego w grafie. **ZOSTAW** do kompilacji parsera, jedno wywołanie `build` w `scripts/bundle-prisma.mjs:8`. Nie przybyła druga kopia pakietu.
+
+### Zmiany i sprawdzenie odbiorcy
+
+| Etap i lokalny commit | Co zweryfikowano |
+|---|---|
+| 1 · `de0665b5` | `npm run check:package` instaluje lokalne archiwum w pustym projekcie. Przed poprawkami wykrył `checkout=4 consumer=38`. Porównuje identyfikatory, odrzuca nowe oraz poważne ostrzeżenia, niepełne odpowiedzi i błędne archiwa (`scripts/check-package.mjs:13–57,80–88,107–139`). |
+| 2 · `f7019ca2`, `3f9c6838` | Klient SDK 1.32.1 służy teraz do testów i benchmarku. Bez SDK v1 w instalacji serwera klient z osobnego katalogu widział po 60 narzędzi przez stdio i HTTP, po restarcie tę samą listę i 0 żądań `roots`. Z `--omit=optional` zarówno baza, jak i pierwszy wariant nie startowały z powodu braku binariów Parcel. `src/storage/watcher.ts:92` ładuje moduł przy subskrypcji. Po zmianie serwer uruchomił się w obu trybach. Test z aktywną subskrypcją odebrał zdarzenie dodania pliku. |
+| 3–4 · `a60da7ee`, `3d962656` | Usunięto cztery deklaracje z sekcji 1. Próba z podstawionym `fetch` potwierdziła `query`, `document`, błąd 429, odrzucenie złego formatu i przerwanie po 150 ms. Serwer ładuje `core` przez `server`, obsługa `pg` działa z pakietem i bez niego. Testy Git obejmowały też śledzony plik pasujący do reguły ignorowania. |
+| 5 · `4cc8baee` | Zmieniły się tylko wersje `hono` 4.13.28, `protobufjs` 7.6.6 i `semver` 7.8.6. Oba backendy ONNX zwróciły `Identity(17)=17`. Liczba identyfikatorów w głównym lockfile spadła z 4 do 0. |
+| 6a · `bf046529` | `@mrleebo/prisma-ast` 0.15.0 pozostaje w dev. Do paczki trafia parser z `lodash-es` 4.18.1. Dziewięć wpisów przeszło do dev. Kompilator odczytuje kod z ośmiu z tych pakietów. Wersje i teksty licencji są w `dist/tools/prisma-dependencies.json`. Kontrola uwzględnia te pakiety w pełnym audycie repozytorium (`scripts/bundle-prisma.mjs:6–41`, `scripts/check-package.mjs:48–57,115–119`). Odbiorcy pozostało 36 ostrzeżeń. |
+| 6b · `7ce884d5` | [Transformers 4.4.0](https://registry.npmjs.org/@huggingface%2ftransformers/4.4.0) w zwykłej instalacji rozwiązał oba silniki ONNX do 1.31.1, `sharp` do 0.35.6 i `adm-zip` do 0.6.3. `tar` zniknął. Kontrola końcowa zwróciła `checkout=0 consumer=0`. Szczegóły drugiej ścieżki instalacji poniżej. |
+| 7–8 · `8a9bbee0`, `8675f8e3`, `51753e74` | `npm pack --json` dla równoważnych danych z drugą kopią i bez niej wykazał 26 → 13 plików WASM. Różnica samych gramatyk wyniosła **12 653 579 B**, całej paczki po rozpakowaniu 12 653 607 B razem z manifestem, a po kompresji 1 271 323 B. `scripts/download-wasm.ts:35–104,110–162` przypina 11 archiwów i sprawdza SHA-256 także przy odczycie cache oraz przed zapisem do `dist`. Próba z uszkodzonym plikiem i kontrola z powielonymi ścieżkami zakończyły się oczekiwanym błędem. |
+| R1–R3 · `1b600453`, `3e5a9def`, `2e655a12`, `f0397efd` | SQLite i Serde zaktualizowano wraz z `tokio`, `pin-project-lite` i `rustix`. `rusqlite` 0.41.1 ma `bundled` i `cache` (`crates/codesift-core/Cargo.toml:10–13`). Odcięto 12 wpisów dla SQLite WASM. Porównanie `cargo tree --locked` przed i po odcięciu dla pięciu platform w dwóch trybach nie wykazało różnic pakietów i aktywnych funkcji poza selektorami domyślnymi i WASM. Liczba wycofanych wersji spadła z 4 do 0. |
+
+**Dlaczego osobny lock dla CPU.** [npm 12 ignoruje `npm-shrinkwrap.json` zależności](https://docs.npmjs.com/cli/v12/configuring-npm/package-lock-json/#npm-shrinkwrapjson). W próbie z npm 11 instalacja z pliku również pominęła taki lock. Dlatego w dystrybucji jest prywatny projekt w `dist/`. `scripts/prepare-cpu-runtime.mjs:4–36` przenosi do niego 76 wpisów z głównego lockfile z sumami integralności. To podzbiór już policzonych wersji. Dodatkowe pliki na dysku pojawiają się przy naprawie.
+
+Na Linuksie x64 i Macu Intel w razie niedostępności biblioteki do modeli lokalnych `src/install-check.ts:17–29,42–93` uruchamia `npm ci --prefix <dist> --global=false --include=optional --ignore-scripts`. Używa ONNX 1.23.2 i `adm-zip` 0.6.1. Ponowny import w świeżym procesie potwierdził naprawę, druga próba nie instalowała ponownie, jawne `--omit=optional` zatrzymało instalację. Próba z wymuszonym trybem globalnym na Linuksie zachowała bez zmian nadrzędny lockfile i globalny prefiks. **Na Macu Intel wyłączenie skryptów wymaga jawnego uruchomienia naprawy**, jeżeli mają działać lokalne modele. Polecenie jest w `README.md` w sekcji `Semantic search`.
+
+### Dowody po integracji
+
+- `npm audit --package-lock-only --ignore-scripts --json` i wariant `--omit=dev` zwróciły `total=0`. npm Bulk i OSV dla całego lockfile dały 0 identyfikatorów przy 373 wpisach. Dla symulacji konsumenckiej sprawdzono także wszystkie 142 wpisy poza samym CLI, z pięcioma pakietami platform. Dla Cargo OSV zwróciło 0 wyników w 88 zapytaniach, wliczając sprawdzenie rewizji Git.
+- Na farmie w odizolowanym katalogu dopisano pięć nazw `@codesift/core-*` z numerem istniejącego wydania 0.26.16, tak jak robi to krok przygotowania manifestu. W npm 11.21.3 i 12.2.3 `npm install --ignore-scripts --include=optional <archiwum>` dało **143 wpisy z CLI** wobec 260 z sekcji 3. W obu wersjach `npm install --global --prefix <pusty-katalog>` załadowało moduł Linuksa. Osobno spakowano nową kompilację `--release` dla Linux x64, sprawdzono identyczność bajtów po instalacji i wykonano indeksowanie i wyszukanie `needle.ts` z `CODESIFT_NATIVE=1`, `CODESIFT_NATIVE_STORE=1` i SQLite.
+- `npm run check:package` przeszło również w czystej symulacji `npm ci` i `npm run build` z npm 12. Bez modułu Rust 13 z 13 gramatyk przeanalizowało próbki w obu instalacjach. Test sprawdził zapytanie AST i indeks relacji w schemacie Prisma (`scripts/check-installed.mjs:15–73`, `scripts/check-grammars.mjs:21–41`). Instalacje na Node 20.20.2, 22.24.0 i 24 przeszły sprawdzenie parsera i lokalnego modelu.
+- Wykonano osobny pomiar na [Nomic](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/tree/e9b6763023c676ca8431644204f50c2b100d9aab) i [MS MARCO](https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/tree/a09144355adeed5f58c8ed011d209bf8ee5a1fec). Po sprawdzeniu sum wag i plików konfiguracji zablokowano pobieranie przez model. Dla 49 opisów i 5 zapytań z `tests/search/tool-ranker.test.ts:556–640` porównano wektory przez iloczyn skalarny. Oczekiwany wynik był pierwszy w 5/5 zapytań dla v3, obu wariantów v4 i nowych zapytań na starych wektorach. Osobny reranker odwróconego katalogu umieścił 4/5 celów w pierwszej piątce w obu wariantach v4, wobec 0/5 w próbie v3. Wektory mają 768 wymiarów. Dla dodatkowego zapytania i dwóch dokumentów podobieństwo starych i nowych wektorów wyniosło 0,9871–0,9893 w zwykłej instalacji. To mała próbka, a wyniki numeryczne mogą się zmienić.
+
+**Wyniki uruchomień na Linuksie x64** z `rt --full`, `rt --full rust` i `rt --full --light` dla wskazanych poleceń. Zestawy częściowo się pokrywają.
+
+```text
+npm run lint
+Checked 1329 files in 90ms. No fixes applied.
+TSC_OK
+
+npx vitest run
+Test Files  569 passed (569)
+Tests  7503 passed | 7 skipped (7510)
+
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+test result: ok. 69 passed; 0 failed; 0 ignored
+
+npm run build:native
+CODESIFT_NATIVE=1 npx --no-install vitest run tests/native tests/storage
+Test Files  78 passed (78)
+Tests  913 passed | 1 skipped (914)
+
+CODESIFT_NATIVE=1 npx --no-install tsx scripts/native-extract-parity.ts tests/fixtures
+{"root":"tests/fixtures","files":204,"symbols":511,"diffs":0,"ts_ms":172,"native_ms":233}
+
+npm run check:package
+Production advisories: checkout=0 consumer=0
+Packed server passed with and without optional dependencies
+```
+
+Z siedmiu pominiętych przypadków cztery wykonano w dodatkowych trybach. `CODESIFT_E2E_LOCAL=true npx --no-install vitest run --pool=forks tests/search/semantic.test.ts` dało 30/30, `CODESIFT_NATIVE=0 npx --no-install vitest run tests/storage/sqlite-fault-classification.test.ts` dało 7/7, a próba z `CODESIFT_NATIVE=1` objęła warunek z `tests/native/loader.test.ts:155`. Pozostałe trzy wymagają macOS (`tests/cli/daemon-token-transport.test.ts:200`), SQLite bez obsługi zapisu przez overlay (`tests/tools/worktree-seed.test.ts:649`) lub celowego nadpisania wzorca React (`tests/integration/react-tier5-baseline.test.ts:145–148`).
+
+**Granice weryfikacji.** W kontrolowanych instalacjach `npm install --os=<system> --cpu=<architektura> --ignore-scripts --include=optional` i `npm ci --prefix <dist>` sprawdzono nagłówki binariów dla macOS arm64 i x64, Linuksa glibc arm64 i x64 oraz Windows x64. Wszystkie pięć wariantów otrzymało właściwy moduł CodeSift, Parcel, `sharp` i zapasowy ONNX. W ONNX 1.31.1 zabrakło jedynie binariów Intel Mac. Testy wykonawcze odbyły się tylko na Linuksie x64. W `.github/workflows/test.yml:117–125,159–162` dodano kontrolę archiwum na Linuksie, macOS Apple Silicon, [macOS Intel](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) i Windows. `actionlint .github/workflows/test.yml` zakończył się kodem 0. Nie uruchamiano GitHub Actions, instalacji CUDA, konfiguracji klientów użytkownika ani publikacji. Brakuje danych o zewnętrznych skryptach czytających dawną ścieżkę `src/parser/languages`. Wynik 0 dotyczy znanych zgłoszeń w dniu pomiaru.

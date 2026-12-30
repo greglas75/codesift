@@ -875,13 +875,13 @@ Kotlin support includes full tree-sitter parsing with a dedicated extractor for 
 
 ```bash
 git clone https://github.com/greglas75/codesift.git
-cd codesift-mcp
+cd codesift
 npm ci
 npm run download-wasm   # Verify or download the pinned tree-sitter grammars
 npm run build           # Compile and prepare the CLI distribution
 npm test                # Run the Vitest suite
 npm run test:coverage   # Coverage report
-npm run lint            # Type check (tsc --noEmit)
+npm run lint            # Biome and TypeScript checks
 ```
 
 ## Publishing a new version
@@ -899,7 +899,7 @@ npm run check:package
 
 `check:package` uses the npm registry to install the local tarball in a temporary project and audit its dependencies. It starts the packed server with and without optional packages, parses fixtures, and runs an offline model. It does not publish anything.
 
-Use `npm version patch`, `minor` or `major` for the intended version bump. The [release workflow](.github/workflows/release.yml) runs on a `v*` tag. It publishes the platform packages first and repeats the checks through `prepublishOnly` for the main CLI. See [the release guide](docs/release-native.md) for trusted publishing and verification.
+Use `npm version patch`, `npm version minor` or `npm version major` for the intended version bump. The [release workflow](.github/workflows/release.yml) runs on a `v*` tag. It publishes the platform packages first and repeats the checks through `prepublishOnly` for the main CLI. See [the release guide](docs/release-native.md) for trusted publishing and verification.
 
 ### What gets published
 
